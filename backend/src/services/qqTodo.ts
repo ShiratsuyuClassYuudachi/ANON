@@ -1,6 +1,6 @@
 import { Membership } from '../models/Membership';
 import { type Types } from 'mongoose';
-import { Project, type IProject } from '../models/Project';
+import { Project, type IProject, type ProjectStatus } from '../models/Project';
 import { User, type IUser } from '../models/User';
 import { config } from '../config';
 import { parseTask } from './ai';
@@ -56,7 +56,7 @@ function toDate(s: string | null): Date | undefined {
 }
 
 /** 「进行中」项目口径：与 routes/cron.ts 周报一致（draft/completed/archived/cancelled 排除） */
-const ACTIVE_PROJECT_STATUSES = ['preparing', 'active', 'settling'];
+const ACTIVE_PROJECT_STATUSES: readonly ProjectStatus[] = ['preparing', 'active', 'settling'];
 
 export async function handleGroupTaskTodo(d: GroupTaskPayload): Promise<void> {
   const groupOpenid = d.group_openid;

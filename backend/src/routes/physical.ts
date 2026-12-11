@@ -292,7 +292,7 @@ physicalRouter.post(
     const b = req.body ?? {};
     const type = String(b.type ?? '');
     const note = String(b.note ?? '').trim();
-    if (!['adjust_on_hand', 'adjust_used', 'adjust_lost', 'status_change'].includes(type)) {
+    if (type !== 'adjust_on_hand' && type !== 'adjust_used' && type !== 'adjust_lost' && type !== 'status_change') {
       throw new AppError(400, 'bad_request', '日志类型无效');
     }
 

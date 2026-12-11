@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { isValidObjectId } from 'mongoose';
+import { isValidObjectId, type Types } from 'mongoose';
 import { authRequired } from '../middleware/auth';
 import { loadMembership, requirePermission } from '../middleware/projectAccess';
 import { Membership } from '../models/Membership';
@@ -56,7 +56,7 @@ async function accountJson(a: PlatformAccountDoc) {
   };
 }
 
-async function parseVisibility(projectId: unknown, roleNames: string[], raw: unknown): Promise<IVisibility> {
+async function parseVisibility(projectId: Types.ObjectId, roleNames: string[], raw: unknown): Promise<IVisibility> {
   if (raw === undefined) return { userIds: [], roleNames: [] } as IVisibility;
   if (typeof raw !== 'object' || raw === null) {
     throw new AppError(400, 'bad_request', 'visibility 格式无效');

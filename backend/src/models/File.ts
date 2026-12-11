@@ -8,6 +8,8 @@ export interface IFile {
   mime: string;
   size: number;
   uploadedBy: Types.ObjectId;
+  createdAt?: Date;
+  updatedAt?: Date;
 }
 
 export type FileDoc = HydratedDocument<IFile>;

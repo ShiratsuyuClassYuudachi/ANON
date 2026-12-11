@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import type { Types } from 'mongoose';
 import { authRequired } from '../middleware/auth';
 import { loadMembership } from '../middleware/projectAccess';
 import { Activity } from '../models/Activity';
@@ -35,7 +36,7 @@ const LEVEL_ORDER: Record<string, number> = { critical: 0, warning: 1, info: 2 }
 
 const DEFAULT_PREFS = { defaultView: 'personal' as const, collapsedCards: [] as string[], hiddenCards: [] as string[], scheduleRange: 7 as const, cardOrder: [] as string[] };
 
-async function buildAnnouncements(projectId: unknown, viewer: Viewer, userId: string, limit = 5) {
+async function buildAnnouncements(projectId: Types.ObjectId, viewer: Viewer, userId: string, limit = 5) {
   const docs = await Announcement.find({
     projectId,
     $or: [{ expiresAt: { $exists: false } }, { expiresAt: null }, { expiresAt: { $gt: new Date() } }],
@@ -65,7 +66,7 @@ async function buildAnnouncements(projectId: unknown, viewer: Viewer, userId: st
   }));
 }
 
-async function buildActivities(projectId: unknown, permissions: Set<string>, limit = 10) {
+async function buildActivities(projectId: Types.ObjectId, permissions: Set<string>, limit = 10) {
   const docs = await Activity.find({ projectId }).sort({ createdAt: -1 }).limit(limit + 10).lean();
   const typed = docs as (typeof docs[number] & { createdAt: Date })[];
   const filtered = typed

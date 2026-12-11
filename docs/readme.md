@@ -23,7 +23,7 @@
 
 ### 环境要求
 
-- **Node.js**：`20+`（推荐 Node.js 22 LTS）
+- **Node.js**：`20.19+`（推荐 Node.js 22 LTS）
 - **MongoDB**：可使用仓库自带 `docker compose up -d` 启动 `mongo:7`，或连接任意已有 MongoDB 实例。后端集成测试基于 `mongodb-memory-server` 内存库运行，无需预装数据库或 Docker。
 
 ### 启动步骤

@@ -8,7 +8,7 @@ import { assertExternalAssignees } from './projectPeople';
 
 /** 待办创建共用逻辑：HTTP 路由（routes/todos.ts）与 QQ 群 AI 录单（services/qqTodo.ts）共用 */
 
-export async function assertAssigneesAreMembers(projectId: unknown, assigneeIds: string[]) {
+export async function assertAssigneesAreMembers(projectId: Types.ObjectId | string, assigneeIds: string[]) {
   if (assigneeIds.some((id) => !isValidObjectId(id))) throw new AppError(400, 'bad_request', '负责人 ID 非法');
   const count = await Membership.countDocuments({
     projectId,

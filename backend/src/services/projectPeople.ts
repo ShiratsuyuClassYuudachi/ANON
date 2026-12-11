@@ -106,7 +106,7 @@ function mergeState<T extends Omit<IWorkAssignee, 'userId'>>(old: T | undefined,
     checkedInAt: earliest(old.checkedInAt, next.checkedInAt), completedAt: earliest(old.completedAt, next.completedAt) };
 }
 
-export async function loadProjectPeople(projectId: unknown): Promise<ProjectPeople> {
+export async function loadProjectPeople(projectId: Types.ObjectId | string): Promise<ProjectPeople> {
   const [members, external] = await Promise.all([
     Membership.find({ projectId }).lean(), ExternalMember.find({ projectId }).lean(),
   ]);
@@ -132,7 +132,7 @@ export function parseAssigneeIds(value: unknown, field = 'externalAssigneeIds'):
   return ids;
 }
 
-export async function assertExternalAssignees(projectId: unknown, ids: string[], keptIds: string[] = []) {
+export async function assertExternalAssignees(projectId: Types.ObjectId | string, ids: string[], keptIds: string[] = []) {
   const members = await ExternalMember.find({ projectId, _id: { $in: ids } }).lean();
   if (members.length !== ids.length || members.some((m) => (m.archivedAt || m.linkedUserId) && !keptIds.includes(String(m._id)))) {
     throw new AppError(400, 'bad_request', '负责人必须是本活动未归档、未关联的成员；原有负责人可保留');

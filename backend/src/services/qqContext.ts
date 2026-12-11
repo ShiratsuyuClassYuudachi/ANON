@@ -1,5 +1,5 @@
 import { Membership } from '../models/Membership';
-import { Project, type ProjectDoc } from '../models/Project';
+import { Project, type ProjectDoc, type ProjectStatus } from '../models/Project';
 import { User, type IUser, type UserDoc } from '../models/User';
 import { AppError } from '../utils/errors';
 import { config } from '../config';
@@ -106,7 +106,7 @@ export async function qqCanWrite(user: UserDoc, project: ProjectDoc, kind: QqWri
   return !!member && ['project:manage', ...required].some((p) => permissions.includes(p));
 }
 
-const ACTIVE_STATUSES = ['preparing', 'active', 'settling'];
+const ACTIVE_STATUSES: readonly ProjectStatus[] = ['preparing', 'active', 'settling'];
 export async function qqProjects(d: QqMessage, user: UserDoc, kind: QqWriteKind): Promise<ProjectDoc[]> {
   const memberships = d.group_openid ? [] : await Membership.find({ userId: user._id }).lean();
   const projects = await Project.find(d.group_openid

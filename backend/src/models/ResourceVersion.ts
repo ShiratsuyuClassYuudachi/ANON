@@ -7,6 +7,8 @@ export interface IResourceVersion {
   previewPath: string | null;
   note: string;
   createdBy: Types.ObjectId;
+  createdAt?: Date;
+  updatedAt?: Date;
 }
 
 export type ResourceVersionDoc = HydratedDocument<IResourceVersion>;

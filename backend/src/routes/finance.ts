@@ -29,7 +29,7 @@ function canAddFinance(req: { myPermissions?: Set<string> }): boolean {
 }
 
 /** 项目成员（按 userId 排序，保证余数分摊确定性） */
-async function projectMembers(projectId: unknown): Promise<MemberInfo[]> {
+async function projectMembers(projectId: Types.ObjectId): Promise<MemberInfo[]> {
   const ms = await Membership.find({ projectId }).lean();
   const users = await User.find({ _id: { $in: ms.map((m) => m.userId) } }).lean();
   const nameOf = new Map(users.map((u) => [u._id.toString(), u.name]));
@@ -60,7 +60,7 @@ async function txJson(t: TransactionDoc) {
   };
 }
 
-async function assertMembers(projectId: unknown, label: string, userIds: string[]) {
+async function assertMembers(projectId: Types.ObjectId, label: string, userIds: string[]) {
   const count = await Membership.countDocuments({ projectId, userId: { $in: userIds } });
   if (count !== new Set(userIds).size) {
     throw new AppError(400, 'bad_request', `${label}必须是活动成员`);

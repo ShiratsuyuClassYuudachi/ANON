@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
+import type { Types } from 'mongoose';
 import { authRequired, rejectApiKey } from '../middleware/auth';
 import { ApiKey, type ApiKeyDoc } from '../models/ApiKey';
 import { CustomTool } from '../models/CustomTool';
@@ -30,9 +31,9 @@ function roleMapOf(project: { roles: { name: string; permissions: string[] }[] }
 
 /** 生成匿名密钥原文（仅此一次可见），入库仅存 sha256 */
 async function createApiKey(fields: {
-  userId: unknown;
-  projectId: unknown;
-  toolId?: unknown;
+  userId: Types.ObjectId;
+  projectId: Types.ObjectId;
+  toolId?: Types.ObjectId;
   name: string;
   scopes: string[];
   permanent: boolean;

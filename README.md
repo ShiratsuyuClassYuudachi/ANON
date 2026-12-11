@@ -91,7 +91,7 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 ### 方式二：本地源码开发
 
-环境要求：Node.js 20+ 与 MongoDB（可直接用仓库自带开发编排起 `mongo:7`）。
+环境要求：Node.js 20.19+ 与 MongoDB（可直接用仓库自带开发编排起 `mongo:7`）。
 
 ```bash
 docker compose up -d                                  # 启动开发用 MongoDB (:27017)
@@ -122,7 +122,7 @@ cd frontend && npm install && npm run dev             # 另开终端启动前端
 
 | 层级 | 核心技术选型 |
 | --- | --- |
-| **后端 (`backend/`)** | Express 4 · TypeScript · Mongoose 8 · JWT (15m access + 30d 轮换 refresh) · Multer 2.5 · Sharp (WebP 缩略图) · Nodemailer / Web-Push / TweetNaCl · Vitest 4 + Supertest |
+| **后端 (`backend/`)** | Express 4 · TypeScript · Mongoose 9 · JWT (15m access + 30d 轮换 refresh) · Multer 2.5 · Sharp (WebP 缩略图) · Nodemailer / Web-Push / TweetNaCl · Vitest 4 + Supertest |
 | **前端 (`frontend/`)** | Vite 6 · React 18 · TypeScript · Tailwind CSS v4 · shadcn/ui (Radix) · dnd-kit · driver.js · vite-plugin-pwa (Workbox + Web Push) |
 | **边缘 (`worker/`)** | Cloudflare Workers (Static Assets + 源站反代 + QQ Bot Ed25519 边缘验签) |
 

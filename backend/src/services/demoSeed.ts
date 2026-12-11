@@ -465,7 +465,7 @@ export async function deleteDemoData(ref: {
   projectId: Types.ObjectId;
 }): Promise<void> {
   const { userIds, projectId } = ref;
-  const resourceIds = await Resource.distinct('_id', { projectId });
+  const resourceIds = await Resource.find({ projectId }).distinct('_id');
   const versions = await ResourceVersion.find({ resourceId: { $in: resourceIds } }).lean();
   const files = await File.find({
     $or: [{ projectId }, { _id: { $in: versions.map((v) => v.fileId) } }],
@@ -478,8 +478,8 @@ export async function deleteDemoData(ref: {
   await File.deleteMany({ _id: { $in: files.map((f) => f._id) } });
   await ResourceVersion.deleteMany({ resourceId: { $in: resourceIds } });
   await Resource.deleteMany({ projectId });
-  const todoIds = await Todo.distinct('_id', { projectId });
-  const milestoneIds = await Milestone.distinct('_id', { projectId });
+  const todoIds = await Todo.find({ projectId }).distinct('_id');
+  const milestoneIds = await Milestone.find({ projectId }).distinct('_id');
   await ReminderLog.deleteMany({
     $or: [{ todoId: { $in: todoIds } }, { targetId: { $in: milestoneIds } }],
   });

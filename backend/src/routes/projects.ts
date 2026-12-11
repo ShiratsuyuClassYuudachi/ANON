@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { Router } from 'express';
+import type { Types } from 'mongoose';
 import { authRequired, rejectApiKey } from '../middleware/auth';
 import { loadMembership, requirePermission } from '../middleware/projectAccess';
 import { Membership } from '../models/Membership';
@@ -41,7 +42,7 @@ function projectJson(p: InstanceType<typeof Project>) {
   };
 }
 
-async function membersJson(projectId: unknown) {
+async function membersJson(projectId: Types.ObjectId) {
   const people = await loadProjectPeople(projectId);
   const ms = await Membership.find({ projectId }).lean();
   const users = await User.find({ _id: { $in: ms.map((m) => m.userId) } }).lean();

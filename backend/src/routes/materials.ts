@@ -1,4 +1,5 @@
 import { Router, type Request } from 'express';
+import type { Types } from 'mongoose';
 import { authRequired } from '../middleware/auth';
 import { loadMembership, requirePermission } from '../middleware/projectAccess';
 import { materialChunkUpload, materialUpload } from '../middleware/upload';
@@ -107,7 +108,7 @@ async function loadVisibleResource(req: Request) {
   return { resource, type };
 }
 
-async function latestVersionOf(resourceId: unknown) {
+async function latestVersionOf(resourceId: Types.ObjectId) {
   return ResourceVersion.findOne({ resourceId }).sort({ version: -1 });
 }
 
