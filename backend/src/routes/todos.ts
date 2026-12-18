@@ -4,7 +4,7 @@ import { loadMembership, requirePermission } from '../middleware/projectAccess';
 import { upload } from '../middleware/upload';
 import { File } from '../models/File';
 import { Todo, type TodoDoc } from '../models/Todo';
-import { User } from '../models/User';
+import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { logActivity } from '../services/activity';
 import { notify } from '../services/notifications';
 import { persistUploads } from '../services/storage';
@@ -38,7 +38,7 @@ async function todoJson(t: TodoDoc, directory?: ProjectPeople) {
     for (const id of u.attachments) fileIds.add(id.toString());
   }
   const [users, files] = await Promise.all([
-    User.find({ _id: { $in: [...userIds] } }).lean(),
+    User.find({ ...ACTIVE_USER_FILTER, _id: { $in: [...userIds] } }).lean(),
     File.find({ _id: { $in: [...fileIds] } }).lean(),
   ]);
   const userMap = new Map(users.map((u) => [u._id.toString(), u.name]));

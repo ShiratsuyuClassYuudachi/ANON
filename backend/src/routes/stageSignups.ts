@@ -5,7 +5,7 @@ import { loadMembership, requirePermission } from '../middleware/projectAccess';
 import { File } from '../models/File';
 import { StageRundown, type IStageParticipant } from '../models/StageRundown';
 import { StageSignup, type IStageSignupItem, type StageSignupDoc } from '../models/StageSignup';
-import { User } from '../models/User';
+import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { ah } from '../utils/async';
 import { AppError } from '../utils/errors';
 import { addSignupItem, assertSignupDuration as assertDurationMin } from '../services/stageSignups';
@@ -20,7 +20,7 @@ type FileMeta = { id: string; filename: string; mime: string; size: number };
 async function buildUserMap(items: IStageSignupItem[]): Promise<Map<string, string>> {
   const ids = [...new Set(items.flatMap((it) => it.reviews.map((r) => r.userId.toString())))];
   if (ids.length === 0) return new Map();
-  const users = await User.find({ _id: { $in: ids } }).lean();
+  const users = await User.find({ ...ACTIVE_USER_FILTER, _id: { $in: ids } }).lean();
   return new Map(users.map((u) => [u._id.toString(), u.name]));
 }
 

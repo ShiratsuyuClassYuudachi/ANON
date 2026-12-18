@@ -4,6 +4,7 @@ import sharp from 'sharp';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app';
 import { config } from '../src/config';
+import { ExternalMember } from '../src/models/ExternalMember';
 import { Membership } from '../src/models/Membership';
 import { Project } from '../src/models/Project';
 import { User } from '../src/models/User';
@@ -39,7 +40,7 @@ let type: Awaited<ReturnType<typeof ResourceType.create>>;
 let group: string;
 let openid: string;
 let seq = 0;
-const parsed = { type: 'expense' as const, amount: '120.50', note: '印刷海报', payerName: null, splitNames: null };
+const parsed = { unsupportedCustomSplit: false, type: 'expense' as const, amount: '120.50', note: '印刷海报', payerName: null, splitNames: null };
 const attachment = { url: 'https://multimedia.nt.qq.com.cn/file?token=temporary', filename: '海报.txt', content_type: 'text/plain' };
 const payload = (content = '', extra = {}) => ({ id: `m-${++seq}`, group_openid: group, author: { member_openid: 'sender' }, content, ...extra });
 const g = (content: string, extra = {}) => handleQQEvent('GROUP_AT_MESSAGE_CREATE', payload(content, extra));
@@ -218,55 +219,73 @@ describe('QQ 记账 @成员', () => {
   });
 });
 
-describe('QQ 不明确的平摊对象默认全员', () => {
-  it.each([['不存在的人'], ['我', '不存在的人'], ['@成员99']])('无法识别平摊列表 %j 时整笔默认全员，不保留部分成员', async (...names) => {
+describe('QQ 指定分摊必须识别完整人员名单', () => {
+  it.each([['不存在的人'], ['我', '不存在的人'], ['@成员99']])('无法识别平摊列表 %j 时拒绝生成草稿', async (...names) => {
     parse.mockResolvedValue({ ...parsed, splitNames: names });
     await g('记账：我付120元，分摊对象待定');
-    expect(last()).toContain('平摊对象不明确，已默认全员'); expect(await Transaction.countDocuments()).toBe(0);
-    await g('确认'); const tx = await Transaction.findOne();
-    expect(String(tx?.payerUserId)).toBe(auth.user.id); expect(tx?.splitAmong).toHaveLength(0);
+    expect(last()).toContain('请在网页财务页选择完整分摊名单');
+    await g('确认'); expect(await Transaction.countDocuments()).toBe(0);
   });
-  it('ANON 重名的平摊人默认全员', async () => {
-    await mentionedMember('同名'); await mentionedMember('同名');
+  it('已绑定与未绑定人员跨类型重名时拒绝分摊', async () => {
+    await mentionedMember('同名');
+    await ExternalMember.create({ projectId: project._id, name: '同名', createdBy: auth.user.id });
     parse.mockResolvedValue({ ...parsed, splitNames: ['同名'] });
-    await g('记账：我付120元，由同名分摊'); expect(last()).toContain('已默认全员');
-    await g('确认'); expect((await Transaction.findOne())?.splitAmong).toHaveLength(0);
+    await g('记账：我付120元，由同名分摊'); expect(last()).toContain('请在网页财务页选择完整分摊名单');
+    await g('确认'); expect(await Transaction.countDocuments()).toBe(0);
   });
-  it('未绑定的真实 @平摊人默认全员，不影响明确的付款人', async () => {
+  it('未绑定的真实 @平摊人无法确认', async () => {
     parse.mockResolvedValue({ ...parsed, splitNames: ['@成员1'] });
     await g('记账：我付120元，与@陌生人平摊', { mentions: [{ member_openid: 'unknown', username: '陌生人' }] });
-    expect(last()).toContain('已默认全员'); await g('确认');
-    expect((await Transaction.findOne())?.splitAmong).toHaveLength(0);
+    expect(last()).toContain('请在网页财务页选择完整分摊名单'); await g('确认');
+    expect(await Transaction.countDocuments()).toBe(0);
   });
-  it('缺少 QQ 元数据的原生 @平摊人默认全员', async () => {
+  it('缺少 QQ 元数据的原生 @平摊人无法确认', async () => {
     parse.mockResolvedValue({ ...parsed, splitNames: ['@成员1'] });
-    await g('记账：我付120元，与<@unknown>平摊'); expect(last()).toContain('已默认全员');
-    await g('确认'); expect((await Transaction.findOne())?.splitAmong).toHaveLength(0);
+    await g('记账：我付120元，与<@unknown>平摊'); expect(last()).toContain('请在网页财务页选择完整分摊名单');
+    await g('确认'); expect(await Transaction.countDocuments()).toBe(0);
   });
-  it('QQ 平铺昵称重名导致平摊对象不明确时默认全员', async () => {
+  it('QQ 平铺昵称重名导致平摊对象无法确认', async () => {
     await mentionedMember('小明甲', { qqMemberIds: [{ groupOpenId: group, memberOpenId: 'a' }] });
     await mentionedMember('小明乙', { qqMemberIds: [{ groupOpenId: group, memberOpenId: 'b' }] });
     parse.mockResolvedValue({ ...parsed, splitNames: ['@成员3'] });
     await g('记账：我付120元，@小明平摊', { mentions: [{ member_openid: 'a', username: '小明' }, { member_openid: 'b', username: '小明' }] });
-    expect(last()).toContain('已默认全员'); await g('确认'); expect((await Transaction.findOne())?.splitAmong).toHaveLength(0);
+    expect(last()).toContain('请在网页财务页选择完整分摊名单'); await g('确认'); expect(await Transaction.countDocuments()).toBe(0);
   });
-  it('整组默认全员后不保留已识别平摊人的绑定检查', async () => {
+  it('仅识别出部分平摊人时也拒绝生成草稿', async () => {
     const member = await mentionedMember('小明', { qqMemberIds: [{ groupOpenId: group, memberOpenId: 'ming' }] });
     parse.mockResolvedValue({ ...parsed, splitNames: ['@成员1', '不存在的人'] });
     await g('记账：我付120元，与@小明及其他人平摊', { mentions: [{ member_openid: 'ming', username: '小明' }] });
-    expect(last()).toContain('已默认全员'); await Membership.deleteOne({ projectId: project._id, userId: member._id });
-    await g('确认'); expect(last()).toContain('已记账'); expect((await Transaction.findOne())?.splitAmong).toHaveLength(0);
+    expect(last()).toContain('请在网页财务页选择完整分摊名单'); await Membership.deleteOne({ projectId: project._id, userId: member._id });
+    await g('确认'); expect(await Transaction.countDocuments()).toBe(0);
   });
-  it('默认全员后仍保留付款人的绑定检查', async () => {
+  it('付款人明确而分摊对象不明时拒绝草稿', async () => {
     const payer = await mentionedMember('付款人', { qqMemberIds: [{ groupOpenId: group, memberOpenId: 'payer' }] });
     parse.mockResolvedValue({ ...parsed, payerName: '@成员1', splitNames: ['不存在的人'] });
     await g('记账：@QQ付款人付120元，分摊人员待定', { mentions: [{ member_openid: 'payer', username: 'QQ付款人' }] });
-    expect(last()).toContain('已默认全员'); await User.updateOne({ _id: payer._id }, { qqMemberIds: [] });
+    expect(last()).toContain('请在网页财务页选择完整分摊名单'); await User.updateOne({ _id: payer._id }, { qqMemberIds: [] });
     await g('确认'); expect(await Transaction.countDocuments()).toBe(0);
   });
-  it('未知的通知对象不阻止明确记账，默认全员仍可确认', async () => {
+  it('未知通知对象不阻断公款池记账', async () => {
     await g('记账：我付120元，全员平摊，@陌生群友知悉', { mentions: [{ member_openid: 'unknown', username: '陌生群友' }] });
-    expect(last()).toContain('平摊：全员'); await g('确认'); expect((await Transaction.findOne())?.splitAmong).toHaveLength(0);
+    expect(last()).toContain('计入活动公款池'); await g('确认'); expect((await Transaction.findOne())?.allocation?.mode).toBe('pool');
+  });
+  it('唯一未绑定人员可作为付款人并参加指定均摊', async () => {
+    const profile = await ExternalMember.create({ projectId: project._id, name: '小夏', createdBy: auth.user.id });
+    parse.mockResolvedValue({ ...parsed, payerName: '小夏', splitNames: ['我', '小夏'] });
+    await g('记账：小夏垫付海报，我和小夏平摊');
+    expect(last()).toContain('付款人：小夏');
+    await g('确认');
+    const tx = await Transaction.findOne();
+    expect(tx?.payerExternalMemberId?.equals(profile._id)).toBe(true);
+    expect(tx?.allocation?.entries.map((e) => e.person.kind)).toEqual(['user', 'external']);
+  });
+
+  it('AI 标记不等额分摊时引导到网页且不生成草稿', async () => {
+    parse.mockResolvedValue({ ...parsed, unsupportedCustomSplit: true });
+    await g('我付120元，按七三分摊');
+    expect(last()).toContain('请在 ANON 网页财务页处理');
+    await g('确认');
+    expect(await Transaction.countDocuments()).toBe(0);
   });
 });
 
@@ -317,7 +336,7 @@ describe('QQ 文字 AI 记账', () => {
 
   it('预览后确认才保存，网页可见、创建人为绑定成员，不产生待办', async () => {
     await g('记账：我印海报花了120.50元');
-    expect(last()).toContain('请确认记账'); expect(last()).toContain('默认本人'); expect(last()).toContain('全员');
+    expect(last()).toContain('请确认记账'); expect(last()).toContain('默认本人'); expect(last()).toContain('计入活动公款池');
     expect(await Transaction.countDocuments()).toBe(0);
     await g('确认');
     const tx = await Transaction.findOne();
@@ -336,7 +355,7 @@ describe('QQ 文字 AI 记账', () => {
     parse.mockResolvedValue({ ...parsed, type: 'income', payerName: '录入员', splitNames: ['我'] });
     await g('记账：收到赞助120.50元'); expect(last()).toContain('收款人：录入员');
     await g('确认'); const tx = await Transaction.findOne();
-    expect(tx?.type).toBe('income'); expect(tx?.splitAmong.map(String)).toEqual([auth.user.id]);
+    expect(tx?.type).toBe('income'); expect(tx?.splitAmong).toEqual([]); expect(tx?.allocation).toBeUndefined();
   });
   it.each([null, { ...parsed, type: null }, { ...parsed, amount: null }, { ...parsed, amount: '-10' }, { ...parsed, amount: '0' }, { ...parsed, amount: '1.234' }, { ...parsed, amount: '999999999999999999' }])('解析失败或缺失/非法金额不建草稿 %j', async (result) => {
     parse.mockResolvedValue(result); await g('记账'); await g('确认'); expect(await Transaction.countDocuments()).toBe(0);

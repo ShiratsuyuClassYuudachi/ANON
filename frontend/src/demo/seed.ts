@@ -2,7 +2,7 @@ import { encryptWithPassphrase } from '../crypto';
 import type { Db, DbProject, DbStage, DbUser } from './types';
 
 /** 种子结构版本：变更时递增，旧会话数据自动作废重种，防 schema 漂移 */
-export const DB_VERSION = 9;
+export const DB_VERSION = 10;
 
 // 种子数据：全部日期相对构建时刻（new Date()）计算，保证演示站任何时候打开都「正在进行中」。
 
@@ -78,7 +78,7 @@ function emptyProject(id: string, name: string, patch: Partial<DbProject>): DbPr
 
 export async function buildSeed(): Promise<Db> {
   const users: DbUser[] = [
-    { id: 'u-demo', email: 'demo@anon.local', name: '林小满', isSuperAdmin: false, contacts: [{ platform: 'QQ', value: '10001' }], onboardedAt: rel(0) },
+    { id: 'u-demo', email: 'demo@anon.local', name: '林小满', isSuperAdmin: false, canIssueDirectRegisterInvite: true, contacts: [{ platform: 'QQ', value: '10001' }], onboardedAt: rel(0) },
     { id: 'u-01', email: 'ajie@anon.local', name: '陈阿桔', isSuperAdmin: false, contacts: [{ platform: 'QQ', value: '20002' }, { platform: '微博', value: '@阿桔' }], onboardedAt: rel(-60) },
     { id: 'u-02', email: 'shenmo@anon.local', name: '沈墨', isSuperAdmin: false, contacts: [{ platform: '微信', value: 'shenmo2026' }], onboardedAt: rel(-60) },
     { id: 'u-03', email: 'suqing@anon.local', name: '苏晴', isSuperAdmin: false, contacts: [{ platform: 'QQ', value: '30003' }], onboardedAt: rel(-60) },
@@ -111,7 +111,7 @@ export async function buildSeed(): Promise<Db> {
   });
 
   const memberships = [
-    { projectId: 'p-demo', userId: 'u-demo', roleName: '管理者' },
+    { projectId: 'p-demo', userId: 'u-demo', roleName: '管理者', duty: '活动统筹' },
     { projectId: 'p-demo', userId: 'u-01', roleName: '成员' },
     { projectId: 'p-demo', userId: 'u-02', roleName: '财务' },
     { projectId: 'p-demo', userId: 'u-03', roleName: '成员' },
@@ -518,19 +518,26 @@ export async function buildSeed(): Promise<Db> {
   return {
     version: DB_VERSION,
     currentUserId: 'u-demo',
+    batchReceipts: {},
     users,
     projects: [p1, p2],
     memberships,
-    externalMembers: [{ id: 'ext-01', projectId: 'p-demo', name: '小夏', duty: '检票、舞台协助', contacts: [{ platform: 'QQ', value: '123456789' }], archivedAt: null, linkedUserId: null, linkedAt: null }],
+    externalMembers: [{ id: 'ext-01', projectId: 'p-demo', name: '小夏', roleName: '成员', duty: '检票、舞台协助', contacts: [{ platform: 'QQ', value: '123456789' }], archivedAt: null, linkedUserId: null, linkedAt: null }, {
+      id: 'ext-02', projectId: 'p-demo', name: '小雨', roleName: '成员', duty: '签到', contacts: [],
+      archivedAt: null, linkedUserId: null, linkedAt: null, generation: 1,
+      personalInvite: { tokenHash: 'dd93426cdb9a7c267e0062c79cee4c41794f660b7c04d6a3c54b598e345bfbd83', generation: 1,
+        issuedBy: 'u-demo', issuedAt: rel(0), expiresAt: rel(3), allowDirectRegister: true,
+        permissions: p1.roles.find((r) => r.name === '成员')?.permissions.slice() ?? [] },
+    }],
     todos,
-    transactions,
+    transactions: [...transactions, { id: 'tx-external', projectId: 'p-demo', type: 'expense', amountCents: 201, note: '检票用品', payerUserId: '', payerExternalMemberId: 'ext-01', splitAmong: [], createdBy: 'u-demo', createdAt: rel(-1), attachments: [] }],
     resourceTypes,
     resources,
     versions,
     accounts,
     workModules,
     physicalCategories,
-    physicalItems,
+    physicalItems: physicalItems.map((item, i) => i === 0 ? { ...item, responsibleId: null, responsibleExternalMemberId: 'ext-01' } : item),
     physicalLogs,
     announcements,
     risks,

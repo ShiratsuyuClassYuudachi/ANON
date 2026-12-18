@@ -2,7 +2,7 @@ import { Router, type Request } from 'express';
 import { isValidObjectId, Types } from 'mongoose';
 import { authRequired } from '../middleware/auth';
 import { loadMembership, requirePermission } from '../middleware/projectAccess';
-import { Membership } from '../models/Membership';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
 import { WorkModule } from '../models/WorkModule';
 import { logActivity } from '../services/activity';
 import { notify } from '../services/notifications';
@@ -62,7 +62,7 @@ async function parseBody(projectId: Types.ObjectId, body: BodyShape, keptExterna
     if (!Array.isArray(body.assigneeIds)) throw new AppError(400, 'bad_request', 'assigneeIds 须为数组');
     const ids = [...new Set(body.assigneeIds.map(String))];
     if (ids.some((x) => !isValidObjectId(x))) throw new AppError(400, 'bad_request', 'assigneeIds 含非法 ID');
-    const cnt = await Membership.countDocuments({ projectId, userId: { $in: ids } });
+    const cnt = await Membership.countDocuments({ ...ACTIVE_MEMBERSHIP_FILTER, projectId, userId: { $in: ids } });
     if (cnt !== ids.length) throw new AppError(400, 'bad_request', '排班成员含非活动成员');
     out.assigneeIds = ids.map((x) => new Types.ObjectId(x));
   }

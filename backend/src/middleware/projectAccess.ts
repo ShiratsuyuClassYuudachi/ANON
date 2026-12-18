@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { Membership, type MembershipDoc } from '../models/Membership';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership, type MembershipDoc } from '../models/Membership';
 import { Project, type ProjectDoc } from '../models/Project';
 import { ALL_PERMISSIONS } from '../services/permissions';
 import { AppError } from '../utils/errors';
@@ -26,7 +26,7 @@ export async function loadMembership(req: Request, _res: Response, next: NextFun
       req.membership = null;
       req.myPermissions = new Set(ALL_PERMISSIONS);
     } else {
-      const membership = await Membership.findOne({ projectId: project._id, userId: req.userId });
+      const membership = await Membership.findOne({ ...ACTIVE_MEMBERSHIP_FILTER, projectId: project._id, userId: req.userId });
       if (!membership) throw new AppError(403, 'forbidden', '不是活动成员');
       req.membership = membership;
       const role = project.roles.find((r) => r.name === membership.roleName);

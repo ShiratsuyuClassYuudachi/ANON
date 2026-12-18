@@ -31,6 +31,8 @@ export interface IQqGroup {
 }
 
 export interface IProject {
+  isTrial: boolean;
+  allowDirectRegisterInvite: boolean;
   name: string;
   description: string;
   status: ProjectStatus;
@@ -69,6 +71,8 @@ const stageSchema = new Schema<IStage>({
 
 const schema = new Schema<IProject>(
   {
+    isTrial: { type: Boolean, default: false, required: true },
+    allowDirectRegisterInvite: { type: Boolean, default: false, required: true },
     name: { type: String, required: true },
     description: { type: String, default: '' },
     status: { type: String, enum: ['draft', 'preparing', 'active', 'settling', 'completed', 'archived', 'cancelled'], default: 'preparing' },

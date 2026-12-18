@@ -5,7 +5,7 @@ import { loadMembership, requirePermission } from '../middleware/projectAccess';
 import { Announcement } from '../models/Announcement';
 import { Incident, INCIDENT_CATEGORIES, type IncidentCategory } from '../models/Incident';
 import { StageRundown, type IStageExecution, type StageRundownDoc } from '../models/StageRundown';
-import { User } from '../models/User';
+import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { WorkModule } from '../models/WorkModule';
 import { logActivity } from '../services/activity';
 import { notify, projectManagerIds } from '../services/notifications';
@@ -55,7 +55,7 @@ async function incidentsWithNames(docs: IncidentLean[]) {
   const modules = moduleIds.length ? await WorkModule.find({ _id: { $in: moduleIds } }).lean() : [];
   const moduleNames = new Map(modules.map((m) => [String(m._id), m.name]));
   const reporterIds = [...new Set(docs.map((d) => String(d.reporterId)))];
-  const users = reporterIds.length ? await User.find({ _id: { $in: reporterIds } }).lean() : [];
+  const users = reporterIds.length ? await User.find({ ...ACTIVE_USER_FILTER, _id: { $in: reporterIds } }).lean() : [];
   const userNames = new Map(users.map((u) => [String(u._id), u.name]));
   return docs.map((d) => incidentJson(d, moduleNames, userNames));
 }

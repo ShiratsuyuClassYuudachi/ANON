@@ -1,7 +1,11 @@
 import { config } from '../config';
-import type { Types } from 'mongoose';
-import { Membership } from '../models/Membership';
-import { User, type UserDoc } from '../models/User';
+import { Types } from 'mongoose';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
+import { ACTIVE_USER_FILTER, User, type UserDoc } from '../models/User';
+import { ExternalMember } from '../models/ExternalMember';
+import type { PersonRef, TransactionAllocation } from '../models/Transaction';
+import { formatCents } from './finance';
+import { personKey } from './personRefs';
 import type { ProjectDoc } from '../models/Project';
 import { AppError } from '../utils/errors';
 import { aiConfigured, parseFinance } from './ai';
@@ -9,7 +13,7 @@ import { createFinanceEntry, parseFinanceAmount } from './financeEntries';
 import { sendC2CMessage, sendGroupMessage } from './qqApi';
 import { checkedQqProject, qqProjects, qqSessionKey, resolveQqMember, resolveQqUser, type QqIdentity, type QqMemberIdentity, type QqMessage } from './qqContext';
 
-type Entry = { type: 'income' | 'expense'; amountCents: number; note: string; payerUserId: string; splitAmong: string[] };
+type Entry = { type: 'income' | 'expense'; amountCents: number; note: string; payer: PersonRef; allocation?: TransactionAllocation };
 type MentionBinding = { identity: QqIdentity; userId: string };
 type Member = QqMemberIdentity & { _id: Types.ObjectId };
 type State = { expiresAt: number; userId: string; original: QqMessage } & (
@@ -37,8 +41,8 @@ function save(key: string, state: State): void {
 }
 
 async function projectMembers(projectId: Types.ObjectId) {
-  const ms = await Membership.find({ projectId }).lean();
-  return User.find({ _id: { $in: ms.map((m) => m.userId) } }).lean();
+  const ms = await Membership.find({ ...ACTIVE_MEMBERSHIP_FILTER, projectId }).lean();
+  return User.find({ ...ACTIVE_USER_FILTER, _id: { $in: ms.map((m) => m.userId) } }).lean();
 }
 
 /** 把真实提及转成模型可引用的标记，姓名不同或同名时仍按 QQ 身份定位。 */
@@ -82,10 +86,17 @@ function prepareMentions(original: QqMessage, users: Member[]) {
 
 async function preview(original: QqMessage, current: QqMessage, user: UserDoc, project: ProjectDoc): Promise<void> {
   const users = await projectMembers(project._id);
+  const profiles = await ExternalMember.find({ projectId: project._id, archivedAt: null, linkedUserId: null }).lean();
+  type Candidate = { _id: Types.ObjectId; name: string; external?: boolean };
+  const refOf = (candidate: Candidate): PersonRef => ({ kind: candidate.external ? 'external' : 'user', id: candidate._id });
   const { text, references } = prepareMentions(original, users);
   const parsed = await parseFinance(text, { mentions: references.map((r) => r.ref) });
   if (!parsed) {
     await reply(current, '记账解析暂时不可用，请稍后重试，或在 ANON 财务页手动添加。');
+    return;
+  }
+  if (parsed.unsupportedCustomSplit) {
+    await reply(current, '按比例或不等额分摊请在 ANON 网页财务页处理。');
     return;
   }
   if (!parsed.type || parsed.amount === null) {
@@ -94,7 +105,7 @@ async function preview(original: QqMessage, current: QqMessage, user: UserDoc, p
   }
   const amountCents = parseFinanceAmount(parsed.amount);
   const mentionBindings: MentionBinding[] = [];
-  const resolveName = (name: string | null) => {
+  const resolveName = (name: string | null): Candidate => {
     // 「我」是录入者；即使群里另有人昵称叫「我」，也不能覆盖这个语义。
     if (name === null || ['我', '本人', '自己'].includes(name)) {
       const self = users.find((u) => String(u._id) === String(user._id));
@@ -114,23 +125,21 @@ async function preview(original: QqMessage, current: QqMessage, user: UserDoc, p
     }
     if (name && /^@成员\d+$/.test(name)) throw new AppError(400, 'bad_request', '未识别的 @成员引用，请重新发送完整记账内容。');
     const plainName = name.replace(/^@/, '');
-    const found = users.filter((u) => u.name === plainName);
+    const found = [...users, ...profiles.map((p) => ({ ...p, external: true }))].filter((u) => u.name === plainName);
     if (found.length !== 1) throw new AppError(400, 'bad_request', `成员「${name}」不存在或重名，请在网页选择成员，或使用唯一姓名完整重发。`);
     return found[0];
   };
   const payer = resolveName(parsed.payerName);
-  const payerBindingCount = mentionBindings.length;
-  let split: Member[] = [];
-  let splitUnclear = false;
-  try {
-    split = [...new Map((parsed.splitNames?.map(resolveName) ?? []).map((u) => [String(u._id), u])).values()];
-  } catch (err) {
-    if (!(err instanceof AppError) || err.code !== 'bad_request') throw err;
-    // 整组不明确时按全员平摊，不能只保留其中已识别的人。
-    splitUnclear = true;
-    mentionBindings.splice(payerBindingCount);
+  let split: Candidate[] = [];
+  if (parsed.type === 'expense' && parsed.splitNames?.length) {
+    try {
+      split = [...new Map(parsed.splitNames.map(resolveName).map((p) => [personKey(refOf(p)), p])).values()];
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error;
+      throw new AppError(400, 'bad_request', `${error.message}请在网页财务页选择完整分摊名单。`);
+    }
   }
-  const memberLabel = (member: Member) => {
+  const memberLabel = (member: Candidate) => {
     const nickname = references.find((r) => r.user && String(r.user._id) === String(member._id))?.identity.username?.trim();
     return nickname && nickname !== member.name ? `${member.name}（@${nickname}）` : member.name;
   };
@@ -138,9 +147,10 @@ async function preview(original: QqMessage, current: QqMessage, user: UserDoc, p
     const mention = references.find((r) => r.ref === ref);
     return mention?.user?.name ?? mention?.identity.username ?? '群成员';
   });
-  const entry: Entry = { type: parsed.type, amountCents, note, payerUserId: String(payer._id), splitAmong: [...new Set(split.map((u) => String(u._id)))] };
+  const entry: Entry = { type: parsed.type, amountCents, note, payer: refOf(payer), allocation: parsed.type === 'expense'
+    ? { mode: split.length ? 'equal' : 'pool', entries: split.map((p) => ({ person: refOf(p) })) } : undefined };
   save(qqSessionKey(current)!, { step: 'confirm', original, userId: String(user._id), projectId: String(project._id), entry, mentionBindings, expiresAt: Date.now() + TTL });
-  await reply(current, `请确认记账：\n活动：${project.name}\n类型：${entry.type === 'income' ? '收入' : '支出'}\n金额：${(amountCents / 100).toFixed(2)} 元\n${entry.type === 'income' ? '收款人' : '付款人'}：${memberLabel(payer)}${parsed.payerName === null ? '（默认本人）' : ''}\n平摊：${split.length ? split.map(memberLabel).join('、') : splitUnclear ? '全员（平摊对象不明确，已默认全员；随活动成员变动）' : '全员（默认平摊范围；随活动成员变动）'}\n事由：${entry.note || '未提供'}\n回复「确认」保存，回复「取消」或 0 放弃；修改请完整重发。${current.group_openid ? '\n群内回复请继续 @我。' : ''}`);
+  await reply(current, `请确认记账：\n活动：${project.name}\n类型：${entry.type === 'income' ? '收入' : '支出'}\n金额：${formatCents(amountCents)} 元\n${entry.type === 'income' ? '收款人' : '付款人'}：${memberLabel(payer)}${parsed.payerName === null ? '（默认本人）' : ''}\n平摊：${entry.type === 'income' ? '收入计入活动公款池' : split.length ? split.map(memberLabel).join('、') : '计入活动公款池（按分账规则结算）'}\n事由：${entry.note || '未提供'}\n回复「确认」保存，回复「取消」或 0 放弃；修改请完整重发。${current.group_openid ? '\n群内回复请继续 @我。' : ''}`);
 }
 
 export async function beginQqFinance(original: QqMessage, current = original): Promise<void> {
@@ -215,7 +225,7 @@ export async function handleQqFinance(d: QqMessage): Promise<boolean> {
       }
     }
     const tx = await createFinanceEntry({ ...state.entry, projectId: project._id, userId: String(user._id), userName: user.name });
-    const delivered = await reply(d, `已记账：${tx.type === 'income' ? '收入' : '支出'} ${(tx.amountCents / 100).toFixed(2)} 元\n活动：${project.name}\n事由：${tx.note || '未提供'}${config.publicBaseUrl ? `\n查看：${config.publicBaseUrl}/p/${project._id}?tab=finance` : ''}`).catch(() => false);
+    const delivered = await reply(d, `已记账：${tx.type === 'income' ? '收入' : '支出'} ${formatCents(tx.amountCents)} 元\n活动：${project.name}\n事由：${tx.note || '未提供'}${config.publicBaseUrl ? `\n查看：${config.publicBaseUrl}/p/${project._id}?tab=finance` : ''}`).catch(() => false);
     if (!delivered) console.error('[qq-finance] 账目已保存，但结果回复失败');
   } catch (err) { await fail(d, err); }
   return true;

@@ -1,6 +1,6 @@
 import type { Types } from 'mongoose';
 import { Project } from '../models/Project';
-import { User } from '../models/User';
+import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { config } from '../config';
 import { aiConfigured } from './ai';
 import { consumeBindCode, QQ_GROUP_TYPE_KEYS } from './qqbot';
@@ -91,7 +91,7 @@ async function runChatExport(
 /** C2C 合并转发导出：仅核验 QQ 已绑定 ANON 账号，文件归个人（仅本人/超管可见） */
 async function handleC2cExport(d: C2CMessagePayload, openid: string): Promise<void> {
   const reply = (text: string) => (d.id ? sendC2CMessage(openid, text, { msgId: d.id }) : Promise.resolve(false));
-  const user = await User.findOne({ qqOpenId: openid }).lean();
+  const user = await User.findOne({ ...ACTIVE_USER_FILTER, qqOpenId: openid }).lean();
   if (!user) {
     await reply('请先在 ANON「个人资料」页生成绑定码并发送「绑定 XXXXXX」，完成绑定后再导出聊天记录。');
     return;
@@ -109,7 +109,7 @@ async function handleGroupExport(d: GroupAtMessagePayload, groupOpenid: string):
   }
   const memberOpenid = d.author?.member_openid;
   const user = memberOpenid
-    ? await User.findOne({
+    ? await User.findOne({ ...ACTIVE_USER_FILTER,
         qqMemberIds: { $elemMatch: { groupOpenId: groupOpenid, memberOpenId: memberOpenid } },
       }).lean()
     : null;
@@ -120,7 +120,7 @@ async function handleGroupExport(d: GroupAtMessagePayload, groupOpenid: string):
 async function handleC2cCollectMarker(marker: string, openid: string, msgId?: string): Promise<void> {
   const reply = (text: string) => (msgId ? sendC2CMessage(openid, text, { msgId }) : Promise.resolve(false));
   if (marker === '开始导出') {
-    const user = await User.findOne({ qqOpenId: openid }).lean();
+    const user = await User.findOne({ ...ACTIVE_USER_FILTER, qqOpenId: openid }).lean();
     if (!user) {
       await reply('请先在 ANON「个人资料」页生成绑定码并发送「绑定 XXXXXX」，完成绑定后再导出聊天记录。');
       return;

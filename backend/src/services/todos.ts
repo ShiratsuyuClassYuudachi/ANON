@@ -1,5 +1,5 @@
 import { isValidObjectId, type Types } from 'mongoose';
-import { Membership } from '../models/Membership';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
 import { Todo, type TodoDoc } from '../models/Todo';
 import { AppError } from '../utils/errors';
 import { logActivity } from './activity';
@@ -10,7 +10,7 @@ import { assertExternalAssignees } from './projectPeople';
 
 export async function assertAssigneesAreMembers(projectId: Types.ObjectId | string, assigneeIds: string[]) {
   if (assigneeIds.some((id) => !isValidObjectId(id))) throw new AppError(400, 'bad_request', '负责人 ID 非法');
-  const count = await Membership.countDocuments({
+  const count = await Membership.countDocuments({ ...ACTIVE_MEMBERSHIP_FILTER,
     projectId,
     userId: { $in: assigneeIds },
   });

@@ -13,6 +13,7 @@ import { dashboardRouter } from './routes/dashboard';
 import { filesRouter, projectFilesRouter } from './routes/files';
 import { financeRouter } from './routes/finance';
 import { externalMembersRouter } from './routes/externalMembers';
+import { publicInvitesRouter } from './routes/personalInvites';
 import { invitesRouter } from './routes/invites';
 import { lostFoundRouter, publicLostFoundRouter } from './routes/lostFound';
 import { materialsRouter } from './routes/materials';
@@ -92,6 +93,7 @@ const publicLimiter = rateLimit({
   skip: () => process.env.NODE_ENV === 'test',
   message: { error: { code: 'rate_limited', message: '请求过于频繁，请稍后再试' } },
 });
+app.use('/api/public/invites', publicInvitesRouter);
 app.use('/api/public/lostfound', publicLimiter, publicLostFoundRouter);
 app.use('/api/public/rundown-screen', publicLimiter, publicRundownScreenRouter);
 app.use('/api/files', filesRouter);

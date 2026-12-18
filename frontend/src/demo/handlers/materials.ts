@@ -1,4 +1,4 @@
-import { badRequest, bodyObj, deleteDemoFiles, err, fileResponse, form, getFileOr404, json, notFound, nowIso, parseVis, requireProject, storeUpload, uid } from '../helpers';
+import { currentUser, badRequest, bodyObj, deleteDemoFiles, err, fileResponse, form, getFileOr404, json, notFound, nowIso, parseVis, requireProject, storeUpload, uid } from '../helpers';
 import { def, type Route } from '../router';
 import type { Ctx, Db, DbResource, DbResourceVersion } from '../types';
 import { MATERIAL_MAX_BYTES } from '../../api/client';
@@ -23,7 +23,7 @@ function uploadSessions(db: Db) {
 }
 function ownUpload(ctx: Ctx, id: string) {
   const session = uploadSessions(ctx.db).get(id);
-  if (!session || session.projectId !== ctx.params.pid || session.userId !== ctx.db.currentUserId) throw notFound('上传会话不存在或已过期，请重新上传');
+  if (!session || session.projectId !== ctx.params.pid || session.userId !== currentUser(ctx.db).id) throw notFound('上传会话不存在或已过期，请重新上传');
   return session;
 }
 function receivedFile(ctx: Ctx, fields: Record<string, unknown>): File | null {
@@ -108,7 +108,7 @@ export const materialRoutes: Route[] = [
     const sessions = uploadSessions(ctx.db);
     if (sessions.size >= 3) return err(429, 'upload_limit', '同时上传的文件过多，请完成或取消其他上传后重试');
     const uploadId = uid();
-    sessions.set(uploadId, { projectId: ctx.params.pid, userId: ctx.db.currentUserId, filename: b.filename, mime: typeof b.mime === 'string' ? b.mime : 'application/octet-stream', size: b.size, received: 0, chunks: [], touchedAt: Date.now() });
+    sessions.set(uploadId, { projectId: ctx.params.pid, userId: currentUser(ctx.db).id, filename: b.filename, mime: typeof b.mime === 'string' ? b.mime : 'application/octet-stream', size: b.size, received: 0, chunks: [], touchedAt: Date.now() });
     return json({ uploadId, chunkSize: CHUNK_SIZE }, 201);
   }),
   def('PUT', '/api/projects/:pid/materials/uploads/:uploadId', async (ctx) => {
@@ -234,7 +234,7 @@ export const materialRoutes: Route[] = [
         note: String(fields.note ?? ''),
         fileId,
         hasPreview: previewable(file.type || '', file.name),
-        createdBy: db.currentUserId,
+        createdBy: currentUser(db).id,
         createdAt: nowIso(),
       });
     }
@@ -300,7 +300,7 @@ export const materialRoutes: Route[] = [
       note: String(fields.note ?? ''),
       fileId,
       hasPreview: previewable(file.type || '', file.name),
-      createdBy: db.currentUserId,
+      createdBy: currentUser(db).id,
       createdAt: nowIso(),
     };
     db.versions.push(version);

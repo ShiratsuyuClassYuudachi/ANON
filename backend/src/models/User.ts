@@ -1,6 +1,17 @@
 import { Schema, model, models, type HydratedDocument, type Model, type Types } from 'mongoose';
 
+export const ACTIVE_USER_FILTER = { accountStatus: { $in: ['active' as const, null] } };
+export type RegisteredVia = 'invite_code' | 'bootstrap' | 'personal_invite' | 'trial';
+
 export interface IUser {
+  accountStatus: 'active' | 'pending_invite';
+  pendingInviteExternalId: Types.ObjectId | null;
+  pendingBindingOpId: string | null;
+  isTrial: boolean;
+  canIssueDirectRegisterInvite: boolean;
+  registeredVia?: RegisteredVia;
+  invitedByUserId?: Types.ObjectId | null;
+  invitedProjectId?: Types.ObjectId | null;
   email: string;
   name: string;
   passwordHash: string;
@@ -20,6 +31,14 @@ export type UserDoc = HydratedDocument<IUser>;
 
 const userSchema = new Schema<IUser>(
   {
+    accountStatus: { type: String, enum: ['active', 'pending_invite'], default: 'active', required: true },
+    pendingInviteExternalId: { type: Schema.Types.ObjectId, default: null },
+    pendingBindingOpId: { type: String, default: null },
+    isTrial: { type: Boolean, default: false, required: true },
+    canIssueDirectRegisterInvite: { type: Boolean, default: false, required: true },
+    registeredVia: { type: String, enum: ['invite_code', 'bootstrap', 'personal_invite', 'trial'] },
+    invitedByUserId: { type: Schema.Types.ObjectId, default: null },
+    invitedProjectId: { type: Schema.Types.ObjectId, default: null },
     email: { type: String, required: true, unique: true, lowercase: true, trim: true },
     name: { type: String, required: true },
     passwordHash: { type: String, required: true },
@@ -34,10 +53,15 @@ const userSchema = new Schema<IUser>(
   { timestamps: true },
 );
 
+userSchema.index({ accountStatus: 1, createdAt: 1 });
+userSchema.index({ isTrial: 1 });
+
 // vitest 在同一 fork 中跨测试文件复用外部化的 mongoose 实例，模型需幂等注册
 export const User: Model<IUser> = models.User ?? model<IUser>('User', userSchema);
 
 export interface PublicUser {
+  isTrial: boolean;
+  canIssueDirectRegisterInvite: boolean;
   id: string;
   email: string;
   name: string;
@@ -48,6 +72,8 @@ export interface PublicUser {
 
 export function publicUser(u: UserDoc): PublicUser {
   return {
+    isTrial: u.isTrial === true,
+    canIssueDirectRegisterInvite: u.isSuperAdmin || u.canIssueDirectRegisterInvite === true,
     id: u._id.toString(),
     email: u.email,
     name: u.name,

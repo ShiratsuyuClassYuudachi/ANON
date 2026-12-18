@@ -1,3 +1,6 @@
+import { setTokens } from '../api/client';
+import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../auth';
 import { RotateCcw } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
@@ -34,6 +37,39 @@ export default function DemoBanner() {
       >
         <RotateCcw aria-hidden="true" className="size-3.5" /> {resetting ? '正在还原…' : '还原示例数据'}
       </Button>
+      <DemoViewSwitcher />
     </div>
   );
+}
+
+export function DemoViewSwitcher({ stay = false }: { stay?: boolean }) {
+  const auth = useAuth();
+  const navigate = useNavigate();
+  if (import.meta.env.VITE_DEMO !== 'true') return null;
+  const choose = async (view: import('../demo/install').DemoView) => {
+    try {
+      const { switchDemoView } = await import('../demo/install');
+      const session = switchDemoView(view);
+      if (!session) {
+        if (stay) auth.logout();
+        else {
+          // 访客进入公开页时重载当前标签页，演示库会按已保存的访客身份恢复。
+          setTokens(null, null);
+          window.location.replace('/invite/person');
+        }
+        return;
+      }
+      auth.login(session.token, session.user, null, session.refreshToken);
+      if (!stay) navigate('/p/p-demo?tab=members', { replace: true });
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+  };
+  return <div className="flex flex-wrap items-center gap-1" aria-label="演示视角切换">
+    <span className="text-xs text-muted-foreground">演示视角</span>
+    <Button className="min-h-11" size="sm" variant="ghost" onClick={() => void choose('host')}>主办</Button>
+    <Button className="min-h-11" size="sm" variant="ghost" onClick={() => void choose('guest')}>未登录访客</Button>
+    <Button className="min-h-11" size="sm" variant="ghost" onClick={() => void choose('existing')}>已有活动成员</Button>
+    <Button className="min-h-11" size="sm" variant="ghost" onClick={() => void choose('registered')}>刚注册的新成员</Button>
+  </div>;
 }

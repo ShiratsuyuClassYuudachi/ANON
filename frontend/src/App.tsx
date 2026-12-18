@@ -10,6 +10,7 @@ import { Skeleton } from './components/ui/skeleton';
 import Admin from './pages/Admin';
 import DocsPage from './pages/DocsPage';
 import DownloadFile from './pages/DownloadFile';
+import PersonalInvite from './pages/PersonalInvite';
 import InviteAccept from './pages/InviteAccept';
 import Login from './pages/Login';
 import Me from './pages/Me';
@@ -59,10 +60,12 @@ function OnboardingGate() {
 }
 
 export default function App() {
+  const { user } = useAuth();
   return (
     <>
       <Routes>
         <Route path="/login" element={<Login />} />
+        <Route path="/invite/person" element={<PersonalInvite />} />
         <Route path="/register" element={<Register />} />
         <Route path="/lf/:token" element={<PublicLostFound />} />
         <Route path="/screen/:token" element={<RundownScreenPage />} />
@@ -93,7 +96,7 @@ export default function App() {
         <Route
           element={
             <RequireAuth>
-              <Layout />
+              <Layout key={user?.id} />
             </RequireAuth>
           }
         >

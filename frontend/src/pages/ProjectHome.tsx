@@ -30,7 +30,7 @@ import SettingsTab from '../components/project/SettingsTab';
 import TodosTab from '../components/project/TodosTab';
 import ToolsTab from '../components/project/ToolsTab';
 import WorkTab from '../components/project/WorkTab';
-import type { ExternalMember, Member, ProjectDetail } from '../types';
+import type { ExternalMember, PersonRosterItem, Member, ProjectDetail } from '../types';
 import type { ActivityShellControls } from '@/components/Layout';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -40,6 +40,8 @@ interface Detail {
   project: ProjectDetail;
   members: Member[];
   externalMembers?: ExternalMember[];
+  people?: PersonRosterItem[];
+  grantableRoles?: string[];
   myRole: string;
   myPermissions: string[];
 }
@@ -52,7 +54,7 @@ const TABS = [
   { key: 'accounts', label: '账号', icon: KeyRound, visible: () => true },
   { key: 'work', label: '现场', icon: ClipboardList, visible: () => true },
   { key: 'tools', label: '工具', icon: Wrench, visible: () => true },
-  { key: 'members', label: '成员', icon: Users, visible: () => true },
+  { key: 'members', label: '人员', icon: Users, visible: () => true },
   { key: 'roles', label: '角色', icon: Shield, visible: (p: string[]) => hasAny(p, ['project:manage', 'role:manage']) },
   { key: 'settings', label: '设置', icon: Settings, visible: (p: string[]) => p.includes('project:manage') },
 ] as const;
@@ -201,10 +203,10 @@ export default function ProjectHome() {
           <TodosTab project={detail.project} externalMembers={detail.externalMembers ?? []} members={detail.members} myPermissions={detail.myPermissions} />
         )}
         {activeTab === 'finance' && (
-          <FinanceTab project={detail.project} members={detail.members} myPermissions={detail.myPermissions} />
+          <FinanceTab project={detail.project} people={detail.people ?? []} members={detail.members} myPermissions={detail.myPermissions} />
         )}
         {activeTab === 'materials' && (
-          <MaterialsTab project={detail.project} members={detail.members} myPermissions={detail.myPermissions} />
+          <MaterialsTab project={detail.project} people={detail.people ?? []} members={detail.members} myPermissions={detail.myPermissions} />
         )}
         {activeTab === 'accounts' && (
           <AccountsTab project={detail.project} members={detail.members} myPermissions={detail.myPermissions} />
@@ -217,9 +219,9 @@ export default function ProjectHome() {
         )}
         {activeTab === 'members' && (
           <MembersTab
-            externalMembers={detail.externalMembers ?? []}
+            people={detail.people ?? []}
+            grantableRoles={detail.grantableRoles ?? []}
             project={detail.project}
-            members={detail.members}
             myPermissions={detail.myPermissions}
             onChanged={load}
           />

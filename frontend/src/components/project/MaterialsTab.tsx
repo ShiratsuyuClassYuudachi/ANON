@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { api, downloadUrl, uploadMaterial, validateMaterialFile } from '../../api/client';
 import AuthImg from '../AuthImg';
 import AuthMedia, { previewKindOf } from '../AuthMedia';
-import type {
+import type { PersonRosterItem,
   Member,
   ProjectDetail,
   ResourceItem,
@@ -51,6 +51,7 @@ import { Textarea } from '@/components/ui/textarea';
 interface Props {
   project: ProjectDetail;
   members: Member[];
+  people: PersonRosterItem[];
   myPermissions: string[];
 }
 
@@ -412,7 +413,7 @@ function ResourceCard({
   );
 }
 
-export default function MaterialsTab({ project, members, myPermissions }: Props) {
+export default function MaterialsTab({ project, members, people, myPermissions }: Props) {
   const [view, setView] = useState<'digital' | 'physical'>('digital');
   const [categoryView, setCategoryView] = useState(false);
   const canManage = myPermissions.includes('project:manage') || myPermissions.includes('materials:manage');
@@ -615,7 +616,7 @@ export default function MaterialsTab({ project, members, myPermissions }: Props)
     return (
       <div className="space-y-3">
         <div data-tour="tab-materials" className="flex items-center justify-between gap-2"><h1 className="editorial-heading">物料</h1>{viewSwitcher}</div>
-        <PhysicalTab project={project} members={members} myPermissions={myPermissions} />
+        <PhysicalTab project={project} people={people} members={members} myPermissions={myPermissions} />
       </div>
     );
   }

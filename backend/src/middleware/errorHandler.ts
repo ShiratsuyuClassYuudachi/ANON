@@ -8,6 +8,10 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
     res.status(err.status).json({ error: { code: err.code, message: err.message } });
     return;
   }
+  if ((err as { code?: number })?.code === 11000) {
+    res.status(409).json({ error: { code: 'conflict', message: '记录已存在或已被其他操作更新' } });
+    return;
+  }
   if (err instanceof MulterError) {
     const limit = req.path.includes('/materials/uploads/') ? '8 MB' : req.path.includes('/materials') ? '1 GB（1024 MB）' : '20 MB';
     res.status(err.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({

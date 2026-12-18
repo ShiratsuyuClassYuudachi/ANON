@@ -1,9 +1,9 @@
 import { Router } from 'express';
-import { authRequired } from '../middleware/auth';
+import { authRequired, rejectApiKey } from '../middleware/auth';
 import { loadMembership, requirePermission } from '../middleware/projectAccess';
 import { ApiKey } from '../models/ApiKey';
 import { CustomTool, type CustomToolDoc } from '../models/CustomTool';
-import { User } from '../models/User';
+import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { logActivity } from '../services/activity';
 import { ALL_PERMISSIONS } from '../services/permissions';
 import { ah } from '../utils/async';
@@ -66,7 +66,7 @@ customToolsRouter.get(
   ah(async (req, res) => {
     const tools = await CustomTool.find({ projectId: req.project!._id }).sort({ createdAt: 1 });
     const userIds = [...new Set(tools.map((t) => t.createdBy.toString()))];
-    const users = userIds.length ? await User.find({ _id: { $in: userIds } }).lean() : [];
+    const users = userIds.length ? await User.find({ ...ACTIVE_USER_FILTER, _id: { $in: userIds } }).lean() : [];
     const nameById = new Map(users.map((u) => [u._id.toString(), u.name]));
     res.json({ tools: tools.map((t) => toolJson(t, nameById.get(t.createdBy.toString()) ?? '未知用户')) });
   }),
@@ -125,6 +125,7 @@ customToolsRouter.delete(
 
 customToolsRouter.post(
   '/:toolId/launch',
+  rejectApiKey,
   ah(async (req, res) => {
     const tool = await CustomTool.findOne({ _id: req.params.toolId, projectId: req.project!._id });
     if (!tool) throw new AppError(404, 'not_found', '工具不存在');

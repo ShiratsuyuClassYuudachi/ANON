@@ -1,6 +1,13 @@
 import { Schema, model, models, type HydratedDocument, type Model, type Types } from 'mongoose';
 
+export const ACTIVE_MEMBERSHIP_FILTER = { status: { $ne: 'pending_bind' as const } };
+
 export interface IMembership {
+  duty: string;
+  dutyMergedFromIds: Types.ObjectId[];
+  defaultPoolParticipant: boolean;
+  status?: 'active' | 'pending_bind';
+  bindingOpId?: string | null;
   projectId: Types.ObjectId;
   userId: Types.ObjectId;
   roleName: string;
@@ -12,6 +19,11 @@ const schema = new Schema<IMembership>(
   {
     projectId: { type: Schema.Types.ObjectId, ref: 'Project', required: true },
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    duty: { type: String, default: '' },
+    dutyMergedFromIds: { type: [Schema.Types.ObjectId], default: [] },
+    defaultPoolParticipant: { type: Boolean, default: true },
+    status: { type: String, enum: ['active', 'pending_bind'], default: 'active' },
+    bindingOpId: { type: String, default: null },
     roleName: { type: String, required: true },
   },
   { timestamps: true },

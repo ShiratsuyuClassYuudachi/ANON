@@ -1,4 +1,4 @@
-import { badRequest, bodyObj, form, formStr, json, notFound, nowIso, requireProject, uid } from '../helpers';
+import { currentUser, badRequest, bodyObj, form, formStr, json, notFound, nowIso, requireProject, uid } from '../helpers';
 import { def, type Route } from '../router';
 import type { Ctx, DbLostFoundItem, DbLostFoundShare } from '../types';
 
@@ -120,7 +120,7 @@ export const lostFoundRoutes: Route[] = [
       status: 'pending',
       claimedAt: null,
       claimNote: '',
-      createdBy: ctx.db.currentUserId,
+      createdBy: currentUser(ctx.db).id,
       createdAt: now,
       updatedAt: now,
     };

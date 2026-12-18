@@ -86,10 +86,10 @@ describe('AI 录入输出校验', () => {
     }
   });
 
-  it('十进制大金额精确转分，超过安全整数范围则拒绝', () => {
-    expect(parseFinanceAmount('90071992547409.91')).toBe(Number.MAX_SAFE_INTEGER);
+  it('按整数分精确解析单笔上限', () => {
+    expect(parseFinanceAmount('100000000.00')).toBe(10_000_000_000);
     expect(parseFinanceAmount('120.50')).toBe(12050);
-    expect(() => parseFinanceAmount('90071992547409.92')).toThrow('金额');
+    expect(() => parseFinanceAmount('100000000.01')).toThrow('金额');
   });
 
   it('向 AI 传递合法提及引用并保留付款/平摊角色，服务端再映射用户身份', async () => {
@@ -99,7 +99,7 @@ describe('AI 录入输出校验', () => {
     expect(prompt).toContain('["@成员1","@成员2"]');
     expect(prompt).toContain('被 @ 不等于付款人');
   });
-  it('平摊对象不明确时提示模型默认全员，保留有效收支和金额', async () => {
+  it('提示模型区分公款池和无法确认的名单', async () => {
     respond({ type: 'expense', amount: '120', note: '海报', payerName: null, splitNames: null });
     expect(await parseFinance('我付120元，相关人员分摊，具体人员不清楚')).toMatchObject({ type: 'expense', amount: '120', splitNames: null });
     expect(complete.mock.calls[0][0].messages[0].content).toContain('平摊对象不明确');
@@ -107,9 +107,13 @@ describe('AI 录入输出校验', () => {
   it('记账保留缺失字段，不猜测金额和人名，十进制金额不经过浮点计算', async () => {
     const value = { type: 'expense', amount: '120.50', note: ' 海报 ', payerName: null, splitNames: null };
     respond(value);
-    expect(await parseFinance('记账')).toEqual({ ...value, note: '海报' });
+    expect(await parseFinance('记账')).toEqual({ ...value, note: '海报', unsupportedCustomSplit: false });
     respond({ ...value, type: null, amount: null });
     expect(await parseFinance('缺金额')).toMatchObject({ type: null, amount: null });
+  });
+  it('显式标记不等额分摊，提示调用方引导至网页', async () => {
+    respond({ type: null, amount: null, note: '', payerName: null, splitNames: null, unsupportedCustomSplit: true });
+    expect(await parseFinance('我付120元按七三分摊')).toMatchObject({ unsupportedCustomSplit: true });
   });
   it.each([
     { type: 'transfer' }, { amount: 120.5 }, { amount: '1.234' }, { amount: '-1' },

@@ -1,5 +1,6 @@
+import { publicProfile } from './people';
 import type { Visibility } from '../types';
-import type { Ctx, Db, DbFile, DbMembership, DbProject, DbUser } from './types';
+import type { Ctx, Db, DbApiKey, DbFile, DbMembership, DbProject, DbUser } from './types';
 
 /** 与后端一致的错误信封：{ error: { code, message } }（api() 读取 error.message 抛出） */
 export function err(status: number, code: string, message: string): Response {
@@ -27,7 +28,9 @@ export const nowIso = () => new Date().toISOString();
 // ---------- 常用查询 ----------
 
 export function currentUser(db: Db): DbUser {
-  return db.users.find((u) => u.id === db.currentUserId)!;
+  const user = db.users.find((u) => u.id === db.currentUserId);
+  if (!user) throw err(401, 'unauthorized', '请先登录');
+  return user;
 }
 
 export function nameOf(db: Db, userId: string): string {
@@ -45,9 +48,22 @@ export function requireProject(ctx: Ctx): { project: DbProject; membership: DbMe
 }
 
 /** 当前用户在该项目的权限点：按成员角色现算（角色被编辑/删除后随之变化） */
+const demoKeyContext = new WeakMap<Db, DbApiKey>();
+
+export function dbForApiKey(db: Db, key: DbApiKey): Db {
+  const view = new Proxy(db, {
+    get(target, property, receiver) {
+      return property === 'currentUserId' ? key.userId : Reflect.get(target, property, receiver);
+    },
+  });
+  demoKeyContext.set(view, key);
+  return view;
+}
+
 export function myPermissions(db: Db, project: DbProject, membership: DbMembership): Set<string> {
   const role = project.roles.find((r) => r.name === membership.roleName);
-  return new Set(role?.permissions ?? []);
+  const key = demoKeyContext.get(db);
+  return new Set((role?.permissions ?? []).filter((permission) => !key || key.scopes.includes(permission)));
 }
 
 export function membersOf(db: Db, projectId: string): DbMembership[] {
@@ -58,7 +74,7 @@ export function membersOf(db: Db, projectId: string): DbMembership[] {
 export function membersJson(db: Db, projectId: string) {
   return membersOf(db, projectId).map((m) => {
     const u = db.users.find((x) => x.id === m.userId);
-    return { userId: m.userId, roleName: m.roleName, name: u?.name ?? '未知', email: u?.email ?? '', externalProfiles: db.externalMembers.filter((x) => x.projectId === projectId && x.linkedUserId === m.userId && !x.archivedAt) };
+    return { userId: m.userId, roleName: m.roleName, name: u?.name ?? '未知', email: u?.email ?? '', duty: m.duty ?? '', externalProfiles: db.externalMembers.filter((x) => x.projectId === projectId && x.linkedUserId === m.userId && !x.archivedAt).map(publicProfile) };
   });
 }
 

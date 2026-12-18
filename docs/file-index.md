@@ -16,7 +16,7 @@
 | 功能域 | 后端 | 前端 | 测试 |
 |---|---|---|---|
 | 认证/注册/会话 | routes/auth.ts、middleware/auth.ts、services/session.ts、utils/jwt.ts、models/{User,RefreshToken,InviteCode}.ts | pages/{Login,Register}.tsx、auth.tsx、api/client.ts | tests/auth.test.ts |
-| 项目/成员/角色/邀请 | routes/projects.ts、routes/invites.ts、models/{Project,Membership,ProjectInvite,ExternalMember}.ts、routes/externalMembers.ts、services/{permissions,projectPeople}.ts | pages/{Projects,ProjectHome,InviteAccept}.tsx、project/{MembersTab,ExternalMembersPanel,TaskAssigneePicker,RolesTab,SettingsTab}.tsx | tests/{projects,invites,external-members}.test.ts |
+| 项目/成员/角色/邀请 | routes/{projects,invites,personalInvites,externalMembers}.ts、models/{Project,Membership,ProjectInvite,ExternalMember,ExternalMemberBatchReceipt}.ts、services/{permissions,projectPeople,personBinding,roleDelegation}.ts | pages/{Projects,ProjectHome,InviteAccept,PersonalInvite}.tsx、project/{MembersTab,TaskAssigneePicker,RolesTab,SettingsTab}.tsx | tests/{projects,invites,external-members,personal-invites}.test.ts |
 | 待办（含模板/进度） | routes/todos.ts、models/{Todo,ReminderLog}.ts、services/{template,todos}.ts | project/{TodosTab,TodoFormDialog,TodoActionSheet}.tsx | tests/{todos,todo-complete,todo-updates,template}.test.ts |
 | 财务 | routes/finance.ts、models/Transaction.ts、services/{finance,financeEntries}.ts | project/FinanceTab.tsx（记账/修改金额/汇总）、demo/handlers/finance.ts（演示站同契约） | tests/finance.test.ts（含金额修改、权限、凭证保留及汇总结算/导出） |
 | 物料/资料库/文件 | routes/{materials,files}.ts、models/{Resource,ResourceType,ResourceVersion,File}.ts、services/{materialVisibility,materialUploads,preview,storage}.ts、middleware/upload.ts | project/MaterialsTab.tsx（两层类别/联动筛选/类别管理/上传进度/小图与大图预览）、components/{AuthImg,AuthMedia}.tsx | tests/{materials,material-uploads,files}.test.ts |
@@ -131,7 +131,10 @@
 - `activity.ts` — logActivity 异步写操作日志
 - `dashboard.ts` — buildSummary/buildMyActions/buildSchedule 仪表盘聚合
 - `demoSeed.ts` — seedDemoData/deleteDemoData（CLI 与试用共用）
-- `financeEntries.ts` — 网页与 QQ 共用账目创建、人民币金额转分与成员校验
+- `financeEntries.ts` — 网页与 QQ 共用账目创建、人民币金额转分与混合身份校验
+- `personRefs.ts` / `financeFiles.ts` — 经济身份历史归并、凭证归属与重试清理
+- `personalInvites.ts` / `personBinding.ts` — 专属邀请签发、配额、绑定锁、提交恢复与清扫
+- `roleDelegation.ts` / `trialIdentity.ts` — 角色委派与试用来源校验
 - `stageSignups.ts` — 网页与 QQ 共用节目校验、待审核建档与序列化
 - `qqMaterials.ts` — QQ 物料会话：项目/可见分类选择、附件暂存、结束保存资源与首版、取消/到期清理及实时权限复核
 - `qqAttachments.ts` — QQ 附件下载：来源与重定向校验、大小限制、文件名处理
@@ -229,7 +232,7 @@
 - `MaterialsTab.tsx` — 两层分类联动筛选（「本分类及子分类 / 仅本分类」）、搜索排序、分类管理、资料编辑上传与预览；文件资料卡片、版本切换与可见范围弹窗；实物入口及帮助截图 public/help/materials-*.png
 - `PhysicalTab.tsx` — 实物分类/台账/状态/日志
 - `AccountsTab.tsx` — 平台账号细线分栏增删/密码揭示
-- `MembersTab.tsx` / `RolesTab.tsx` — 成员邀请/角色权限；`ExternalMembersPanel.tsx` 未注册协作者建档·编辑·归档恢复·关联账号；`TaskAssigneePicker.tsx` 待办与现场共用的账号+档案混合指派选择器
+- `MembersTab.tsx` — 人员花名册、单人和批量录入、邀请、归档、手动关联；`RolesTab.tsx` — 角色权限；`TaskAssigneePicker.tsx` — 待办与现场共用的混合人员选择器
 - `SettingsTab.tsx` — 活动基本信息 + 阶段管理（StageManager）+ QQ 群通知卡（QqGroupCard：多群列表、逐群 7 类订阅与全员舞台报名授权即时保存、绑定码生成）
 - `WorkTab.tsx` — 现场岗位管理/我的排班确认/打印排班单
 - `AnnouncementManager.tsx` — 公告发布/置顶/确认名单
@@ -245,7 +248,7 @@
 ### 演示站 `src/demo/`（`npm run build:demo`，浏览器内 mock 全部 /api）
 - `install.ts` — installDemo：包装 window.fetch 拦截 /api/*；恢复 sessionStorage 内存库并清理会话遗留文件；resetDemo 等待在途请求及文件回收后清除会话
 - `router.ts` — def/route：`:param` 模板路由 + 80ms 延迟；Ctx 透传 Authorization 头（open/me 识别 anonk_demo_*）
-- `seed.ts` — buildSeed（DB_VERSION=9）：相对当前时刻生成演示数据（含两层物料类别、未注册成员档案、两条自定义工具种子）
+- `seed.ts` — buildSeed（DB_VERSION=10）：相对当前时刻生成演示数据（含两层物料类别、未注册成员档案、两条自定义工具种子）
 - `types.ts` / `helpers.ts` — Db/Ctx/Handler 类型 / 错误信封·权限·文件存取；大文件 IndexedDB 持久化、共享锁保护活跃标签页、删除与孤立文件回收
 - `aggregate.ts` — R1–R7 聚合（注释标注移植自后端哪个服务）
 - `handlers/*.ts`（16 个）— 按域复刻后端路由：auth/projects/externalMembers/todos/finance/materials/physical/accounts/dashboard/work/stageRundowns/stageSignups/customTools/open/lostFound + index.ts 合并路由表

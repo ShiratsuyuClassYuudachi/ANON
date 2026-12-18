@@ -19,6 +19,9 @@ export default function Admin() {
   const { user } = useAuth();
   const [codes, setCodes] = useState<InviteCode[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [grants, setGrants] = useState<{ users: { id: string; name: string; email: string; isSuperAdmin: boolean; allowed: boolean }[];
+    projects: { id: string; name: string; allowed: boolean }[] } | null>(null);
+  const [updating, setUpdating] = useState(false);
   const [custom, setCustom] = useState('');
 
   const load = () =>
@@ -26,8 +29,20 @@ export default function Admin() {
       setCodes(d.inviteCodes);
       setLoadFailed(false);
     });
+  const loadGrants = () => api<NonNullable<typeof grants>>('/api/admin/direct-invites').then(setGrants);
+  const changeGrant = async (kind: 'users' | 'projects', id: string, allowed: boolean) => {
+    setUpdating(true);
+    try {
+      await api(`/api/admin/${kind}/${id}/direct-invite`, { method: 'PATCH', body: kind === 'users'
+        ? { canIssueDirectRegisterInvite: allowed } : { allowDirectRegisterInvite: allowed } });
+      await loadGrants();
+      toast.success('免码授权已更新');
+    } catch (e) { toast.error((e as Error).message); }
+    finally { setUpdating(false); }
+  };
   useEffect(() => {
     if (!user?.isSuperAdmin) return;
+    loadGrants().catch((e: Error) => toast.error(e.message));
     load().catch((e) => {
       setLoadFailed(true);
       toast.error((e as Error).message);
@@ -106,6 +121,24 @@ export default function Admin() {
         ))}
         </div>
       )}
+      <section className="space-y-3">
+        <h2 className="editorial-heading">专属邀请免码授权</h2>
+        {!grants ? <Button variant="outline" onClick={() => void loadGrants().catch((e: Error) => toast.error(e.message))}>加载授权列表</Button> : <>
+          <h3 className="editorial-subheading">正式账号</h3>
+          <div className="editorial-list">{grants.users.map((u) => <div className="editorial-row flex flex-wrap items-center justify-between gap-2" key={u.id}>
+            <span className="wrap-anywhere">{u.name} · {u.email}</span>
+            <Button variant="outline" className="min-h-11" disabled={updating || u.isSuperAdmin} onClick={() => void changeGrant('users', u.id, !u.allowed)}>
+              {u.isSuperAdmin ? '超管已授权' : u.allowed ? '撤销授权' : '授予免码资格'}
+            </Button>
+          </div>)}</div>
+          <h3 className="editorial-subheading">正式活动</h3>
+          <div className="editorial-list">{grants.projects.map((p) => <div className="editorial-row flex flex-wrap items-center justify-between gap-2" key={p.id}>
+            <span>{p.name}</span><Button variant="outline" className="min-h-11" disabled={updating} onClick={() => void changeGrant('projects', p.id, !p.allowed)}>
+              {p.allowed ? '撤销授权' : '授予免码资格'}
+            </Button>
+          </div>)}</div>
+        </>}
+      </section>
     </div>
   );
 }

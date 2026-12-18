@@ -26,7 +26,7 @@ async function authenticateApiKey(req: Request, token: string): Promise<void> {
     throw new AppError(401, 'unauthorized', 'API 密钥无效或已过期');
   }
   const user = await User.findById(key.userId);
-  if (!user) throw new AppError(401, 'unauthorized', '用户不存在');
+  if (!user || (user.accountStatus ?? 'active') !== 'active') throw new AppError(401, 'unauthorized', '用户不存在');
   req.userId = user._id.toString();
   req.user = user;
   req.apiKey = { keyId: key._id.toString(), projectId: key.projectId.toString(), scopes: key.scopes };
@@ -48,7 +48,7 @@ export async function authRequired(req: Request, _res: Response, next: NextFunct
     const userId = token ? verifyToken(token) : null;
     if (!userId) throw new AppError(401, 'unauthorized', '未登录或登录已过期');
     const user = await User.findById(userId);
-    if (!user) throw new AppError(401, 'unauthorized', '用户不存在');
+    if (!user || (user.accountStatus ?? 'active') !== 'active') throw new AppError(401, 'unauthorized', '用户不存在');
     req.userId = user._id.toString();
     req.user = user;
     next();

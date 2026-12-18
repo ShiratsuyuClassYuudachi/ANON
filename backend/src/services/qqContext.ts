@@ -1,6 +1,6 @@
-import { Membership } from '../models/Membership';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
 import { Project, type ProjectDoc, type ProjectStatus } from '../models/Project';
-import { User, type IUser, type UserDoc } from '../models/User';
+import { ACTIVE_USER_FILTER, User, type IUser, type UserDoc } from '../models/User';
 import { AppError } from '../utils/errors';
 import { config } from '../config';
 
@@ -81,17 +81,17 @@ export function qqSessionKey(d: QqMessage): string | null {
 export async function resolveQqUser(d: QqMessage): Promise<UserDoc | null> {
   if (!d.group_openid) {
     if (!d.author?.user_openid) return null;
-    const users = await User.find({ qqOpenId: d.author.user_openid }).limit(2);
+    const users = await User.find({ ...ACTIVE_USER_FILTER, qqOpenId: d.author.user_openid }).limit(2);
     return users.length === 1 ? users[0] : null;
   }
   if (d.author?.member_openid) {
-    const users = await User.find({ qqMemberIds: { $elemMatch: {
+    const users = await User.find({ ...ACTIVE_USER_FILTER, qqMemberIds: { $elemMatch: {
       groupOpenId: d.group_openid, memberOpenId: d.author.member_openid,
     } } }).limit(2);
     if (users.length) return users.length === 1 ? users[0] : null;
   }
   if (d.author?.union_openid) {
-    const users = await User.find({ qqUnionOpenId: d.author.union_openid }).limit(2);
+    const users = await User.find({ ...ACTIVE_USER_FILTER, qqUnionOpenId: d.author.union_openid }).limit(2);
     return users.length === 1 ? users[0] : null;
   }
   return null;
@@ -100,7 +100,7 @@ export async function resolveQqUser(d: QqMessage): Promise<UserDoc | null> {
 export type QqWriteKind = 'signup' | 'finance' | 'material';
 export async function qqCanWrite(user: UserDoc, project: ProjectDoc, kind: QqWriteKind): Promise<boolean> {
   if (user.isSuperAdmin) return true;
-  const member = await Membership.findOne({ projectId: project._id, userId: user._id }).lean();
+  const member = await Membership.findOne({ ...ACTIVE_MEMBERSHIP_FILTER, projectId: project._id, userId: user._id }).lean();
   const permissions = project.roles.find((r) => r.name === member?.roleName)?.permissions ?? [];
   const required = kind === 'signup' ? ['tools:manage'] : kind === 'material' ? ['materials:manage'] : ['finance:add', 'finance:manage'];
   return !!member && ['project:manage', ...required].some((p) => permissions.includes(p));
@@ -108,7 +108,7 @@ export async function qqCanWrite(user: UserDoc, project: ProjectDoc, kind: QqWri
 
 const ACTIVE_STATUSES: readonly ProjectStatus[] = ['preparing', 'active', 'settling'];
 export async function qqProjects(d: QqMessage, user: UserDoc, kind: QqWriteKind): Promise<ProjectDoc[]> {
-  const memberships = d.group_openid ? [] : await Membership.find({ userId: user._id }).lean();
+  const memberships = d.group_openid ? [] : await Membership.find({ ...ACTIVE_MEMBERSHIP_FILTER, userId: user._id }).lean();
   const projects = await Project.find(d.group_openid
     ? { 'qqGroups.groupOpenId': d.group_openid }
     : { _id: { $in: memberships.map((m) => m.projectId) }, status: { $in: ACTIVE_STATUSES } });

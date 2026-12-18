@@ -3,7 +3,7 @@ import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { config } from '../config';
-import { Membership } from '../models/Membership';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
 import { File, type FileDoc } from '../models/File';
 import { Resource, type ResourceDoc } from '../models/Resource';
 import { ResourceType } from '../models/ResourceType';
@@ -64,7 +64,7 @@ function save(d: QqMessage, data: Draft): void {
 }
 
 async function visibleTypes(user: UserDoc, project: ProjectDoc) {
-  const member = await Membership.findOne({ projectId: project._id, userId: user._id }).lean();
+  const member = await Membership.findOne({ ...ACTIVE_MEMBERSHIP_FILTER, projectId: project._id, userId: user._id }).lean();
   const types = await ResourceType.find({ projectId: project._id }).sort({ createdAt: 1, _id: 1 });
   const viewer = { userId: String(user._id), roleName: member?.roleName ?? null, isSuperAdmin: user.isSuperAdmin };
   const categoryMap = indexMaterialCategories(types);

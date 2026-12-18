@@ -16,6 +16,7 @@ import { File } from '../models/File';
 import { Incident } from '../models/Incident';
 import { LostFoundItem } from '../models/LostFoundItem';
 import { LostFoundShare } from '../models/LostFoundShare';
+import { ExternalMemberBatchReceipt } from '../models/ExternalMemberBatchReceipt';
 import { ExternalMember } from '../models/ExternalMember';
 import { Membership } from '../models/Membership';
 import { Milestone } from '../models/Milestone';
@@ -35,6 +36,7 @@ import { StageRundown } from '../models/StageRundown';
 import { StageScreenShare } from '../models/StageScreenShare';
 import { StageSignup } from '../models/StageSignup';
 import { Todo } from '../models/Todo';
+import { TrialSession } from '../models/TrialSession';
 import { Transaction } from '../models/Transaction';
 import { User } from '../models/User';
 import { WeeklyReportLog } from '../models/WeeklyReportLog';
@@ -70,6 +72,17 @@ const DEMO_PDF = Buffer.from(
 );
 
 export async function seedDemoData(opts: DemoSeedOptions): Promise<DemoSeedResult> {
+  const ids = Array.from({ length: 5 }, () => new Types.ObjectId());
+  const projectId = new Types.ObjectId();
+  try {
+    return await insertDemoData(opts, ids, projectId);
+  } catch (error) {
+    await deleteDemoData({ userIds: ids, projectId }).catch(() => {});
+    throw error;
+  }
+}
+
+async function insertDemoData(opts: DemoSeedOptions, ids: Types.ObjectId[], projectId: Types.ObjectId): Promise<DemoSeedResult> {
   const db = mongoose.connection.db!;
   const now = new Date();
   const oid = () => new Types.ObjectId();
@@ -78,11 +91,7 @@ export async function seedDemoData(opts: DemoSeedOptions): Promise<DemoSeedResul
     tag ? `${local}-${tag}@demo.anon.local` : `${local}@demo.anon.local`;
 
   // --- Users ---
-  const adminId = oid();
-  const artId = oid();
-  const prId = oid();
-  const logId = oid();
-  const staffId = oid();
+  const [adminId, artId, prId, logId, staffId] = ids;
 
   const users = [
     { _id: adminId, email: opts.adminEmail, name: opts.adminName ?? '演示管理员', passwordHash: opts.passwordHash, isSuperAdmin: opts.adminIsSuperAdmin, contacts: [{ platform: 'QQ', value: '123456789' }, { platform: '微信', value: 'demo_admin_wx' }], onboardedAt: now, createdAt: now, updatedAt: now },
@@ -91,10 +100,9 @@ export async function seedDemoData(opts: DemoSeedOptions): Promise<DemoSeedResul
     { _id: logId, email: memberEmail('logistics'), name: '大后（后勤）', passwordHash: opts.passwordHash, isSuperAdmin: false, contacts: [{ platform: '电话', value: '13800138000' }], onboardedAt: now, createdAt: now, updatedAt: now },
     { _id: staffId, email: memberEmail('staff'), name: '小一（staff）', passwordHash: opts.passwordHash, isSuperAdmin: false, contacts: [], onboardedAt: now, createdAt: now, updatedAt: now },
   ];
-  await db.collection('users').insertMany(users);
+  await db.collection('users').insertMany(users.map((u) => tag ? { ...u, isTrial: true, registeredVia: 'trial' } : u));
 
   // --- Project ---
-  const projectId = oid();
   const startDate = new Date('2026-10-17T09:00:00+08:00');
   const endDate = new Date('2026-10-18T18:00:00+08:00');
 
@@ -111,6 +119,7 @@ export async function seedDemoData(opts: DemoSeedOptions): Promise<DemoSeedResul
 
   await db.collection('projects').insertOne({
     _id: projectId,
+    isTrial: !!tag,
     name: '2026 秋季同人展',
     description: '秋季大型同人志即卖会，预计 200 摊位、3000 人次客流。',
     status: 'preparing',
@@ -465,6 +474,17 @@ export async function deleteDemoData(ref: {
   projectId: Types.ObjectId;
 }): Promise<void> {
   const { userIds, projectId } = ref;
+  const legacyTrial = await TrialSession.exists({ userIds: { $in: userIds } });
+  const spawned = await Project.find({
+    createdBy: { $in: userIds }, _id: { $ne: projectId }, ...(legacyTrial ? {} : { isTrial: true }),
+  }).distinct('_id');
+  for (const id of [projectId, ...spawned]) await deleteDemoProject(id);
+  await PushSubscription.deleteMany({ userId: { $in: userIds } });
+  await Membership.deleteMany({ userId: { $in: userIds } });
+  await User.deleteMany({ _id: { $in: userIds } });
+}
+
+async function deleteDemoProject(projectId: Types.ObjectId) {
   const resourceIds = await Resource.find({ projectId }).distinct('_id');
   const versions = await ResourceVersion.find({ resourceId: { $in: resourceIds } }).lean();
   const files = await File.find({
@@ -485,7 +505,7 @@ export async function deleteDemoData(ref: {
   });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const projectScoped: Model<any>[] = [
-    ExternalMember, ResourceType, Todo, Transaction, PlatformAccount, WorkModule, Announcement,
+    ExternalMember, ExternalMemberBatchReceipt, ResourceType, Todo, Transaction, PlatformAccount, WorkModule, Announcement,
     AnnouncementConfirmation, Activity, Milestone, RiskInstance, DashboardPreference,
     Incident, PhysicalCategory, PhysicalItem, PhysicalItemLog, ProjectInvite, WeeklyReportLog,
     StageRundown, StageScreenShare, StageSignup, LostFoundItem, LostFoundShare,
@@ -493,7 +513,5 @@ export async function deleteDemoData(ref: {
   ];
   for (const m of projectScoped) await m.deleteMany({ projectId });
   await Project.deleteMany({ _id: projectId });
-  await PushSubscription.deleteMany({ userId: { $in: userIds } });
-  await Membership.deleteMany({ $or: [{ projectId }, { userId: { $in: userIds } }] });
-  await User.deleteMany({ _id: { $in: userIds } });
+  await Membership.deleteMany({ projectId });
 }

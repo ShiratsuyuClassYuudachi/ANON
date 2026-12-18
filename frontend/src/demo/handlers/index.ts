@@ -7,6 +7,7 @@ import { financeRoutes } from './finance';
 import { lostFoundRoutes } from './lostFound';
 import { materialRoutes } from './materials';
 import { openRoutes } from './open';
+import { personalInviteRoutes } from './personalInvites';
 import { physicalRoutes } from './physical';
 import { projectRoutes } from './projects';
 import { stageRundownRoutes } from './stageRundowns';
@@ -17,6 +18,7 @@ import type { Route } from '../router';
 
 /** 合并顺序即匹配顺序；各文件内部已保证「字面量路由先于参数路由」 */
 export const routes: Route[] = [
+  ...personalInviteRoutes,
   ...authRoutes,
   ...projectRoutes,
   ...externalMemberRoutes,

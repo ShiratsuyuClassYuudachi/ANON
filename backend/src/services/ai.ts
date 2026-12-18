@@ -245,6 +245,7 @@ participants 内每人格式为 {"cn":"报名人名称","contact":"联系方式"
 }
 
 export interface ParsedFinance {
+  unsupportedCustomSplit: boolean;
   type: 'income' | 'expense' | null;
   /** 十进制人民币元字符串；缺失或不确定时 null，避免浮点与猜测金额。 */
   amount: string | null;
@@ -256,17 +257,17 @@ export interface ParsedFinance {
 export async function parseFinance(text: string, ctx: { mentions?: string[] } = {}): Promise<ParsedFinance | null> {
   const raw = await intakeJson(text, `任务：从消息提取一笔已经发生的人民币收支，用于预览确认。
 ${JSON_RULES}
-输出模板：{"type":null,"amount":null,"note":"","payerName":null,"splitNames":null}
+输出模板：{"type":null,"amount":null,"note":"","payerName":null,"splitNames":null,"unsupportedCustomSplit":false}
 type 只能是 "income"、"expense" 或 null；amount 是十进制元字符串或 null；splitNames 是非空姓名数组或 null。
 合法的真实 @成员引用：${JSON.stringify(ctx.mentions ?? [])}。涉及这些人时必须原样使用引用，不改成昵称，不新增引用。
 
 按以下顺序提取，先检查能否记账，再识别人员：
 1. 只支持一笔已发生的收入/支出。未来采购、预算、询价、未付款计划；多笔独立收支；外币；收支方向或唯一实付金额不清楚 → type=null、amount=null，不挑其中一笔、不求和、不换汇。
-2. 按比例、不同金额、排除某人等不等额平摊不支持 → type=null、amount=null，不能降级为全员平摊。上述无效情形使用空模板，note 可简记原文事由。
+2. 按比例、不同金额、排除某人等不等额平摊不支持 → unsupportedCustomSplit=true、type=null、amount=null，不能降级为全员平摊。上述无效情形使用空模板，note 可简记原文事由。
 3. 已支付/支出/垫付/买东西花费 → expense；已收到/收入/收款 → income。只说“退款/转账”没说明谁付谁收时用 null；“收到退款”是 income，“我已退给对方”是 expense。
 4. amount 只取这笔实际金额。无币种说明按人民币；数字输出字符串，最多两位小数，可精确换算“分/千/万”。例如1250分="12.50"、1.2千元="1200"。约数、区间、精度超过分或需要推算才能确定时用 null，不四舍五入。预算、人数、QQ号不是实付金额。
 5. payerName：支出填出钱人，收入填收钱人；未说、我/本人/自己均为 null。不要把收款对方当成支出付款人，也不要把赞助人当成收入收款人。
-6. splitNames：只提取明确“由谁平摊”的人员，“我/本人/自己”统一写“我”；不要自动加入付款人。没指定、平摊对象不明确、说“相关人员”等不完整名单或明确全员 → null，默认全员平摊，不保留猜出的部分名单。
+6. splitNames：只提取明确“由谁平摊”的人员，“我/本人/自己”统一写“我”；不要自动加入付款人。没指定、平摊对象不明确、说“相关人员”等不完整名单或明确全员 → null，计入活动公款池。明确要求指定人员但无法提取完整名单时返回 type=null、amount=null。
 7. 被 @ 不等于付款人。区分付款/收款、平摊、仅通知三种角色；仅请知悉/核对/帮忙的人不进入 payerName 或 splitNames，机器人也不属于任何一种人员。
 8. note 保留原文事由及必要补充，不编造。输出前检查 amount 没有货币符号、逗号或数字类型，所有空值是真正的 null，不是字符串"null"。
 
@@ -282,7 +283,7 @@ type 只能是 "income"、"expense" 或 null；amount 是十进制元字符串�
 明天买120元的海报
 → {"type":null,"amount":null,"note":"","payerName":null,"splitNames":null}
 我付120元按七三分摊
-→ {"type":null,"amount":null,"note":"","payerName":null,"splitNames":null}
+→ {"type":null,"amount":null,"note":"","payerName":null,"splitNames":null,"unsupportedCustomSplit":true}
 记账：退款120元
 → {"type":null,"amount":null,"note":"","payerName":null,"splitNames":null}`);
   if (!raw || typeof raw !== 'object') return null;
@@ -294,6 +295,7 @@ type 只能是 "income"、"expense" 或 null；amount 是十进制元字符串�
   if (o.splitNames !== null && (!Array.isArray(o.splitNames) || !o.splitNames.length
     || o.splitNames.length > 100 || !o.splitNames.every((n) => typeof n === 'string' && n.trim()))) return null;
   return { type: o.type, amount: o.amount, note: o.note.trim(),
+    unsupportedCustomSplit: o.unsupportedCustomSplit === true,
     payerName: typeof o.payerName === 'string' ? o.payerName.trim() : null,
     splitNames: Array.isArray(o.splitNames) ? [...new Set(o.splitNames.map((n: string) => n.trim()))] : null };
 }

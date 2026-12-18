@@ -1,4 +1,6 @@
 export interface User {
+  isTrial?: boolean;
+  canIssueDirectRegisterInvite?: boolean;
   id: string;
   email: string;
   name: string;
@@ -28,6 +30,8 @@ export interface ExternalMember {
 }
 export interface Member { userId: string; name: string; email: string; roleName: string; externalProfiles?: ExternalMember[]; }
 export interface ProjectDetail {
+  isTrial?: boolean;
+  allowDirectRegisterInvite?: boolean;
   id: string;
   name: string;
   description: string;
@@ -57,10 +61,24 @@ export interface TodoItem {
   attachments: { id: string; filename: string }[];
   updates: TodoUpdateItem[];
 }
+export type PersonStatus = 'bound' | 'unbound' | 'pending' | 'archived' | 'left';
+export interface PersonRef { kind: 'user' | 'external'; id: string; }
+export interface PersonRefView extends PersonRef { name: string; userId?: string | null; }
+export interface PersonRosterItem extends PersonRefView {
+  personKey: string; userId: string | null; externalMemberId: string | null;
+  email: string | null; roleName: string; duty: string; contacts: User['contacts']; status: PersonStatus;
+  linkedExternalCount: number;
+  invitation: { generation: number; issuedAt: string; expiresAt: string; allowDirectRegister: boolean } | null;
+}
+export interface PersonalInvitePreview {
+  projectName: string; roleName: string; name: string; duty: string; expiresAt: string;
+  allowDirectRegister: boolean; profileVersion: number;
+}
 export interface TxUser { userId: string; name: string; }
 export interface TransactionItem {
   id: string; type: 'income' | 'expense'; amountCents: number; note: string;
-  payer: TxUser; splitAmong: TxUser[];
+  payer: PersonRefView; splitAmong: TxUser[] | null;
+  allocation?: { mode: 'pool' | 'equal'; entries: { person: PersonRefView }[] } | null;
   createdBy: string; createdByName: string; createdAt: string;
   attachments: { id: string; filename: string }[];
 }
@@ -69,8 +87,10 @@ export interface FinanceSummary {
   ticketPriceCents: number; ticketCount: number; ticketIncomeCents: number;
   ticketTypes: TicketType[];
   incomeCents: number; expenseCents: number; profitCents: number;
-  perUser: { userId: string; name: string; netCents: number }[];
-  settlement: { from: TxUser; to: TxUser; amountCents: number }[];
+  perPerson?: (PersonRefView & { personKey: string; netCents: number; status: PersonStatus })[];
+  unallocatedCents?: number;
+  perUser?: { userId: string; name: string; netCents: number }[];
+  settlement?: { from: PersonRefView; to: PersonRefView; amountCents: number }[];
 }
 export interface Visibility { userIds: string[]; roleNames: string[]; }
 export interface ResourceTypeItem { id: string; name: string; parentId: string | null; visibility: Visibility; }
@@ -235,7 +255,7 @@ export type PhysicalItemStatus = 'planned' | 'in_stock' | 'in_use' | 'returned' 
 export const PHYSICAL_STATUS_LABELS: Record<PhysicalItemStatus, string> = {
   planned: '计划中', in_stock: '已入库', in_use: '使用中', returned: '已归还', disposed: '已处置',
 };
-export interface PhysicalItemRef { userId: string; name: string; }
+export type PhysicalItemRef = PersonRefView;
 export interface PhysicalItemItem {
   id: string; categoryId: string; name: string; spec: string; unit: string;
   plannedQty: number; onHandQty: number; usedQty: number; lostQty: number;

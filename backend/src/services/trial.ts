@@ -6,6 +6,7 @@
 import { createHash } from 'crypto';
 import bcrypt from 'bcryptjs';
 import { config } from '../config';
+import { Project } from '../models/Project';
 import { RefreshToken } from '../models/RefreshToken';
 import { TrialSession, type TrialSessionDoc } from '../models/TrialSession';
 import { User, publicUser, type PublicUser } from '../models/User';
@@ -98,6 +99,15 @@ export async function sweepExpiredTrials(now = new Date()): Promise<number> {
     } catch (e) {
       console.error(`[trial] 销毁试用环境 ${session._id} 失败:`, e);
     }
+  }
+  // 进程退出时可能留下尚未写入 TrialSession 的试用种子。
+  const cutoff = new Date(now.getTime() - TRIAL_TTL_MS);
+  for await (const user of User.find({ isTrial: true, createdAt: { $lt: cutoff } }).lean().cursor()) {
+    if (await TrialSession.exists({ userIds: user._id })) continue;
+    const projects = await Project.find({ createdBy: user._id, isTrial: true }).distinct('_id');
+    if (projects.length) await deleteDemoData({ userIds: [user._id], projectId: projects[0] });
+    else await User.deleteOne({ _id: user._id, isTrial: true });
+    await RefreshToken.deleteMany({ userId: user._id });
   }
   return destroyed;
 }
