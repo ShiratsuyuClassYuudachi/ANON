@@ -677,59 +677,52 @@ interface FinanceSummary {
 - 门票收入视为项目公款，不挂在任何成员名下
 - expense 由付款人垫付（净额 +金额）；`splitAmong` 非空时仅在平摊人之间均摊（净额 −份额）
 - income 视为付款人代收款（净额 −金额）
-- 公款池盈余 = 门票收入 + 记账收入 − 全员支出（`splitAmong` 为空的支出），按全体成员均摊并入净额
-- 除不尽的余数按成员 userId 排序每人多摊 1 分，保证合计精确
-- 建议转账为净额为负者向为正者转账的贪心结算列表；成员净额合计与公款（门票等）的差额由项目公款补齐/回收
+- 公款池扣除刚性固定补贴后的可分配盈亏 `R = 门票 + 记账收入 − 公款支出 − 总固定补贴`
+- 盈利按参与分账成员的 4 位小数定点权重经对称最大余数法精确到分分配；亏损先排除「不承担亏损」成员，再对「亏损上限」成员执行精确整数交叉乘水填充分配，超出全部担亏能力的亏损按原始参与权重回退分摊并标记预警
+- 严守资金守恒 `Σ N_i + unallocatedCents = T`，并分离输出成员间最简转账、当前可执行公款拨付、待筹资应付（资金缺口）与需缴回项目公款
 
 ### GET /api/projects/:id/finance
 
-账目列表 + 汇总（任一项目成员）。财务管理者见全部账目与完整汇总；`finance:add` 记账者仅见自己添加的账目，且 `summary` 为 `null`。
-响应 200：`{ transactions: TransactionItem[], summary: FinanceSummary | null }`（transactions 按创建时间倒序）
+账目列表 + 汇总（任一项目成员）。
+- 严格 `finance:manage`（超管与显式含该权限/scope 者）：返回全部账目及完整结算（含 `perPerson`/`perUser` 拆解、转账、公款拨付、待筹资应付、超限预警与规则冲突提示）；
+- 仅 `project:manage`（无 `finance:manage`）：返回全部账目与基础经营指标（门票/收入/支出/经营结余），不返回逐人净额与转账/拨付；
+- 仅 `finance:add`：仅见自己添加的账目，`summary` 为 `null`。
 
 ### POST /api/projects/:id/finance（finance:manage 或 finance:add）
 
-新建账目。支持两种请求体：
-
-- `application/json`：`{ type: 'income'|'expense', amount: number|string（元，最多两位小数）, note?: string, payerUserId: string, splitAmong?: string[] }`
-- `multipart/form-data`：同名字段（`splitAmong` 为 JSON 字符串或逗号分隔）+ `files`（凭证附件，最多 10 个，单个 ≤ 20MB）
-
-校验：`amount` 必须为正且最多两位小数；`payerUserId`、`splitAmong` 必须是项目成员。
-响应 201：`{ transaction: TransactionItem }`
-错误：400 `bad_request`；403 `forbidden`
+新建账目（支持 JSON 与 `multipart/form-data` + 最多 10 个凭证附件）。支持付款人双身份（`payerUserId` / `payerExternalMemberId`）及结构化分摊 `allocation: { mode: 'pool'|'equal'|'weighted'|'amount', entries }`（兼容旧 `splitAmong`）；响应带 `schemaVersion: 2`。
 
 ### PATCH /api/projects/:id/finance/:txId（finance:manage 或 finance:add）
 
-编辑账目（JSON，字段均可选）：`{ type?, amount?: number|string, note?, payerUserId?, splitAmong? }`。`amount` 以元提交，必须大于 0、最多两位小数，换算后的分值须在安全整数范围内。未提交的字段保持原值，不修改附件。
-
-仅修改金额可提交 `{ "amount": "80.02" }`，保留备注、付款/收款人、参与平摊人与创建信息。成功后的列表汇总、结算建议与 CSV 均按新金额计算。
-财务管理者可改任意账目；`finance:add` 记账者仅能改自己添加的账目，改他人账目返回 403。
-响应 200：`{ transaction: TransactionItem }`
-错误：400 `bad_request`；403 `forbidden`；404 `not_found`
+编辑账目（JSON，字段均可选，支持修改金额、备注、付款人及 `allocation`）。旧 `splitAmong` 遇非均摊 `allocation` 返回 409 `legacy_split_conflict`；新 `allocation.entries` 重复身份返回 400 `duplicate_split_person`；指定金额模式修改总金额须同步校验明细之和等于总额；应用层对合并后完整交易执行跨字段校验。
 
 ### DELETE /api/projects/:id/finance/:txId（finance:manage 或 finance:add）
 
-财务管理者可删任意账目；`finance:add` 记账者仅能删自己添加的账目，删他人账目返回 403。
-响应 200：`{ ok: true }`
-错误：403 `forbidden`；404 `not_found`
+删除账目并同步清理关联的 `finance_attachment` 凭证文件与对象存储（失败进入可重试清理队列）。
 
 ### PATCH /api/projects/:id/finance/ticket（finance:manage）
 
-设置门票（存于 Project，实时计入汇总）。支持两种请求体：
+设置多票种（0~20 个）或兼容旧单票格式，实时计入汇总。
 
-- 多票种：`{ ticketTypes: [{ name: string（≤20 字）, price: number（元，≥0，最多两位小数）, count: number（整数，≥0） }] }`（0~20 个；保存时清零旧单票字段，防止重复计收入）
-  响应 200：`{ ticketTypes: { name: string, priceCents: number, count: number }[], ticketIncomeCents: number }`
-- 旧单票格式（兼容）：`{ ticketPrice: number|string（元，≥0，最多两位小数）, ticketCount: number（整数，≥0） }`
-  响应 200：`{ ticketPriceCents: number, ticketCount: number }`
+### GET /api/projects/:id/finance/rules（严格 `finance:manage`）
 
-错误：400 `bad_request`；403 `forbidden`
+返回项目级单文档 `FinanceRuleSet` 的 `revision`、全员当前有效分账规则与 `source`（`default`/`explicit`）、离项/归档显式规则告警及绑定产生的 `conflicts` 列表。
 
-### GET /api/projects/:id/finance/export?userId=（需 `finance:manage`）
+### PUT /api/projects/:id/finance/rules（严格 `finance:manage`）
 
-导出某成员相关账目（其为付款人、或 `splitAmong` 为空、或其在 `splitAmong` 中）的 CSV。
-`userId` 缺省为当前用户；必须是项目成员。仅财务管理者可用，其他身份返回 403。
-响应 200：`text/csv; charset=utf-8`，UTF-8 **带 BOM**，`Content-Disposition: attachment`。
-列：`日期,类型,金额(元),付款人,参与平摊,备注,添加人`（`参与平摊` 为「全员」或成员名以「、」连接；按创建时间升序）。
-错误：400 `bad_request`（userId 非项目成员）
+带 `expectedRevision` 单文档 CAS 保存全员分账规则（并发冲突返回 409 `rule_revision_conflict`）；服务端与旧规则逐项对比，仅实质变更或显式标记的条目置 `source: 'explicit'`。
+
+### POST /api/projects/:id/finance/preview（严格 `finance:manage`）
+
+提交未保存的草稿分账规则，实时试算完整结算结果、逐人算式拆解与超限/资金缺口预警（不落库）。
+
+### POST /api/projects/:id/finance/rules/conflicts/:conflictId/resolve（严格 `finance:manage`）
+
+带 `expectedRevision` 单文档 CAS 逐项解决账号绑定产生的显式规则冲突（选择保留账号规则或档案规则）。
+
+### GET /api/projects/:id/finance/export（严格 `finance:manage`）
+
+支持 `scope=transactions`（默认，按 `userId` 或 `externalMemberId` 导出相关账目与分摊明细，排除不参与公款池者的无关公款交易）与 `scope=settlement`（导出全员结算拆解表）。响应为 UTF-8 带 BOM 的 CSV，内置表格公式注入防护。
 
 ---
 

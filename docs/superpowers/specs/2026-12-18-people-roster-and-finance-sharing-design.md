@@ -1,6 +1,6 @@
 # ANON 人员管理重构与财务分账系统设计方案
 
-> **文档状态**：已冻结定稿（v2 · 全部 6 项业务决策已由用户确认采用推荐默认方案；阶段一 `feat/people-roster` 已完成编码与测试，待预览验收与合并后开展阶段二）  
+> **文档状态**：已冻结定稿（v2 · 全部 6 项业务决策已采用推荐默认方案；阶段一 `feat/people-roster` 已合并发布上线；阶段二 `feat/finance-sharing` 已完成编码、测试与分支预览，待确认合并）  
 > **基准代码**：`main` · `4912b36` · 2026-12-18  
 > **输入文档**：  
 > - Codex Astra 深度调研报告（`/tmp/agy-dispatch/anon/20261218-110829-336-research/result.md`）与调研修订补注（`revision-notes.md`）  
