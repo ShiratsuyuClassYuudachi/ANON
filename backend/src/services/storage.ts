@@ -131,15 +131,17 @@ export async function storeBuffer(buf: Buffer, key: string, mime: string): Promi
 }
 
 /** 删除存储对象；本地引用按文件删除，S3 引用按对象删除，不存在则忽略 */
-export async function deleteStored(ref: string): Promise<void> {
-  if (!isS3Ref(ref)) {
-    await fs.promises.unlink(path.resolve(ref)).catch(() => {});
-    return;
+export async function deleteStored(ref: string, strict = false): Promise<void> {
+  try {
+    if (!isS3Ref(ref)) {
+      await fs.promises.unlink(path.resolve(ref));
+    } else {
+      if (!s3Enabled()) throw new Error('对象存储未配置');
+      await client().send(new DeleteObjectCommand({ Bucket: config.s3.bucket, Key: ref.slice(S3_PREFIX.length) }));
+    }
+  } catch (error) {
+    if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
-  if (!s3Enabled()) return;
-  await client()
-    .send(new DeleteObjectCommand({ Bucket: config.s3.bucket, Key: ref.slice(S3_PREFIX.length) }))
-    .catch(() => {});
 }
 
 /** 发送存储对象到响应：本地下载走 res.download/sendFile，S3 走流式转发 */

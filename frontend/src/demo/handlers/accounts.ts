@@ -1,4 +1,4 @@
-import { badRequest, bodyObj, canSee, json, notFound, nowIso, parseVis, requireProject, uid } from '../helpers';
+import { currentUser, badRequest, bodyObj, canSee, json, notFound, nowIso, parseVis, requireProject, uid } from '../helpers';
 import { def, type Route } from '../router';
 import type { Ctx, Db, DbAccount } from '../types';
 
@@ -59,7 +59,7 @@ export const accountRoutes: Route[] = [
     const accounts = db.accounts
       .filter((a) => a.projectId === params.pid)
       .filter((a) => !platform || a.platform === platform)
-      .filter((a) => canSee(a.visibility, db.currentUserId, membership.roleName))
+      .filter((a) => canSee(a.visibility, currentUser(db).id, membership.roleName))
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() || b.id.localeCompare(a.id));
     return json({ accounts: accounts.map((a) => accountJson(db, a)) });
   }),
@@ -81,7 +81,7 @@ export const accountRoutes: Route[] = [
       passwordCipher: null,
       plainPassword: null,
       note: String(b.note ?? ''),
-      addedBy: db.currentUserId,
+      addedBy: currentUser(db).id,
       visibility: parseVis(b.visibility),
       createdAt: nowIso(),
     };

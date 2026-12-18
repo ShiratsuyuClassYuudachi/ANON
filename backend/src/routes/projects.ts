@@ -1,20 +1,25 @@
 import crypto from 'crypto';
 import { Router } from 'express';
-import type { Types } from 'mongoose';
+import { Types } from 'mongoose';
 import { authRequired, rejectApiKey } from '../middleware/auth';
 import { loadMembership, requirePermission } from '../middleware/projectAccess';
-import { Membership } from '../models/Membership';
+import { ExternalMember } from '../models/ExternalMember';
+import { Transaction } from '../models/Transaction';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
 import { Project, defaultStages } from '../models/Project';
 import { ProjectInvite } from '../models/ProjectInvite';
 import { RiskInstance } from '../models/RiskInstance';
 import { Todo } from '../models/Todo';
-import { User } from '../models/User';
+import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { logActivity } from '../services/activity';
 import { ALL_PERMISSIONS, PRESET_ROLES } from '../services/permissions';
 import { createBindCode, QQ_GROUP_TYPE_KEYS } from '../services/qqbot';
 import { qqConfigured } from '../services/qqApi';
 import { computeHealth } from '../services/risk';
 import { loadProjectPeople, externalMemberJson } from '../services/projectPeople';
+import { assertGrantableRole, assertPermissionsSubset, grantableRoles } from '../services/roleDelegation';
+import { isTrialUser, assertSameTrialEnvironment } from '../services/trialIdentity';
+import { financeHistoryFilter } from '../services/personRefs';
 import { ah } from '../utils/async';
 import { AppError } from '../utils/errors';
 
@@ -27,6 +32,8 @@ function projectJson(p: InstanceType<typeof Project>) {
   return {
     id: p._id.toString(),
     name: p.name,
+    isTrial: p.isTrial === true,
+    allowDirectRegisterInvite: p.allowDirectRegisterInvite === true,
     description: p.description,
     status: p.status,
     startDate: p.startDate ?? null,
@@ -43,18 +50,19 @@ function projectJson(p: InstanceType<typeof Project>) {
 }
 
 async function membersJson(projectId: Types.ObjectId) {
-  const people = await loadProjectPeople(projectId);
-  const ms = await Membership.find({ projectId }).lean();
-  const users = await User.find({ _id: { $in: ms.map((m) => m.userId) } }).lean();
-  const byId = new Map(users.map((u) => [u._id.toString(), u]));
-  return ms.map((m) => ({
-    userId: m.userId.toString(),
-    roleName: m.roleName,
-    externalProfiles: [...people.externals.values()].filter((e) => String(e.linkedUserId) === String(m.userId) && !e.archivedAt).map(externalMemberJson),
-    name: byId.get(m.userId.toString())?.name ?? '未知',
-    email: byId.get(m.userId.toString())?.email ?? '',
-  }));
+  return (await loadProjectPeople(projectId)).membersJson();
 }
+
+function rosterVisibility(perms: Set<string>) {
+  const canManage = perms.has('member:manage') || perms.has('project:manage');
+  return { canManage, canSeeHistory: canManage || perms.has('finance:manage') };
+}
+
+projectsRouter.get('/:id/people', loadMembership, ah(async (req, res) => {
+  const directory = await loadProjectPeople(req.project!._id, true);
+  const { canManage, canSeeHistory } = rosterVisibility(req.myPermissions!);
+  res.json({ ...directory.roster(canSeeHistory, canManage), grantableRoles: canManage ? await grantableRoles(req) : [] });
+}));
 
 projectsRouter.post(
   '/',
@@ -68,6 +76,7 @@ projectsRouter.post(
       startDate: startDate ? new Date(startDate) : undefined,
       endDate: endDate ? new Date(endDate) : undefined,
       createdBy: req.userId,
+      isTrial: await isTrialUser(req.user!),
       roles: PRESET_ROLES.map((r) => ({ ...r, permissions: [...r.permissions] })),
       stages: defaultStages(),
     });
@@ -80,7 +89,7 @@ projectsRouter.get(
   '/',
   rejectApiKey,
   ah(async (req, res) => {
-    const ms = await Membership.find({ userId: req.userId }).lean();
+    const ms = await Membership.find({ userId: req.userId, ...ACTIVE_MEMBERSHIP_FILTER }).lean();
     const projectIds = ms.map((m) => m.projectId);
     const projects = await Project.find({ _id: { $in: projectIds } }).lean();
     const roleByPid = new Map(ms.map((m) => [m.projectId.toString(), m.roleName]));
@@ -134,10 +143,16 @@ projectsRouter.get(
     await new Promise<void>((resolve, reject) =>
       loadMembership(req, res, (err?: unknown) => (err ? reject(err) : resolve())),
     );
+    const directory = await loadProjectPeople(req.project!._id, true);
+    const { canManage, canSeeHistory } = rosterVisibility(req.myPermissions!);
     res.json({
       project: projectJson(req.project!),
-      members: await membersJson(req.project!._id),
-      externalMembers: [...(await loadProjectPeople(req.project!._id)).externals.values()].map(externalMemberJson),
+      members: directory.membersJson(),
+      externalMembers: [...directory.externals.values()].map((p) => externalMemberJson(
+        p.linkedUserId && !directory.has(String(p.linkedUserId)) && !canSeeHistory ? { ...p, contacts: [] } : p,
+      )),
+      ...directory.roster(canSeeHistory, canManage),
+      grantableRoles: canManage ? await grantableRoles(req) : [],
       myRole: req.user!.isSuperAdmin ? '超级管理员' : req.membership!.roleName,
       myPermissions: [...req.myPermissions!],
     });
@@ -178,6 +193,7 @@ projectsRouter.post(
     const invalid = permissions.filter((x: string) => !(ALL_PERMISSIONS as readonly string[]).includes(x));
     if (invalid.length) throw new AppError(400, 'bad_request', `未知权限点: ${invalid.join(',')}`);
     if (p.roles.some((r) => r.name === name)) throw new AppError(409, 'role_exists', '角色已存在');
+    assertPermissionsSubset(req, permissions);
     p.roles.push({ name: String(name), permissions });
     await p.save();
     res.status(201).json({ roles: p.roles });
@@ -195,6 +211,8 @@ projectsRouter.patch(
     if (!Array.isArray(permissions)) throw new AppError(400, 'bad_request', '权限数组必填');
     const invalid = permissions.filter((x: string) => !(ALL_PERMISSIONS as readonly string[]).includes(x));
     if (invalid.length) throw new AppError(400, 'bad_request', `未知权限点: ${invalid.join(',')}`);
+    await assertGrantableRole(req, role.name);
+    assertPermissionsSubset(req, permissions);
     role.permissions = permissions;
     await p.save();
     res.json({ roles: p.roles });
@@ -206,7 +224,14 @@ projectsRouter.delete(
   ...requirePermission('role:manage'),
   ah(async (req, res) => {
     const p = req.project!;
-    const inUse = await Membership.exists({ projectId: p._id, roleName: req.params.roleName });
+    const roleName = req.params.roleName;
+    if (!p.roles.some((r) => r.name === roleName)) throw new AppError(404, 'not_found', '角色不存在');
+    await assertGrantableRole(req, roleName);
+    const inUse = (await Promise.all([
+      Membership.exists({ projectId: p._id, roleName }),
+      ExternalMember.exists({ projectId: p._id, roleName, linkedUserId: null, archivedAt: null }),
+      ProjectInvite.exists({ projectId: p._id, roleName, acceptedBy: null, expiresAt: { $gt: new Date() } }),
+    ])).some(Boolean);
     if (inUse) throw new AppError(409, 'role_in_use', '仍有成员使用该角色');
     const before = p.roles.length;
     p.roles = p.roles.filter((r) => r.name !== req.params.roleName);
@@ -221,14 +246,18 @@ projectsRouter.patch(
   '/:id/members/:userId',
   ...requirePermission('member:manage'),
   ah(async (req, res) => {
-    const { roleName } = req.body ?? {};
-    if (!req.project!.roles.some((r) => r.name === roleName)) {
-      throw new AppError(400, 'bad_request', '角色不存在');
-    }
-    const m = await Membership.findOne({ projectId: req.project!._id, userId: req.params.userId });
+    const { roleName, duty } = req.body ?? {};
+    const m = await Membership.findOne({ projectId: req.project!._id, userId: req.params.userId, ...ACTIVE_MEMBERSHIP_FILTER });
     if (!m) throw new AppError(404, 'not_found', '成员不存在');
-    m.roleName = String(roleName);
-    await m.save();
+    await assertGrantableRole(req, m.roleName);
+    const updates: { roleName?: string; duty?: string } = {};
+    if (roleName !== undefined) updates.roleName = (await assertGrantableRole(req, roleName)).name;
+    if (duty !== undefined) {
+      if (typeof duty !== 'string' || duty.length > 500) throw new AppError(400, 'bad_request', '岗位须为 500 字以内的文字');
+      updates.duty = duty.trim();
+    }
+    const changed = await Membership.updateOne({ _id: m._id, roleName: m.roleName, ...ACTIVE_MEMBERSHIP_FILTER }, { $set: updates });
+    if (changed.matchedCount !== 1) throw new AppError(409, 'conflict', '成员资料已更新，请重试');
     res.json({ members: await membersJson(req.project!._id) });
   }),
 );
@@ -238,13 +267,19 @@ projectsRouter.delete(
   ...requirePermission('member:manage'),
   ah(async (req, res) => {
     if (req.params.userId === req.userId) throw new AppError(400, 'bad_request', '不能移除自己');
-    const m = await Membership.findOneAndDelete({
-      projectId: req.project!._id,
-      userId: req.params.userId,
-    });
+    const filter = { projectId: req.project!._id, userId: req.params.userId, ...ACTIVE_MEMBERSHIP_FILTER };
+    const m = await Membership.findOne(filter);
     if (!m) throw new AppError(404, 'not_found', '成员不存在');
+    await assertGrantableRole(req, m.roleName);
+    const deleted = await Membership.deleteOne({ ...filter, roleName: m.roleName });
+    if (deleted.deletedCount !== 1) throw new AppError(409, 'conflict', '成员资料已更新，请重试');
+    const refs = await ExternalMember.find({ projectId: m.projectId, linkedUserId: m.userId }).distinct('_id');
+    const history = await Promise.all([
+      Transaction.exists(financeHistoryFilter(m.projectId, { kind: 'user', id: m.userId })),
+      ...refs.map((id) => Transaction.exists(financeHistoryFilter(m.projectId, { kind: 'external', id }))),
+    ]);
     logActivity({ projectId: req.project!._id, actorId: req.userId!, type: 'member:leave', message: `${req.user!.name}将一名成员移出了活动`, sourceType: 'member' });
-    res.json({ members: await membersJson(req.project!._id) });
+    res.json({ members: await membersJson(req.project!._id), hasFinanceHistory: history.some(Boolean) });
   }),
 );
 
@@ -254,11 +289,11 @@ projectsRouter.post(
   ...requirePermission('member:manage'),
   ah(async (req, res) => {
     const { roleName, targetUserId, expiresInHours } = req.body ?? {};
-    if (!req.project!.roles.some((r) => r.name === roleName)) {
-      throw new AppError(400, 'bad_request', '角色不存在');
-    }
-    if (targetUserId && !(await User.exists({ _id: targetUserId }))) {
-      throw new AppError(400, 'bad_request', '目标用户不存在');
+    const role = await assertGrantableRole(req, roleName);
+    if (targetUserId) {
+      const target = await User.findOne({ _id: targetUserId, ...ACTIVE_USER_FILTER });
+      if (!target) throw new AppError(400, 'bad_request', '目标用户不存在');
+      await assertSameTrialEnvironment(target, req.project!);
     }
     const hours = Number(expiresInHours ?? 72);
     if (!Number.isFinite(hours) || hours <= 0 || hours > 720) {
@@ -269,7 +304,8 @@ projectsRouter.post(
       projectId: req.project!._id,
       token,
       targetUserId: targetUserId || undefined,
-      roleName: String(roleName),
+      roleName: role.name,
+      rolePermissionsSnapshot: role.permissions,
       expiresAt: new Date(Date.now() + hours * 3600_000),
     });
     res.status(201).json({ token, url: `/invite/${token}` });

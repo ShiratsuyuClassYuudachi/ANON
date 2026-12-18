@@ -1,44 +1,73 @@
-import type { Types } from 'mongoose';
-import { Membership } from '../models/Membership';
-import { Transaction } from '../models/Transaction';
+import { Types } from 'mongoose';
+import { ExternalMember } from '../models/ExternalMember';
+import { Transaction, type ITransaction, type PersonRef, type TransactionAllocation } from '../models/Transaction';
 import { AppError } from '../utils/errors';
 import { logActivity } from './activity';
+import { assertAssignablePerson, personKey } from './personRefs';
 
-/** 元转整数分；机器人与网页共用金额边界，拒绝超出安全整数范围。 */
+export const MAX_FINANCE_CENTS = 10_000_000_000;
+
 export function parseFinanceAmount(value: unknown): number {
-  // AI 返回十进制字符串，直接按位转分，避免大金额在乘以 100 前已丢失分位。
-  if (typeof value === 'string' && /^\d+(?:\.\d{1,2})?$/.test(value.trim())) {
-    const [whole, fraction = ''] = value.trim().split('.');
-    const cents = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
-    if (cents < 1n || cents > BigInt(Number.MAX_SAFE_INTEGER)) throw new AppError(400, 'bad_request', '金额必须为有效正数');
-    return Number(cents);
+  const raw = typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
+  if (!/^\d+(?:\.\d{1,2})?$/.test(raw) || raw.length > 15) {
+    throw new AppError(400, 'bad_request', '金额须为十进制数字，最多两位小数');
   }
-  const amount = Number(value);
-  const cents = Math.round(amount * 100);
-  if (!Number.isFinite(amount) || amount <= 0 || !Number.isSafeInteger(cents)) {
-    throw new AppError(400, 'bad_request', '金额必须为有效正数');
+  const [whole, fraction = ''] = raw.split('.');
+  const cents = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
+  if (cents < 1n || cents > BigInt(MAX_FINANCE_CENTS)) throw new AppError(400, 'bad_request', '金额必须为有效正数');
+  return Number(cents);
+}
+
+export function validateNormalizedTransaction(tx: ITransaction) {
+  if (!['income', 'expense'].includes(tx.type) || !Number.isSafeInteger(tx.amountCents) ||
+      tx.amountCents < 1 || tx.amountCents > MAX_FINANCE_CENTS || !!tx.payerUserId === !!tx.payerExternalMemberId) {
+    throw new AppError(400, 'bad_request', '收支类型、金额或付款人无效');
   }
-  if (Math.abs(amount * 100 - cents) > 1e-6) throw new AppError(400, 'bad_request', '金额最多两位小数');
-  return cents;
+  if (tx.type === 'income' && tx.allocation) throw new AppError(400, 'bad_request', '收入不能设置分摊');
+  if (tx.allocation && (tx.allocation.mode === 'pool' ? tx.allocation.entries.length !== 0 : !tx.allocation.entries.length)) {
+    throw new AppError(400, 'bad_request', '分摊配置无效');
+  }
+}
+
+export function payerFields(payer: PersonRef) {
+  return {
+    payerUserId: payer.kind === 'user' ? payer.id : null,
+    payerExternalMemberId: payer.kind === 'external' ? payer.id : null,
+  };
+}
+
+export function legacySplit(allocation?: TransactionAllocation) {
+  return allocation?.mode === 'equal' && allocation.entries.every((e) => e.person.kind === 'user')
+    ? allocation.entries.map((e) => e.person.id) : [];
+}
+
+export async function assertNewAllocation(projectId: Types.ObjectId, allocation: TransactionAllocation) {
+  const refs = allocation.entries.flatMap(({ person }) => person.kind === 'external' ? [person.id] : []);
+  const profiles = refs.length ? await ExternalMember.find({ projectId, _id: { $in: refs } }).select('linkedUserId').lean() : [];
+  const links = new Map(profiles.map((p) => [String(p._id), p.linkedUserId]));
+  const keys = allocation.entries.map(({ person }) => {
+    const linked = person.kind === 'external' ? links.get(String(person.id)) : null;
+    return personKey(linked ? { kind: 'user', id: linked } : person);
+  });
+  if (new Set(keys).size !== keys.length) throw new AppError(400, 'duplicate_split_person', '分摊人员重复');
+  await Promise.all(allocation.entries.map(({ person }) => assertAssignablePerson(projectId, person)));
 }
 
 export async function createFinanceEntry(input: {
-  projectId: Types.ObjectId; userId: string; userName: string;
+  id?: Types.ObjectId; projectId: Types.ObjectId; userId: string; userName: string;
   type: 'income' | 'expense'; amountCents: number; note: string;
-  payerUserId: string; splitAmong: string[]; attachments?: Types.ObjectId[];
+  payer: PersonRef; allocation?: TransactionAllocation; attachments?: Types.ObjectId[];
 }) {
-  if (!['income', 'expense'].includes(input.type) || !Number.isSafeInteger(input.amountCents) || input.amountCents < 1) {
-    throw new AppError(400, 'bad_request', '收支类型或金额无效');
-  }
-  const ids = [...new Set([input.payerUserId, ...input.splitAmong])];
-  if (await Membership.countDocuments({ projectId: input.projectId, userId: { $in: ids } }) !== ids.length) {
-    throw new AppError(400, 'bad_request', '付款人及平摊人必须是活动成员，请重新发送完整记账内容');
-  }
-  const tx = await Transaction.create({
-    projectId: input.projectId, type: input.type, amountCents: input.amountCents, note: input.note,
-    createdBy: input.userId, payerUserId: input.payerUserId,
-    splitAmong: [...new Set(input.splitAmong)], attachments: input.attachments ?? [],
+  await assertAssignablePerson(input.projectId, input.payer);
+  const allocation = input.type === 'expense' ? input.allocation ?? { mode: 'pool' as const, entries: [] } : undefined;
+  if (allocation) await assertNewAllocation(input.projectId, allocation);
+  const tx = new Transaction({
+    _id: input.id, projectId: input.projectId, type: input.type, amountCents: input.amountCents,
+    note: input.note, createdBy: new Types.ObjectId(input.userId), ...payerFields(input.payer),
+    allocation, splitAmong: legacySplit(allocation), attachments: input.attachments ?? [],
   });
+  validateNormalizedTransaction(tx);
+  await tx.save();
   logActivity({ projectId: input.projectId, actorId: input.userId, type: 'finance:create',
     message: `${input.userName}添加了一笔${tx.type === 'income' ? '收入' : '支出'}记录`,
     sourceType: 'finance', sourceId: tx._id, permissionGate: 'finance:manage' });

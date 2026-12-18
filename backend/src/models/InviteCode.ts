@@ -5,6 +5,7 @@ export interface IInviteCode {
   createdBy: Types.ObjectId;
   usedBy?: Types.ObjectId;
   usedAt?: Date;
+  reservationOpId?: string;
 }
 
 export type InviteCodeDoc = HydratedDocument<IInviteCode>;
@@ -15,6 +16,7 @@ const schema = new Schema<IInviteCode>(
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     usedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     usedAt: Date,
+    reservationOpId: String,
   },
   { timestamps: true },
 );

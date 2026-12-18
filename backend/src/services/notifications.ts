@@ -1,7 +1,7 @@
 import { Types } from 'mongoose';
-import { Membership } from '../models/Membership';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
 import { Project } from '../models/Project';
-import { User } from '../models/User';
+import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { sendMail } from './mailer';
 import { webPushChannel } from './webpush';
 import { qqChannel } from './qqbot';
@@ -73,7 +73,7 @@ export const notificationChannels: NotificationChannel[] = [new EmailChannel(), 
 export function notify(payload: NotificationPayload): Promise<boolean> {
   return (async () => {
     try {
-      const users = await User.find({ _id: { $in: payload.recipients } }).lean();
+      const users = await User.find({ ...ACTIVE_USER_FILTER, _id: { $in: payload.recipients } }).lean();
       const recipients: NotificationRecipient[] = users
         .filter((u) => !payload.actorId || u._id.toString() !== payload.actorId)
         .map((u) => ({ userId: u._id.toString(), name: u.name, email: u.email, qqOpenId: u.qqOpenId }));
@@ -107,7 +107,7 @@ export function managerRoleNames(project: { roles: { name: string; permissions: 
 /** 按角色名查项目成员 userIds */
 export async function memberIdsByRole(projectId: Types.ObjectId | string, roleNames: string[]): Promise<string[]> {
   if (roleNames.length === 0) return [];
-  const memberships = await Membership.find({ projectId, roleName: { $in: roleNames } }).lean();
+  const memberships = await Membership.find({ ...ACTIVE_MEMBERSHIP_FILTER, projectId, roleName: { $in: roleNames } }).lean();
   return memberships.map((m) => m.userId.toString());
 }
 

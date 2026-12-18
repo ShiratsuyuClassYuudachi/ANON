@@ -5,7 +5,7 @@ import type { Types } from 'mongoose';
 import { authRequired, rejectApiKey } from '../middleware/auth';
 import { ApiKey, type ApiKeyDoc } from '../models/ApiKey';
 import { CustomTool } from '../models/CustomTool';
-import { Membership } from '../models/Membership';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
 import { Project } from '../models/Project';
 import { User, type UserDoc } from '../models/User';
 import { ALL_PERMISSIONS } from '../services/permissions';
@@ -20,7 +20,7 @@ const THIRTY_DAYS_MS = 30 * 24 * 3600 * 1000;
 /** 与 loadMembership 对齐：超管 = 全权限，否则按成员角色计算 */
 async function projectPermissionsOf(user: UserDoc, projectId: string, roleNames: Map<string, string[]>) {
   if (user.isSuperAdmin) return [...ALL_PERMISSIONS];
-  const membership = await Membership.findOne({ projectId, userId: user._id }).lean();
+  const membership = await Membership.findOne({ ...ACTIVE_MEMBERSHIP_FILTER, projectId, userId: user._id }).lean();
   if (!membership) return null;
   return roleNames.get(membership.roleName) ?? [];
 }
@@ -88,7 +88,7 @@ openRouter.post(
     const project = await Project.findById(launch.projectId);
     if (!project) throw new AppError(404, 'not_found', '活动不存在');
     const user = await User.findById(launch.userId);
-    if (!user) throw new AppError(401, 'unauthorized', '用户不存在');
+    if (!user || (user.accountStatus ?? 'active') !== 'active') throw new AppError(401, 'unauthorized', '用户不存在');
     const perms = await projectPermissionsOf(user, launch.projectId, roleMapOf(project));
     if (!perms) throw new AppError(403, 'forbidden', '不是活动成员');
     const effectiveScopes = tool.scopes.filter((s) => perms.includes(s));

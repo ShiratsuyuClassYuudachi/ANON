@@ -1,15 +1,18 @@
 import { isValidObjectId, Types } from 'mongoose';
 import { ExternalMember, type IExternalMember } from '../models/ExternalMember';
-import { Membership } from '../models/Membership';
-import { User } from '../models/User';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
+import { ACTIVE_USER_FILTER, User } from '../models/User';
 import type { TodoDoc } from '../models/Todo';
 import type { IExternalWorkAssignee, IWorkAssignee, WorkModuleDoc } from '../models/WorkModule';
+import { invitationView } from './personalInvites';
+import { Transaction } from '../models/Transaction';
+import { transactionAllocation, transactionPayer } from './personRefs';
 import { AppError } from '../utils/errors';
 
 type External = IExternalMember & { _id: Types.ObjectId };
 export function externalMemberJson(m: External) {
   return {
-    id: String(m._id), name: m.name, duty: m.duty, contacts: m.contacts,
+    id: String(m._id), roleName: m.roleName ?? '', name: m.name, duty: m.duty, contacts: m.contacts,
     archivedAt: m.archivedAt?.toISOString() ?? null,
     linkedUserId: m.linkedUserId ? String(m.linkedUserId) : null,
     linkedAt: m.linkedAt?.toISOString() ?? null,
@@ -22,6 +25,57 @@ export class ProjectPeople extends Map<string, string> {
   links = new Map<string, string>();
   registeredContacts = new Map<string, { platform: string; value: string }[]>();
   roles = new Map<string, string>();
+  duties = new Map<string, string>();
+  emails = new Map<string, string>();
+  historicalNames = new Map<string, string>();
+
+  profilesFor(userId: string) {
+    return [...this.externals.values()].filter((p) => String(p.linkedUserId) === userId);
+  }
+
+  contactsFor(userId: string) {
+    const contacts = [
+      ...(this.registeredContacts.get(userId) ?? []),
+      ...this.profilesFor(userId).filter((p) => !p.archivedAt).flatMap((p) => p.contacts),
+    ];
+    return contacts.filter((c, i) => contacts.findIndex((x) => x.platform === c.platform && x.value === c.value) === i);
+  }
+
+  membersJson() {
+    return [...this].map(([userId, name]) => ({
+      userId, name, email: this.emails.get(userId) ?? '', roleName: this.roles.get(userId) ?? '',
+      duty: this.duties.get(userId) ?? '',
+      externalProfiles: this.profilesFor(userId).filter((p) => !p.archivedAt).map(externalMemberJson),
+    }));
+  }
+
+  roster(canSeeHistory: boolean, canManage: boolean) {
+    const users = [...this, ...this.historicalNames].map(([id, name]) => {
+      const bound = this.has(id);
+      return {
+        personKey: 'u:' + id, kind: 'user', id, userId: id, externalMemberId: null, name,
+        email: bound || canSeeHistory ? this.emails.get(id) ?? null : null,
+        roleName: this.roles.get(id) ?? '',
+        duty: this.duties.get(id) ?? this.profilesFor(id).map((p) => p.duty).filter(Boolean).join('；'),
+        contacts: bound || canSeeHistory ? this.contactsFor(id) : [],
+        status: bound ? 'bound' : 'left', linkedExternalCount: this.profilesFor(id).length, invitation: null,
+      };
+    });
+    const external = [...this.externals.values()].filter((p) => !p.linkedUserId).map((p) => {
+      const id = String(p._id);
+      const invitation = invitationView(p);
+      return {
+        personKey: 'e:' + id, kind: 'external', id, userId: null, externalMemberId: id, name: p.name,
+        email: null, roleName: p.roleName ?? '', duty: p.duty, contacts: p.contacts,
+        status: p.archivedAt ? 'archived' : invitation ? 'pending' : 'unbound',
+        linkedExternalCount: 0, invitation: canManage ? invitation : null,
+      };
+    });
+    const people = [...users, ...external];
+    const counts = Object.fromEntries(['bound', 'unbound', 'pending', 'archived', 'left'].map((status) =>
+      [status, people.filter((p) => p.status === status).length]));
+    return { people, counts };
+  }
 
   externalIdsFor(userId: string) {
     return [...this.links].filter(([, id]) => id === userId).map(([id]) => id);
@@ -78,17 +132,15 @@ export class ProjectPeople extends Map<string, string> {
 
   contacts() {
     const users = [...this].map(([userId, name]) => {
-      const profiles = [...this.externals.values()].filter((m) => !m.archivedAt && this.links.get(String(m._id)) === userId);
-      const contacts = [...(this.registeredContacts.get(userId) ?? []), ...profiles.flatMap((m) => m.contacts)];
       return {
         userId, name, roleName: this.roles.get(userId) ?? null,
-        duty: [...new Set(profiles.map((m) => m.duty).filter(Boolean))].join('；'),
-        contacts: contacts.filter((c, i) => contacts.findIndex((x) => x.platform === c.platform && x.value === c.value) === i),
+        duty: this.duties.get(userId) ?? '',
+        contacts: this.contactsFor(userId),
       };
     });
     const externals = [...this.externals.values()]
       .filter((m) => !m.archivedAt && !m.linkedUserId)
-      .map((m) => ({ userId: null, externalMemberId: String(m._id), name: m.name, duty: m.duty, roleName: null, contacts: m.contacts }));
+      .map((m) => ({ userId: null, externalMemberId: String(m._id), name: m.name, duty: m.duty, roleName: m.roleName || null, contacts: m.contacts }));
     return [...users, ...externals].filter((m) => m.contacts.length);
   }
 }
@@ -106,17 +158,32 @@ function mergeState<T extends Omit<IWorkAssignee, 'userId'>>(old: T | undefined,
     checkedInAt: earliest(old.checkedInAt, next.checkedInAt), completedAt: earliest(old.completedAt, next.completedAt) };
 }
 
-export async function loadProjectPeople(projectId: Types.ObjectId | string): Promise<ProjectPeople> {
+export async function loadProjectPeople(projectId: Types.ObjectId | string, includeHistory = false): Promise<ProjectPeople> {
   const [members, external] = await Promise.all([
-    Membership.find({ projectId }).lean(), ExternalMember.find({ projectId }).lean(),
+    Membership.find({ ...ACTIVE_MEMBERSHIP_FILTER, projectId }).lean(), ExternalMember.find({ projectId }).lean(),
   ]);
-  const users = await User.find({ _id: { $in: members.map((m) => m.userId) } }).lean();
+  const activeIds = new Set(members.map((m) => String(m.userId)));
+  const historyIds = new Set<string>();
+  if (includeHistory) {
+    for (const profile of external) if (profile.linkedUserId) historyIds.add(String(profile.linkedUserId));
+    for await (const tx of Transaction.find({ projectId }).select('type payerUserId payerExternalMemberId splitAmong allocation createdBy').lean().cursor()) {
+      for (const ref of [transactionPayer(tx), ...(transactionAllocation(tx)?.entries ?? []).map((e) => e.person)]) {
+        if (ref.kind === 'user') historyIds.add(String(ref.id));
+      }
+    }
+  }
+  const users = await User.find({ ...ACTIVE_USER_FILTER, _id: { $in: [...activeIds, ...historyIds] } }).lean();
   const people = new ProjectPeople();
   for (const u of users) {
-    people.set(String(u._id), u.name);
+    if (activeIds.has(String(u._id))) people.set(String(u._id), u.name);
+    else people.historicalNames.set(String(u._id), u.name);
+    people.emails.set(String(u._id), u.email);
     people.registeredContacts.set(String(u._id), u.contacts ?? []);
   }
-  for (const m of members) people.roles.set(String(m.userId), m.roleName);
+  for (const m of members) {
+    people.roles.set(String(m.userId), m.roleName);
+    people.duties.set(String(m.userId), m.duty ?? '');
+  }
   for (const m of external) {
     people.externals.set(String(m._id), m);
     // 关联不会恢复成员资格；被移出项目的账号不再具有该身份。

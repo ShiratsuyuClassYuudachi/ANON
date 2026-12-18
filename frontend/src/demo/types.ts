@@ -1,9 +1,11 @@
-import type { ExternalMember, IncidentCategory, PhysicalItemStatus, ProjectStatus, TicketType, Visibility } from '../types';
+import type { ExternalMember, PersonRef, IncidentCategory, PhysicalItemStatus, ProjectStatus, TicketType, Visibility } from '../types';
 
 // 演示站内存库：全部字段可 JSON 序列化（日期一律 ISO-8601 字符串），
 // 整体持久化到 sessionStorage（key anon-demo-db），按标签页隔离。
 
 export interface DbUser {
+  canIssueDirectRegisterInvite?: boolean;
+  personalInviteAccount?: boolean;
   id: string;
   email: string;
   name: string;
@@ -26,6 +28,7 @@ export interface DbRole {
 }
 
 export interface DbProject {
+  allowDirectRegisterInvite?: boolean;
   id: string;
   name: string;
   description: string;
@@ -43,6 +46,9 @@ export interface DbProject {
 }
 
 export interface DbMembership {
+  duty?: string;
+  defaultPoolParticipant?: boolean;
+  dutyMergedFromIds?: string[];
   projectId: string;
   userId: string;
   roleName: string;
@@ -83,6 +89,8 @@ export interface DbTransaction {
   amountCents: number;
   note: string;
   payerUserId: string;
+  payerExternalMemberId?: string;
+  allocation?: { mode: 'pool' | 'equal'; entries: { person: PersonRef }[] };
   splitAmong: string[];
   createdBy: string;
   createdAt: string;
@@ -121,6 +129,9 @@ export interface DbResourceVersion {
 
 /** asset = public/ 下的静态资产路径；dataUrl = 会话内上传转存的 base64 */
 export interface DbFile {
+  purpose?: 'finance_attachment';
+  projectId?: string;
+  ownerEntityId?: string;
   filename: string;
   mime: string;
   size: number;
@@ -188,6 +199,7 @@ export interface DbPhysicalItem {
   lostQty: number;
   status: PhysicalItemStatus;
   responsibleId: string | null;
+  responsibleExternalMemberId?: string | null;
   location: string;
   tags: string[];
   note: string;
@@ -371,6 +383,8 @@ export interface DbInviteCode {
 }
 
 export interface DbProjectInvite {
+  acceptedBy?: string;
+  rolePermissionsSnapshot?: string[];
   token: string;
   projectId: string;
   roleName: string;
@@ -401,13 +415,25 @@ export interface DbLostFoundShare {
   enabled: boolean;
 }
 
+export interface DbExternalMember extends ExternalMember {
+  projectId: string;
+  roleName?: string;
+  profileVersion?: number;
+  generation?: number;
+  personalInvite?: {
+    tokenHash: string; expiresAt: string; issuedAt: string; generation: number;
+    allowDirectRegister: boolean; permissions: string[]; issuedBy: string;
+  };
+}
+
 export interface Db {
   version: number;
-  currentUserId: string;
+  currentUserId: string | null;
+  batchReceipts: Record<string, { hash: string; response: unknown; expiresAt: number }>;
   users: DbUser[];
   projects: DbProject[];
   memberships: DbMembership[];
-  externalMembers: (ExternalMember & { projectId: string })[];
+  externalMembers: DbExternalMember[];
   todos: DbTodo[];
   transactions: DbTransaction[];
   resourceTypes: DbResourceType[];

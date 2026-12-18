@@ -2,11 +2,12 @@ import { Router, type Request } from 'express';
 import { Types, isValidObjectId } from 'mongoose';
 import { authRequired } from '../middleware/auth';
 import { loadMembership, requirePermission } from '../middleware/projectAccess';
-import { Membership } from '../models/Membership';
 import { PhysicalCategory, DEFAULT_PHYSICAL_CATEGORIES } from '../models/PhysicalCategory';
 import { PhysicalItem, PHYSICAL_ITEM_STATUSES, type PhysicalItemStatus } from '../models/PhysicalItem';
 import { PhysicalItemLog } from '../models/PhysicalItemLog';
-import { User } from '../models/User';
+import { ACTIVE_USER_FILTER, User } from '../models/User';
+import { loadProjectPeople, type ProjectPeople } from '../services/projectPeople';
+import { assertAssignablePerson, parsePersonRef } from '../services/personRefs';
 import { ah } from '../utils/async';
 import { AppError } from '../utils/errors';
 
@@ -19,7 +20,10 @@ function categoryJson(c: { _id: { toString(): string }; name: string; order: num
   return { id: c._id.toString(), name: c.name, order: c.order };
 }
 
-async function itemJson(it: { _id: { toString(): string }; categoryId: { toString(): string }; name: string; spec: string; unit: string; plannedQty: number; onHandQty: number; usedQty: number; lostQty: number; status: string; responsibleId?: Types.ObjectId | null; location: string; tags: string[]; note: string; createdBy: { toString(): string }; createdAt?: Date; updatedAt?: Date }, nameMap: Map<string, string>) {
+function itemJson(it: { _id: { toString(): string }; categoryId: { toString(): string }; name: string; spec: string; unit: string; plannedQty: number; onHandQty: number; usedQty: number; lostQty: number; status: string; responsibleId?: Types.ObjectId | null; responsibleExternalMemberId?: Types.ObjectId | null; location: string; tags: string[]; note: string; createdBy: { toString(): string }; createdAt?: Date; updatedAt?: Date }, people: ProjectPeople) {
+  const externalId = String(it.responsibleExternalMemberId ?? '');
+  const external = people.externals.get(externalId);
+  const userId = it.responsibleId ? String(it.responsibleId) : people.links.get(externalId);
   return {
     id: it._id.toString(),
     categoryId: it.categoryId.toString(),
@@ -31,9 +35,9 @@ async function itemJson(it: { _id: { toString(): string }; categoryId: { toStrin
     usedQty: it.usedQty,
     lostQty: it.lostQty,
     status: it.status,
-    responsible: it.responsibleId
-      ? { userId: it.responsibleId.toString(), name: nameMap.get(it.responsibleId.toString()) ?? '未知' }
-      : null,
+    responsible: userId
+      ? { kind: 'user', id: userId, userId, name: people.get(userId) ?? '未知人员' }
+      : external ? { kind: 'external', id: externalId, userId: null, name: external.name } : null,
     location: it.location,
     tags: it.tags,
     note: it.note,
@@ -46,7 +50,7 @@ async function itemJson(it: { _id: { toString(): string }; categoryId: { toStrin
 async function memberNameMap(projectId: unknown, userIds: (Types.ObjectId | string)[]) {
   const ids = [...new Set(userIds.map((u) => u.toString()))];
   if (ids.length === 0) return new Map<string, string>();
-  const users = await User.find({ _id: { $in: ids } }).lean();
+  const users = await User.find({ ...ACTIVE_USER_FILTER, _id: { $in: ids } }).lean();
   return new Map(users.map((u) => [u._id.toString(), u.name]));
 }
 
@@ -144,7 +148,7 @@ physicalRouter.delete(
 physicalRouter.get(
   '/items',
   ah(async (req, res) => {
-    const { categoryId, status, responsibleId, tag, sort, order } = req.query;
+    const { categoryId, status, responsibleId, responsibleKind, responsibleTargetId, tag, sort, order } = req.query;
     const filter: Record<string, unknown> = { projectId: req.project!._id };
     if (categoryId) {
       const cid = String(categoryId);
@@ -153,10 +157,13 @@ physicalRouter.get(
       filter.categoryId = cid;
     }
     if (status && PHYSICAL_ITEM_STATUSES.includes(status as PhysicalItemStatus)) filter.status = status;
-    if (responsibleId) {
-      const rid = String(responsibleId);
-      if (!isValidObjectId(rid)) throw new AppError(400, 'bad_request', '筛选参数无效');
-      filter.responsibleId = rid;
+    const people = await loadProjectPeople(req.project!._id);
+    if (responsibleId !== undefined || responsibleKind !== undefined || responsibleTargetId !== undefined) {
+      const ref = parsePersonRef(responsibleId !== undefined
+        ? { kind: 'user', id: responsibleId } : { kind: responsibleKind, id: responsibleTargetId });
+      if (ref.kind === 'user') filter.$or = [{ responsibleId: ref.id },
+        { responsibleExternalMemberId: { $in: people.externalIdsFor(String(ref.id)) } }];
+      else filter.responsibleExternalMemberId = ref.id;
     }
     if (tag) filter.tags = String(tag);
 
@@ -165,10 +172,7 @@ physicalRouter.get(
 
     const docs = await PhysicalItem.find(filter).sort({ [sortField]: sortDir, createdAt: -1 }).lean();
 
-    const respIds = docs.map((d) => d.responsibleId).filter((x): x is Types.ObjectId => !!x);
-    const nameMap = await memberNameMap(req.project!._id, respIds);
-
-    res.json({ items: await Promise.all(docs.map((d) => itemJson(d as InstanceType<typeof PhysicalItem>, nameMap))) });
+    res.json({ items: docs.map((d) => itemJson(d, people)) });
   }),
 );
 
@@ -186,12 +190,7 @@ physicalRouter.post(
     const cat = await PhysicalCategory.findOne({ _id: categoryId, projectId: req.project!._id });
     if (!cat) throw new AppError(400, 'bad_request', '分类不存在');
 
-    const responsibleId = b.responsibleId ? String(b.responsibleId) : undefined;
-    if (responsibleId) {
-      const m = await Membership.countDocuments({ projectId: req.project!._id, userId: responsibleId });
-      if (!m) throw new AppError(400, 'bad_request', '负责人必须是活动成员');
-    }
-
+    const responsible = await parseResponsible(req);
     const doc = await PhysicalItem.create({
       projectId: req.project!._id,
       categoryId,
@@ -203,17 +202,27 @@ physicalRouter.post(
       usedQty: assertNonNegInt(b.usedQty ?? 0, '使用数量'),
       lostQty: assertNonNegInt(b.lostQty ?? 0, '损耗数量'),
       status: PHYSICAL_ITEM_STATUSES.includes(b.status) ? b.status : 'planned',
-      responsibleId: responsibleId ? new Types.ObjectId(responsibleId) : undefined,
+      ...responsible,
       location: String(b.location ?? '').trim(),
       tags: Array.isArray(b.tags) ? b.tags.map((t: unknown) => String(t).trim()).filter(Boolean) : [],
       note: String(b.note ?? '').trim(),
       createdBy: req.userId,
     });
 
-    const nameMap = responsibleId ? await memberNameMap(req.project!._id, [responsibleId]) : new Map<string, string>();
-    res.status(201).json({ item: await itemJson(doc, nameMap) });
+    res.status(201).json({ item: itemJson(doc, await loadProjectPeople(req.project!._id)) });
   }),
 );
+
+async function parseResponsible(req: Request, old?: { responsibleId?: Types.ObjectId | null; responsibleExternalMemberId?: Types.ObjectId | null }) {
+  const { responsible, responsibleId } = req.body ?? {};
+  if (responsible !== undefined && responsibleId !== undefined) throw new AppError(400, 'bad_request', '请只提交一种负责人格式');
+  const value = responsible !== undefined ? responsible : responsibleId ? { kind: 'user', id: responsibleId } : null;
+  if (value === null) return { responsibleId: null, responsibleExternalMemberId: null };
+  const ref = parsePersonRef(value);
+  const oldId = ref.kind === 'user' ? old?.responsibleId : old?.responsibleExternalMemberId;
+  if (!oldId?.equals(ref.id)) await assertAssignablePerson(req.project!._id, ref);
+  return { responsibleId: ref.kind === 'user' ? ref.id : null, responsibleExternalMemberId: ref.kind === 'external' ? ref.id : null };
+}
 
 async function loadItem(req: Request) {
   const it = await PhysicalItem.findOne({ _id: req.params.itemId, projectId: req.project!._id });
@@ -225,8 +234,7 @@ physicalRouter.get(
   '/items/:itemId',
   ah(async (req, res) => {
     const it = await loadItem(req);
-    const nameMap = it.responsibleId ? await memberNameMap(req.project!._id, [it.responsibleId]) : new Map<string, string>();
-    res.json({ item: await itemJson(it, nameMap) });
+    res.json({ item: itemJson(it, await loadProjectPeople(req.project!._id)) });
   }),
 );
 
@@ -250,24 +258,14 @@ physicalRouter.patch(
     if (b.location !== undefined) it.location = String(b.location).trim();
     if (b.note !== undefined) it.note = String(b.note).trim();
     if (Array.isArray(b.tags)) it.tags = b.tags.map((t: unknown) => String(t).trim()).filter(Boolean);
-    if (b.responsibleId !== undefined) {
-      if (b.responsibleId === null || b.responsibleId === '') {
-        it.responsibleId = undefined as unknown as Types.ObjectId;
-      } else {
-        const rid = String(b.responsibleId);
-        const m = await Membership.countDocuments({ projectId: req.project!._id, userId: rid });
-        if (!m) throw new AppError(400, 'bad_request', '负责人必须是活动成员');
-        it.responsibleId = new Types.ObjectId(rid);
-      }
-    }
+    if (b.responsibleId !== undefined || b.responsible !== undefined) it.set(await parseResponsible(req, it));
     if (b.categoryId !== undefined) {
       const cat = await PhysicalCategory.findOne({ _id: b.categoryId, projectId: req.project!._id });
       if (!cat) throw new AppError(400, 'bad_request', '分类不存在');
       it.categoryId = cat._id;
     }
     await it.save();
-    const nameMap = it.responsibleId ? await memberNameMap(req.project!._id, [it.responsibleId]) : new Map<string, string>();
-    res.json({ item: await itemJson(it, nameMap) });
+    res.json({ item: itemJson(it, await loadProjectPeople(req.project!._id)) });
   }),
 );
 
@@ -315,8 +313,7 @@ physicalRouter.post(
       await PhysicalItemLog.create({ itemId: it._id, projectId: req.project!._id, type, qty: delta, note, operatorId: req.userId });
     }
 
-    const nameMap = it.responsibleId ? await memberNameMap(req.project!._id, [it.responsibleId]) : new Map<string, string>();
-    res.json({ item: await itemJson(it, nameMap) });
+    res.json({ item: itemJson(it, await loadProjectPeople(req.project!._id)) });
   }),
 );
 

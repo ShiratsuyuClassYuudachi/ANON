@@ -25,7 +25,8 @@ export interface IPhysicalItem {
   usedQty: number;
   lostQty: number;
   status: PhysicalItemStatus;
-  responsibleId?: Types.ObjectId;
+  responsibleId?: Types.ObjectId | null;
+  responsibleExternalMemberId?: Types.ObjectId | null;
   location: string;
   tags: string[];
   note: string;
@@ -46,6 +47,7 @@ const schema = new Schema<IPhysicalItem>(
     usedQty: { type: Number, default: 0, min: 0 },
     lostQty: { type: Number, default: 0, min: 0 },
     status: { type: String, enum: PHYSICAL_ITEM_STATUSES, default: 'planned' },
+    responsibleExternalMemberId: { type: Schema.Types.ObjectId, ref: 'ExternalMember', default: null },
     responsibleId: { type: Schema.Types.ObjectId, ref: 'User' },
     location: { type: String, default: '' },
     tags: [{ type: String }],
@@ -56,6 +58,8 @@ const schema = new Schema<IPhysicalItem>(
 );
 schema.index({ projectId: 1, categoryId: 1 });
 schema.index({ projectId: 1, status: 1 });
+schema.index({ projectId: 1, responsibleId: 1 });
+schema.index({ projectId: 1, responsibleExternalMemberId: 1 });
 
 export const PhysicalItem: Model<IPhysicalItem> =
   models.PhysicalItem ?? model<IPhysicalItem>('PhysicalItem', schema);

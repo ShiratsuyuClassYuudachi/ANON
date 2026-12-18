@@ -7,7 +7,7 @@ import { Announcement } from '../models/Announcement';
 import { AnnouncementConfirmation } from '../models/AnnouncementConfirmation';
 import { DashboardPreference } from '../models/DashboardPreference';
 import { RiskInstance } from '../models/RiskInstance';
-import { User } from '../models/User';
+import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { buildMyActions, buildSchedule, buildSummary } from '../services/dashboard';
 import { computeHealth } from '../services/risk';
 import { canSee, type Viewer } from '../services/visibility';
@@ -44,7 +44,7 @@ async function buildAnnouncements(projectId: Types.ObjectId, viewer: Viewer, use
 
   const visible = docs.filter((a) => canSee(viewer, a.visibility)).slice(0, limit);
   const pubIds = [...new Set(visible.map((a) => a.publishedBy.toString()))];
-  const users = await User.find({ _id: { $in: pubIds } }).lean();
+  const users = await User.find({ ...ACTIVE_USER_FILTER, _id: { $in: pubIds } }).lean();
   const nameMap = new Map(users.map((u) => [u._id.toString(), u.name]));
   const myConfirms = await AnnouncementConfirmation.find({
     announcementId: { $in: visible.map((a) => a._id) },
@@ -73,7 +73,7 @@ async function buildActivities(projectId: Types.ObjectId, permissions: Set<strin
     .filter((a) => !a.permissionGate || permissions.has(a.permissionGate) || permissions.has('project:manage'))
     .slice(0, limit);
   const actorIds = [...new Set(filtered.map((a) => a.actorId.toString()))];
-  const users = await User.find({ _id: { $in: actorIds } }).lean();
+  const users = await User.find({ ...ACTIVE_USER_FILTER, _id: { $in: actorIds } }).lean();
   const nameMap = new Map(users.map((u) => [u._id.toString(), u.name]));
   return filtered.map((a) => ({
     id: a._id.toString(),

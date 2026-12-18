@@ -70,7 +70,9 @@ export const openRoutes: Route[] = [
     return json({
       user: { id: user.id, name: user.name },
       project: { id: project.id, name: project.name },
-      permissions: key.scopes,
+      permissions: key.scopes.filter((scope) =>
+        project.roles.find((r) => r.name === ctx.db.memberships.find((m) => m.projectId === project.id && m.userId === user.id)?.roleName)?.permissions.includes(scope)),
+
       expiresAt: key.expiresAt,
     });
   }),

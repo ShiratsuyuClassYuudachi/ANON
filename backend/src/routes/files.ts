@@ -3,7 +3,9 @@ import { authRequired, rejectApiKey } from '../middleware/auth';
 import { requirePermission } from '../middleware/projectAccess';
 import { upload } from '../middleware/upload';
 import { File } from '../models/File';
-import { Membership } from '../models/Membership';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
+import { Project } from '../models/Project';
+import { Transaction } from '../models/Transaction';
 import { Resource } from '../models/Resource';
 import { ResourceType } from '../models/ResourceType';
 import { ResourceVersion } from '../models/ResourceVersion';
@@ -36,6 +38,20 @@ filesRouter.get(
   ah(async (req, res) => {
     const doc = await File.findById(req.params.id);
     if (!doc) throw new AppError(404, 'not_found', '文件不存在');
+    if (doc.pendingDeleteAt) throw new AppError(404, 'not_found', '文件不存在');
+    const transaction = doc.purpose === 'finance_attachment'
+      ? (doc.ownerEntityId ? await Transaction.findOne({ _id: doc.ownerEntityId, projectId: doc.projectId, attachments: doc._id }).lean() : null)
+      : await Transaction.findOne({ projectId: doc.projectId, attachments: doc._id }).lean();
+    if (doc.purpose === 'finance_attachment' || transaction) {
+      const member = await Membership.findOne({ projectId: doc.projectId, userId: req.userId, ...ACTIVE_MEMBERSHIP_FILTER }).lean();
+      const project = member ? await Project.findById(doc.projectId).lean() : null;
+      const manager = req.user!.isSuperAdmin || !!project?.roles.find((r) => r.name === member?.roleName)?.permissions.includes('finance:manage');
+      if ((!member && !req.user!.isSuperAdmin) || !transaction || (!manager && String(transaction.createdBy) !== req.userId)) {
+        throw new AppError(403, 'forbidden', '没有权限访问该凭证');
+      }
+      await sendStoredFile(res, doc.path, doc.filename);
+      return;
+    }
     if (!req.user!.isSuperAdmin) {
       // 个人文件（无项目归属，如 QQ 单聊导出）：仅上传者本人可下载
       if (!doc.projectId) {
@@ -43,7 +59,7 @@ filesRouter.get(
         await sendStoredFile(res, doc.path, doc.filename);
         return;
       }
-      const m = await Membership.findOne({ projectId: doc.projectId, userId: req.userId });
+      const m = await Membership.findOne({ ...ACTIVE_MEMBERSHIP_FILTER, projectId: doc.projectId, userId: req.userId });
       if (!m) throw new AppError(403, 'forbidden', '没有权限访问该文件');
       // 资源版本的文件还需过可见范围校验，否则撤销可见性后仍可下载
       const rv = await ResourceVersion.findOne({ fileId: doc._id }).lean();

@@ -1,4 +1,4 @@
-import { badRequest, bodyObj, canSee, json, membersJson, myPermissions, notFound, nowIso, parseVis, requireProject, uid } from '../helpers';
+import { currentUser, badRequest, bodyObj, canSee, json, membersJson, myPermissions, notFound, nowIso, parseVis, requireProject, uid } from '../helpers';
 import { announcementJson, buildDashboard, computeHealth, prefsOf, riskJsonFull, sortRisks } from '../aggregate';
 import { def, type Route } from '../router';
 import type { DbAnnouncement } from '../types';
@@ -27,9 +27,9 @@ export const dashboardRoutes: Route[] = [
     if (b.scheduleRange !== undefined && b.scheduleRange !== 7 && b.scheduleRange !== 30) {
       return badRequest('scheduleRange 必须是 7 或 30');
     }
-    let doc = db.dashboardPreferences.find((x) => x.projectId === project.id && x.userId === db.currentUserId);
+    let doc = db.dashboardPreferences.find((x) => x.projectId === project.id && x.userId === currentUser(db).id);
     if (!doc) {
-      doc = { userId: db.currentUserId, projectId: project.id, ...prefsOf(db, project.id) };
+      doc = { userId: currentUser(db).id, projectId: project.id, ...prefsOf(db, project.id) };
       db.dashboardPreferences.push(doc);
     }
     if (b.defaultView !== undefined) doc.defaultView = b.defaultView as 'personal' | 'project';
@@ -60,7 +60,7 @@ export const dashboardRoutes: Route[] = [
     const b = bodyObj(ctx);
     if (!b.reason || !String(b.reason).trim()) return badRequest('忽略原因必填');
     risk.status = 'ignored';
-    risk.ignoredBy = db.currentUserId;
+    risk.ignoredBy = currentUser(db).id;
     risk.ignoreReason = String(b.reason).trim();
     risk.ignoredUntil = b.ignoredUntil ? new Date(String(b.ignoredUntil)).toISOString() : null;
     return json({ risk: riskJsonFull(risk) });
@@ -84,7 +84,7 @@ export const dashboardRoutes: Route[] = [
     const { project } = requireProject(ctx);
     const a = db.announcements.find((x) => x.id === params.aid && x.projectId === project.id);
     if (!a) return notFound('公告不存在');
-    if (!a.confirmedBy.includes(db.currentUserId)) a.confirmedBy.push(db.currentUserId);
+    if (!a.confirmedBy.includes(currentUser(db).id)) a.confirmedBy.push(currentUser(db).id);
     return json({ ok: true, confirmedAt: nowIso() });
   }),
 
@@ -99,7 +99,7 @@ export const dashboardRoutes: Route[] = [
     const visible = db.announcements
       .filter((a) => a.projectId === project.id)
       .filter((a) => includeExpired || !a.expiresAt || new Date(a.expiresAt).getTime() > now)
-      .filter((a) => canSee(a.visibility, db.currentUserId, membership.roleName))
+      .filter((a) => canSee(a.visibility, currentUser(db).id, membership.roleName))
       .sort(
         (a, b) =>
           Number(b.isPinned) - Number(a.isPinned) ||
@@ -125,7 +125,7 @@ export const dashboardRoutes: Route[] = [
       isPinned: !!b.isPinned,
       requireConfirmation: !!b.requireConfirmation,
       visibility: parseVis(b.visibility),
-      publishedBy: db.currentUserId,
+      publishedBy: currentUser(db).id,
       publishedAt: nowIso(),
       expiresAt: b.expiresAt ? new Date(String(b.expiresAt)).toISOString() : null,
       confirmedBy: [],

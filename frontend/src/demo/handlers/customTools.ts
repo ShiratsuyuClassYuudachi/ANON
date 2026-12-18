@@ -1,4 +1,4 @@
-import { badRequest, bodyObj, err, json, nameOf, notFound, nowIso, requireProject, uid } from '../helpers';
+import { currentUser, badRequest, bodyObj, err, json, nameOf, notFound, nowIso, requireProject, uid } from '../helpers';
 import { def, type Route } from '../router';
 import type { Ctx, DbCustomTool } from '../types';
 
@@ -58,7 +58,7 @@ export const customToolRoutes: Route[] = [
       id: uid(),
       projectId: ctx.params.pid,
       ...body,
-      createdBy: ctx.db.currentUserId,
+      createdBy: currentUser(ctx.db).id,
       createdAt: nowIso(),
     };
     ctx.db.customTools.push(tool);

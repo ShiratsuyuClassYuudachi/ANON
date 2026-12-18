@@ -1,4 +1,4 @@
-import { badRequest, bodyObj, err, form, formFiles, formStr, json, notFound, nowIso, requireProject, storeUpload, uid } from '../helpers';
+import { currentUser, badRequest, bodyObj, err, form, formFiles, formStr, json, notFound, nowIso, requireProject, storeUpload, uid } from '../helpers';
 import { def, type Route } from '../router';
 import type { Ctx, Db, DbScreenShare, DbStageRundown, DbStageRundownItem } from '../types';
 
@@ -147,7 +147,7 @@ export const stageRundownRoutes: Route[] = [
       note: String(b.note ?? '').trim(),
       items: [],
       execution: { status: 'idle', currentItemId: null, startedAt: null, finishedAt: null, shiftMin: 0, actuals: [] },
-      createdBy: ctx.db.currentUserId,
+      createdBy: currentUser(ctx.db).id,
       createdAt: now,
       updatedAt: now,
     };

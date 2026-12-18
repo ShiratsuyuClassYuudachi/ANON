@@ -1,5 +1,5 @@
 import { externalIds, normalizeTodo, todoUsers, todoExternals, linkedUser, requirePeoplePermission } from '../people';
-import { badRequest, bodyObj, err, form, formFiles, formStr, json, nameOf, notFound, nowIso, parseDateField, requireProject, storeUpload, uid } from '../helpers';
+import { currentUser, badRequest, bodyObj, err, form, formFiles, formStr, json, nameOf, notFound, nowIso, parseDateField, requireProject, storeUpload, uid } from '../helpers';
 import { def, type Route } from '../router';
 import type { Ctx, Db, DbTodo } from '../types';
 
@@ -102,7 +102,7 @@ export const todoRoutes: Route[] = [
       remindAt: parseDateField(b.remindAt),
       status: 'open',
       note: String(b.note ?? ''),
-      createdBy: db.currentUserId,
+      createdBy: currentUser(db).id,
       createdAt: nowIso(),
       completedAt: null,
       completedBy: null,
@@ -157,7 +157,7 @@ export const todoRoutes: Route[] = [
         remindAt: at(t.remindOffsetMs),
         status: 'open',
         note: String(t.note ?? ''),
-        createdBy: db.currentUserId,
+        createdBy: currentUser(db).id,
         createdAt: nowIso(),
         completedAt: null,
         completedBy: null,
@@ -219,12 +219,12 @@ export const todoRoutes: Route[] = [
     const todo = findTodo(ctx);
     const { project, membership } = requireProject(ctx);
     const perms = new Set(project.roles.find((r) => r.name === membership.roleName)?.permissions ?? []);
-    if (!perms.has('project:manage') && !perms.has('todo:manage') && !(perms.has('todo:complete') && todoUsers(db, todo).includes(db.currentUserId))) return err(403, 'forbidden', '没有权限完成该待办');
+    if (!perms.has('project:manage') && !perms.has('todo:manage') && !(perms.has('todo:complete') && todoUsers(db, todo).includes(currentUser(db).id))) return err(403, 'forbidden', '没有权限完成该待办');
     if (todo.status === 'done') return err(409, 'already_done', '待办已完成');
     const fd = form(ctx);
     todo.status = 'done';
     todo.completedAt = nowIso();
-    todo.completedBy = db.currentUserId;
+    todo.completedBy = currentUser(db).id;
     todo.completionNote = formStr(fd, 'completionNote');
     todo.attachments.push(...(await saveAttachments(db, fd)));
     return json({ todo: todoJson(db, todo) });
@@ -236,7 +236,7 @@ export const todoRoutes: Route[] = [
     const todo = findTodo(ctx);
     const { project, membership } = requireProject(ctx);
     const perms = new Set(project.roles.find((r) => r.name === membership.roleName)?.permissions ?? []);
-    if (!perms.has('project:manage') && !perms.has('todo:manage') && !(perms.has('todo:complete') && todoUsers(db, todo).includes(db.currentUserId))) return err(403, 'forbidden', '没有权限完成该待办');
+    if (!perms.has('project:manage') && !perms.has('todo:manage') && !(perms.has('todo:complete') && todoUsers(db, todo).includes(currentUser(db).id))) return err(403, 'forbidden', '没有权限完成该待办');
     if (todo.status === 'done') return err(409, 'already_done', '待办已完成');
     const fd = form(ctx);
     const note = formStr(fd, 'note').trim();
@@ -244,7 +244,7 @@ export const todoRoutes: Route[] = [
     if (!note && files.length === 0) return badRequest('进度内容不能为空');
     const attachments: string[] = [];
     for (const f of files) attachments.push(await storeUpload(db, f));
-    todo.updates.push({ note, attachments, createdBy: db.currentUserId, createdAt: nowIso() });
+    todo.updates.push({ note, attachments, createdBy: currentUser(db).id, createdAt: nowIso() });
     return json({ todo: todoJson(db, todo) }, 201);
   }),
 ];

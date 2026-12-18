@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import { config } from '../config';
-import { Membership } from '../models/Membership';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
 import { Milestone } from '../models/Milestone';
 import { Project } from '../models/Project';
 import { ReminderLog } from '../models/ReminderLog';
@@ -120,7 +120,7 @@ cronRouter.post(
         Todo.countDocuments({ projectId: project._id, status: 'done', completedAt: { $gte: weekAgo } }),
         RiskInstance.countDocuments({ projectId: project._id, firstDetectedAt: { $gte: weekAgo }, status: 'active' }),
         Milestone.find({ projectId: project._id, date: { $gte: now, $lte: new Date(now.getTime() + 7 * 86400000) }, completedAt: { $exists: false } }).lean(),
-        Membership.find({ projectId: project._id }).lean(),
+        Membership.find({ ...ACTIVE_MEMBERSHIP_FILTER, projectId: project._id }).lean(),
       ]);
 
       const stages = project.stages ?? [];

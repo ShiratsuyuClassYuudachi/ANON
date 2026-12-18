@@ -21,6 +21,7 @@ import { dashboardRouter } from '../src/routes/dashboard';
 import { filesRouter, projectFilesRouter } from '../src/routes/files';
 import { financeRouter } from '../src/routes/finance';
 import { externalMembersRouter } from '../src/routes/externalMembers';
+import { publicInvitesRouter } from '../src/routes/personalInvites';
 import { invitesRouter } from '../src/routes/invites';
 import { lostFoundRouter, publicLostFoundRouter } from '../src/routes/lostFound';
 import { materialsRouter } from '../src/routes/materials';
@@ -70,6 +71,7 @@ const mounts: Array<[string, unknown]> = [
   ['/api/projects/:id/custom-tools', customToolsRouter],
   ['/api/projects/:id/lostfound', lostFoundRouter],
   ['/api/projects/:id/milestones', milestonesRouter],
+  ['/api/public/invites', publicInvitesRouter],
   ['/api/public/lostfound', publicLostFoundRouter],
   ['/api/public/rundown-screen', publicRundownScreenRouter],
   ['/api/files', filesRouter],

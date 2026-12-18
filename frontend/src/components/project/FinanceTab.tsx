@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Download, MoreHorizontal, Paperclip, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, authorizedFetch, downloadFile } from '../../api/client';
+import { assignablePeople, personRef } from '../../lib/people';
+import { formatCents as yuan } from '../../lib/financeMoney';
 import { useAuth } from '../../auth';
-import type { FinanceSummary, Member, ProjectDetail, TransactionItem } from '../../types';
+import type { FinanceSummary, Member, PersonRosterItem, ProjectDetail, TransactionItem } from '../../types';
 import { FormOverlay } from '@/components/FormOverlay';
 import {
   AlertDialog,
@@ -38,12 +40,10 @@ import { Textarea } from '@/components/ui/textarea';
 interface Props {
   project: ProjectDetail;
   members: Member[];
+  people: PersonRosterItem[];
   myPermissions: string[];
 }
 
-function yuan(cents: number): string {
-  return (cents / 100).toFixed(2);
-}
 function signed(cents: number): string {
   return `${cents === 0 ? '' : cents > 0 ? '+' : '−'}¥${yuan(Math.abs(cents))}`;
 }
@@ -59,7 +59,9 @@ interface TicketRow {
   count: string;
 }
 
-export default function FinanceTab({ project, members, myPermissions }: Props) {
+export default function FinanceTab({ project, members, people, myPermissions }: Props) {
+  const candidates = assignablePeople(people, members);
+  const canSeeSettlement = myPermissions.includes('finance:manage');
   const canManage = myPermissions.includes('project:manage') || myPermissions.includes('finance:manage');
   const canAdd = canManage || myPermissions.includes('finance:add');
   const { user } = useAuth();
@@ -107,8 +109,10 @@ export default function FinanceTab({ project, members, myPermissions }: Props) {
       fd.set('type', form.type);
       fd.set('amount', form.amount);
       fd.set('note', form.note);
-      fd.set('payerUserId', form.payerUserId);
-      fd.set('splitAmong', JSON.stringify(splitAmong));
+      fd.set('payer', JSON.stringify(personRef(form.payerUserId)));
+      if (form.type === 'expense') fd.set('allocation', JSON.stringify({
+        mode: splitAmong.length ? 'equal' : 'pool', entries: splitAmong.map((key) => ({ person: personRef(key) })),
+      }));
       if (files) for (const f of Array.from(files)) fd.append('files', f);
       await api(`/api/projects/${project.id}/finance`, { formData: fd });
       setForm({ type: 'expense', amount: '', note: '', payerUserId: '' });
@@ -194,13 +198,14 @@ export default function FinanceTab({ project, members, myPermissions }: Props) {
   const exportCsv = async () => {
     setErr('');
     try {
-      const q = exportUserId ? `?userId=${exportUserId}` : '';
+      const ref = exportUserId ? personRef(exportUserId) : null;
+      const q = ref ? '?' + new URLSearchParams({ personKind: ref.kind, personId: ref.id }) : '';
       const res = await authorizedFetch(`/api/projects/${project.id}/finance/export${q}`);
       if (!res.ok) throw new Error('导出失败');
       const url = URL.createObjectURL(await res.blob());
       const a = document.createElement('a');
       const name = exportUserId
-        ? (members.find((m) => m.userId === exportUserId)?.name ?? 'all')
+        ? (people.find((m) => m.personKey === exportUserId)?.name ?? '账目')
         : (user?.name ?? 'me');
       a.href = url;
       a.download = `finance-${name}.csv`;
@@ -239,7 +244,7 @@ export default function FinanceTab({ project, members, myPermissions }: Props) {
             <Button
               size="sm"
               onClick={() => {
-                if (!form.payerUserId && user?.id) setForm({ ...form, payerUserId: user.id });
+                if (!form.payerUserId && user?.id) setForm({ ...form, payerUserId: 'u:' + user.id });
                 setEntryOpen(true);
               }}
             >
@@ -275,13 +280,13 @@ export default function FinanceTab({ project, members, myPermissions }: Props) {
             })()}
           </div>
 
-          <div className="grid items-start gap-5 lg:grid-cols-2">
+          {canSeeSettlement && <div className="grid items-start gap-5 lg:grid-cols-2">
             <section className="min-w-0 space-y-2">
               <h2 className="editorial-subheading">按人净额</h2>
               <div className="editorial-list">
-                {summary.perUser.map((u) => (
-                  <div key={u.userId} className="editorial-row flex justify-between gap-3 text-sm">
-                    <span className="min-w-0">{u.name}</span>
+                {(summary.perPerson ?? summary.perUser ?? []).map((u) => (
+                  <div key={'personKey' in u ? u.personKey : u.userId} className="editorial-row flex justify-between gap-3 text-sm">
+                    <span className="min-w-0">{u.name}{'status' in u && u.status === 'left' ? ' · 已离项' : 'status' in u && u.status === 'archived' ? ' · 已归档' : ''}</span>
                     <span className={`shrink-0 text-right ${u.netCents < 0 ? 'text-destructive' : ''}`}>{signed(u.netCents)}</span>
                   </div>
                 ))}
@@ -290,10 +295,10 @@ export default function FinanceTab({ project, members, myPermissions }: Props) {
             <section className="min-w-0 space-y-2 lg:border-l lg:pl-5">
               <h2 className="editorial-subheading">结算转账建议</h2>
               <div className="editorial-list">
-                {summary.settlement.length === 0 ? (
-                  <p className="editorial-row text-sm text-muted-foreground">账目已平，无需转账</p>
+                {!summary.settlement?.length ? (
+                  <p className="editorial-row text-sm text-muted-foreground">{summary.unallocatedCents ? `未分配公款池余额 ${signed(summary.unallocatedCents)}` : summary.ticketIncomeCents ? '暂无成员间转账建议' : '账目已平，无需转账'}</p>
                 ) : (
-                  summary.settlement.map((s, i) => (
+                  summary.settlement?.map((s, i) => (
                     <div key={i} className="editorial-row flex justify-between gap-3 text-sm">
                       <span className="min-w-0">{s.from.name} → {s.to.name}</span>
                       <span className="shrink-0 font-medium">¥{yuan(s.amountCents)}</span>
@@ -302,7 +307,7 @@ export default function FinanceTab({ project, members, myPermissions }: Props) {
                 )}
               </div>
             </section>
-          </div>
+          </div>}
           </>
         )}
 
@@ -321,7 +326,7 @@ export default function FinanceTab({ project, members, myPermissions }: Props) {
             <div className="editorial-list">
               {transactions.map((t) => {
                 const income = t.type === 'income';
-                const split = t.splitAmong.length ? t.splitAmong.map((u) => u.name).join('、') : '全员';
+                const split = t.allocation?.mode === 'equal' ? t.allocation.entries.map((e) => e.person.name).join('、') : t.splitAmong?.length ? t.splitAmong.map((u) => u.name).join('、') : '公款池';
                 const canEdit = canManage || (canAdd && t.createdBy === user?.id);
                 return (
                   <article key={t.id} className="editorial-row grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1">
@@ -450,16 +455,16 @@ export default function FinanceTab({ project, members, myPermissions }: Props) {
 
       <FormOverlay open={exportOpen} onOpenChange={setExportOpen} title="导出账目明细（CSV）">
         <div className="space-y-3">
-          <div className="space-y-1.5">
-            <Label>结算视角成员</Label>
+          {canSeeSettlement && <div className="space-y-1.5">
+            <Label>相关人员</Label>
             <Select value={exportUserId || 'me'} onValueChange={(v) => setExportUserId(v === 'me' ? '' : v)}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="me">我自己</SelectItem>
-                {members.map((m) => <SelectItem key={m.userId} value={m.userId}>{m.name}</SelectItem>)}
+                {people.map((m) => <SelectItem key={m.personKey} value={m.personKey}>{m.name}</SelectItem>)}
               </SelectContent>
             </Select>
-          </div>
+          </div>}
           <Button className="w-full" onClick={exportCsv}>导出 CSV 文件</Button>
         </div>
       </FormOverlay>
@@ -496,27 +501,27 @@ export default function FinanceTab({ project, members, myPermissions }: Props) {
             <Select value={form.payerUserId} onValueChange={(v) => setForm({ ...form, payerUserId: v })}>
               <SelectTrigger><SelectValue placeholder={form.type === 'expense' ? '付款人' : '收款人'} /></SelectTrigger>
               <SelectContent>
-                {members.map((m) => <SelectItem key={m.userId} value={m.userId}>{m.name}</SelectItem>)}
+                {candidates.map((m) => <SelectItem key={m.personKey} value={m.personKey}>{m.name}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
           {form.type === 'expense' && (
             <div className="space-y-1.5">
-              <Label>分摊范围（不勾选默认全员平摊）</Label>
+              <Label>分摊范围（未选人员时计入公款池）</Label>
               <div className="flex flex-wrap gap-1.5">
-                {members.map((m) => (
+                {candidates.map((m) => (
                   <label
-                    key={m.userId}
-                    className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-sm ${
-                      splitAmong.includes(m.userId)
+                    key={m.personKey}
+                    className={`flex cursor-pointer min-h-11 items-center gap-1.5 rounded-full border px-3 py-1 text-sm ${
+                      splitAmong.includes(m.personKey)
                         ? 'border-primary bg-accent text-accent-foreground'
                         : 'border-border text-muted-foreground'
                     }`}
                   >
                     <Checkbox
-                      checked={splitAmong.includes(m.userId)}
+                      checked={splitAmong.includes(m.personKey)}
                       onCheckedChange={(c) =>
-                        setSplitAmong(c ? [...splitAmong, m.userId] : splitAmong.filter((x) => x !== m.userId))
+                        setSplitAmong(c ? [...splitAmong, m.personKey] : splitAmong.filter((x) => x !== m.personKey))
                       }
                     />
                     {m.name}

@@ -148,6 +148,18 @@ interface FileMeta { id: string; filename: string; mime: string; size: number }
 
 响应 200：`{ inviteCodes: { id: string, code: string, used: boolean, usedAt: string|null, createdAt: string|null }[] }`
 
+### GET /api/admin/direct-invites
+
+响应 200：`{ users: { id, name, email, isSuperAdmin, canIssueDirectRegisterInvite }[], projects: { id, name, allowDirectRegisterInvite }[] }`（列出非试用正式账号与正式活动及其免系统邀请码直注授权状态）
+
+### PATCH /api/admin/users/:userId/direct-invite
+
+请求：`{ enabled: boolean }` → 200 `{ user }`（授权/撤销指定账号签发免码直注链接的全局资格）
+
+### PATCH /api/admin/projects/:projectId/direct-invite
+
+请求：`{ enabled: boolean }` → 200 `{ project }`（授权/撤销指定活动签发免码直注链接的资格）
+
 ---
 
 ## 项目
@@ -182,38 +194,39 @@ interface FileMeta { id: string; filename: string; mime: string; size: number }
 - **DELETE /api/projects/:id/roles/:roleName**（需 `role:manage`）
   → 200 `{ roles: Role[] }`；409 `role_in_use`（仍有成员使用）
 
-### 成员
+### 人员与统一花名册
 
+- **GET /api/projects/:id/people**（成员）
+  返回统一「人员」花名册（合并已绑定成员、未绑定/待加入/已归档档案与有历史经济/关联记录的离项人员），含状态标签、角色、岗位分工与联系方式（离项人员脱敏不暴露邮箱/联系方式）。
 - **PATCH /api/projects/:id/members/:userId**（需 `member:manage`）
-  请求 `{ roleName: string }` → 200 `{ members: Member[] }`；404 成员不存在
+  请求 `{ roleName?: string, duty?: string }` → 200 `{ members: Member[] }`；支持独立更新本活动岗位分工或调整角色（受角色权限子集与可见范围白名单防提权校验）；404 成员不存在
 - **DELETE /api/projects/:id/members/:userId**（需 `member:manage`）
-  → 200 `{ members: Member[] }`；400 不能移除自己
+  → 200 `{ members: Member[] }`；400 不能移除自己；403 不能移除高权成员
 
-### 未注册成员档案
+### 预录入人员档案与专属邀请
 
-未入项、无账号的成员（临时工、外部协作者）也可建档并参与指派。档案不创建账号、不授予登录权限，也不按 QQ 号投递机器人通知。查看对项目成员开放，增删改需 `member:manage` 或 `project:manage`。
-
-```ts
-interface ExternalMember {
-  id: string; name: string; duty: string;
-  contacts: { platform: string; value: string }[];
-  archivedAt: string | null; linkedUserId: string | null;
-  createdAt: string; updatedAt: string;
-}
-```
+无需账号即可先按岗位与分工建档，直接参与待办、现场排班、实物负责人与财务付款/均摊，后续可发专属链接自动绑定并归并。查看对项目成员开放，增删改与发邀请需 `member:manage` 或 `project:manage`（签发专属邀请拒收 API 密钥）。
 
 - **GET /api/projects/:id/external-members**（成员）
   查询参数：`includeArchived`、`includeLinked`（默认只返回未归档且未关联的档案）→ 200 `{ externalMembers: ExternalMember[] }`
 - **POST /api/projects/:id/external-members**（member:manage）
-  请求 `{ name: string, duty?: string, contacts?: {platform,value}[] }`（姓名必填）→ 201 `{ externalMember: ExternalMember }`
+  请求 `{ name: string, roleName?: string | null, duty?: string, contacts?: {platform,value}[] }`（姓名必填，角色可空；非 `project:manage` 受可委派角色约束）→ 201 `{ externalMember: ExternalMember }`
+- **POST /api/projects/:id/external-members/batch**（member:manage）
+  批量录入预录入人员；支持 `Idempotency-Key` 幂等持久化重放（同键异摘要 409），返回逐行成功/失败明细与稳定原始行号。
 - **PATCH /api/projects/:id/external-members/:memberId**（member:manage）
-  请求（均可选）`{ name?, duty?, contacts?, archived? }`；`archived: true` 归档（保留历史任务与状态，停止出现在新指派候选与现场联系人），`false` 恢复。
+  请求（均可选）`{ name?, roleName?, duty?, contacts?, archived? }`；修改角色时自动作废旧专属邀请；归档保留历史任务、实物与财务记录，恢复若原角色已删自动清空 `roleName`。
+- **POST /api/projects/:id/external-members/:memberId/invitation**（member:manage + `rejectApiKey`）
+  为未绑定且已设角色的档案签发或重发专属邀请（每人最多 1 条有效，重发自动作废旧链接，固化角色权限快照；试用项目禁止免码直注）；响应 201 返回一次性链接 `/invite/person#<token>` 与 `allowsDirectRegister` 标记。
+- **DELETE /api/projects/:id/external-members/:memberId/invitation**（member:manage + `rejectApiKey`）
+  撤销当前有效专属邀请。
+- **GET /api/projects/:id/external-members/:memberId/link-check**（member:manage）
+  手动关联前检查该档案是否存在历史财务交易（仅返布尔与笔数，不泄露金额与分账明细），供前端二次确认。
 - **POST /api/projects/:id/external-members/:memberId/link**（member:manage）
-  请求 `{ userId: string }` → 200 `{ externalMember: ExternalMember }`；目标账号必须已加入本项目。保留岗位、联系方式、任务与现场状态，不修改账号角色或个人资料；重复关联同一账号幂等，改绑为其他账号返回 409。
+  请求 `{ userId: string, confirmFinanceMerge?: boolean }` → 200 `{ externalMember: ExternalMember }`；目标账号必须已加入本项目，复用统一单文档 CAS 绑定状态机；重复关联同账号幂等，改绑他人返回 409。
 - **GET /api/projects/:id/work-sheet/external/:memberId**（`work:manage` 或 `project:manage`）
   返回该档案的任务单（已关联档案返回目标账号合并后的任务单）。
 
-混合指派：待办 `assigneeIds` / `externalAssigneeIds` 与现场模块同名字段两组独立替换、省略保留；关联账号后按真实身份合并负责人与状态，重复身份去重，保留实际操作者。现场 `confirm` / `unconfirm` / `checkin` / `finish` 可传 `externalMemberId` 代未注册成员操作（与 `userId` 互斥，需 `work:manage` 或 `project:manage`）。
+混合指派与覆盖：待办 `assigneeIds` / `externalAssigneeIds`、现场模块同名字段、实物 `responsibleExternalMemberId`（与 `responsibleId` 互斥，列表 `GET /api/projects/:id/physical/items` 支持按负责人归并筛选）及财务付款人 `payerExternalMemberId` / `allocation`（`pool` / `equal` + `schemaVersion: 2`）均支持混合身份；账号绑定后历史份额先按原明细算分再归并，离项保留债权债务。
 
 ### 邀请
 
@@ -299,8 +312,28 @@ interface MilestoneItem {
 
 ### POST /api/invites/:token/accept
 
-响应 200：`{ ok: true, projectId: string }`（已加入则更新角色）
+响应 200：`{ ok: true, projectId: string }`（原子抢占消费，防止并发双消费）
 错误：同 GET
+
+### POST /api/public/invites/preview（公开，独立限流）
+
+请求：`{ token: string }`
+响应 200：脱敏预览 `{ projectName, roleName, name, duty, expiresAt, allowsDirectRegister }`（严禁暴露联系方式、邮箱或项目成员名单）
+
+### POST /api/auth/register-with-invite（公开，认证级限流）
+
+请求：`{ token: string, email: string, name: string, password: string, inviteCode?: string }`
+响应 201：`{ token, refreshToken, user, projectId }`（按全局授权决定是否免填 `inviteCode`；单文档 CAS + `pending_invite`/`pending_bind` 原子提交，自动入项、绑定档案并带入预录入联系方式）
+
+### POST /api/invites/preview-personal-authenticated（需登录 + `rejectApiKey`）
+
+请求：`{ token: string }`
+响应 200：已登录老账号查看待导入联系方式、当前 `profileVersion` 与是否已在项目内，用于知情勾选确认。
+
+### POST /api/invites/accept-personal（需登录 + `rejectApiKey`）
+
+请求：`{ token: string, importContacts?: boolean, expectedProfileVersion?: number }`
+响应 200：`{ ok: true, projectId: string, contactsImported?: boolean }`（若已在项目内保留原有角色防降权并合并分工；联系方式同步在绑定提交后尽力执行，失败不回滚已完成的身份绑定）
 
 ---
 
@@ -313,7 +346,7 @@ interface MilestoneItem {
 
 ### GET /api/files/:id
 
-项目文件：该项目成员或超管可下载（资源版本文件另过可见范围校验）；个人文件（无项目归属，如 QQ 单聊聊天记录导出）：仅上传者本人或超管可下载。响应为文件流（`Content-Disposition: attachment`）。
+项目文件：该项目活跃成员或超管可下载（资源版本文件另过可见范围校验）；财务凭证附件（`purpose: 'finance_attachment'`）：需有效活跃成员（或超管）、所属交易仍存在，且为严格 `finance:manage` 或该交易创建者，删账同步清理凭证且无主受保护文件拒绝下载；个人文件（无项目归属，如 QQ 单聊聊天记录导出）：仅上传者本人或超管可下载。响应为文件流（`Content-Disposition: attachment`）。
 错误：403 无权限；404 不存在
 
 ---

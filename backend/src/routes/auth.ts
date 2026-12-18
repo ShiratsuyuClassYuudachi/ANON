@@ -1,7 +1,9 @@
+import { Types } from 'mongoose';
+import { registerPersonalInvite } from './personalInvites';
+import { releaseInviteCode, reserveInviteCode } from '../services/personBinding';
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { config } from '../config';
-import { InviteCode } from '../models/InviteCode';
 import { User, publicUser } from '../models/User';
 import { issueRefreshToken, revokeRefreshToken, rotateRefreshToken } from '../services/session';
 import { trialLogin } from '../services/trial';
@@ -10,6 +12,7 @@ import { AppError } from '../utils/errors';
 import { signToken } from '../utils/jwt';
 
 export const authRouter = Router();
+authRouter.post('/register-with-invite', registerPersonalInvite);
 
 authRouter.post(
   '/register',
@@ -29,30 +32,25 @@ authRouter.post(
       throw new AppError(409, 'email_reserved', '该邮箱为试用账号保留');
     }
 
-    let codeDoc = null;
-    if (!isBootstrap) {
-      if (!inviteCode) throw new AppError(400, 'invalid_invite', '邀请码无效或已被使用');
-      codeDoc = await InviteCode.findOne({ code: String(inviteCode), usedBy: { $exists: false } });
-      if (!codeDoc) throw new AppError(400, 'invalid_invite', '邀请码无效或已被使用');
-    }
-
     if (await User.findOne({ email: normalizedEmail })) {
       throw new AppError(409, 'email_taken', '该邮箱已注册');
     }
 
     const passwordHash = await bcrypt.hash(String(password), 12);
-    const user = await User.create({
-      email: normalizedEmail,
-      name: String(name),
-      passwordHash,
-      isSuperAdmin: isBootstrap,
-      contacts: [],
-      inviteCodeId: codeDoc?._id,
-    });
-    if (codeDoc) {
-      codeDoc.usedBy = user._id;
-      codeDoc.usedAt = new Date();
-      await codeDoc.save();
+    const _id = new Types.ObjectId();
+    const inviteCodeId = isBootstrap ? undefined : await reserveInviteCode(inviteCode, _id);
+    let user;
+    try {
+      user = await User.create({
+        _id, email: normalizedEmail, name: String(name), passwordHash, isSuperAdmin: isBootstrap,
+        contacts: [], inviteCodeId, registeredVia: isBootstrap ? 'bootstrap' : 'invite_code',
+      });
+    } catch (error) {
+      user = await User.findById(_id);
+      if (!user) {
+        if (inviteCodeId) await releaseInviteCode(_id);
+        throw error;
+      }
     }
     res.status(201).json({
       token: signToken(user._id.toString()),
@@ -77,7 +75,7 @@ authRouter.post(
       // 已有真实用户占用该邮箱（历史数据）：落入正常登录流程
     }
     const user = await User.findOne({ email });
-    if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
+    if (!user || (user.accountStatus ?? 'active') !== 'active' || !(await bcrypt.compare(password, user.passwordHash))) {
       throw new AppError(401, 'bad_credentials', '邮箱或密码错误');
     }
     res.json({
@@ -97,7 +95,7 @@ authRouter.post(
     const rotated = await rotateRefreshToken(rt);
     if (!rotated) throw new AppError(401, 'invalid_refresh', '登录已过期，请重新登录');
     const user = await User.findById(rotated.userId);
-    if (!user) throw new AppError(401, 'invalid_refresh', '登录已过期，请重新登录');
+    if (!user || (user.accountStatus ?? 'active') !== 'active') throw new AppError(401, 'invalid_refresh', '登录已过期，请重新登录');
     res.json({
       token: signToken(user._id.toString()),
       refreshToken: rotated.refreshToken,

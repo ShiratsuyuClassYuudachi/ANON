@@ -1,7 +1,7 @@
-import { Membership } from '../models/Membership';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
 import { type Types } from 'mongoose';
 import { Project, type IProject, type ProjectStatus } from '../models/Project';
-import { User, type IUser } from '../models/User';
+import { ACTIVE_USER_FILTER, User, type IUser } from '../models/User';
 import { config } from '../config';
 import { parseTask } from './ai';
 import { sendC2CMessage, sendGroupMessage } from './qqApi';
@@ -69,8 +69,8 @@ export async function handleGroupTaskTodo(d: GroupTaskPayload): Promise<void> {
     if (!project) return; // 未绑定群：绑定提示由网关侧处理，本流程不管
 
     // 项目成员名单一次加载，身份匹配与成员校验复用
-    const memberships = await Membership.find({ projectId: project._id }).lean();
-    const members: MemberUser[] = await User.find({ _id: { $in: memberships.map((m) => m.userId) } }).lean();
+    const memberships = await Membership.find({ ...ACTIVE_MEMBERSHIP_FILTER, projectId: project._id }).lean();
+    const members: MemberUser[] = await User.find({ ...ACTIVE_USER_FILTER, _id: { $in: memberships.map((m) => m.userId) } }).lean();
 
     // 三层对照：member_openid（群维度）→ union_openid（跨场景，可能为空）→ 昵称唯一匹配
     const resolveIdentity = (q: { member_openid?: string; union_openid?: string; username?: string }) => resolveQqMember(members, groupOpenid, q);
@@ -242,10 +242,10 @@ export async function handleC2cTaskTodo(d: C2cTaskPayload): Promise<void> {
       }
       pendingC2cTodos.delete(openid);
       // 选中后复核活动状态与成员身份仍有效（列表发出后可能已变更）
-      const user = await User.findOne({ qqOpenId: openid }).lean();
+      const user = await User.findOne({ ...ACTIVE_USER_FILTER, qqOpenId: openid }).lean();
       const [project, member] = await Promise.all([
         Project.findOne({ _id: pending.projectIds[n - 1], status: { $in: ACTIVE_PROJECT_STATUSES } }).lean(),
-        user ? Membership.exists({ projectId: pending.projectIds[n - 1], userId: user._id }) : null,
+        user ? Membership.exists({ ...ACTIVE_MEMBERSHIP_FILTER, projectId: pending.projectIds[n - 1], userId: user._id }) : null,
       ]);
       if (!user || !project || !member) {
         await reply('该活动已不可用，请重新发送任务描述。');
@@ -256,12 +256,12 @@ export async function handleC2cTaskTodo(d: C2cTaskPayload): Promise<void> {
     }
 
     // 新任务分支
-    const user = await User.findOne({ qqOpenId: openid }).lean();
+    const user = await User.findOne({ ...ACTIVE_USER_FILTER, qqOpenId: openid }).lean();
     if (!user) {
       await reply('先在 ANON「个人资料」页生成绑定码并发送「绑定 XXXXXX」关联账号，之后直接给我发任务描述即可创建待办。');
       return;
     }
-    const memberships = await Membership.find({ userId: user._id }).lean();
+    const memberships = await Membership.find({ ...ACTIVE_MEMBERSHIP_FILTER, userId: user._id }).lean();
     const projects = await Project.find({
       _id: { $in: memberships.map((m) => m.projectId) },
       status: { $in: ACTIVE_PROJECT_STATUSES },

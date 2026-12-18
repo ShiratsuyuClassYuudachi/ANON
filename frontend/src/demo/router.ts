@@ -1,5 +1,4 @@
-import { err, notFound } from './helpers';
-import { routes } from './handlers';
+import { dbForApiKey, err, notFound } from './helpers';
 import type { Ctx, Db, Handler } from './types';
 
 export interface Route {
@@ -56,6 +55,7 @@ export async function route(
 ): Promise<Response> {
   await sleep(80);
   const body = parseBody(init);
+  const { routes } = await import('./handlers');
   for (const r of routes) {
     if (r.method !== method) continue;
     const m = r.re.exec(url.pathname);
@@ -71,7 +71,25 @@ export async function route(
         : h && typeof h === 'object' && !Array.isArray(h)
           ? String((h as Record<string, string>).authorization ?? (h as Record<string, string>).Authorization ?? '')
           : '';
-    const ctx: Ctx = { db, params, query: url.searchParams, body, authorization, origFetch };
+    const open = url.pathname.startsWith('/api/public/') || url.pathname.startsWith('/api/auth/');
+    const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+    const isKey = token.startsWith('anonk_demo_');
+    const key = isKey ? db.apiKeys.find((k) => k.key === token && (!k.expiresAt || Date.parse(k.expiresAt) > Date.now()) &&
+      db.memberships.some((m) => m.projectId === k.projectId && m.userId === k.userId)) : undefined;
+    if (isKey && !key) return err(401, 'unauthorized', 'API 密钥无效或已过期');
+    if (key && !open && url.pathname !== '/api/open/me') {
+      const projectId = params.pid;
+      if (!projectId || method === 'POST' && /\/(?:launch|invitation)$/.test(url.pathname) ||
+          method === 'DELETE' && url.pathname.endsWith('/invitation')) {
+        return err(403, 'api_key_forbidden', '该接口不支持 API 密钥访问');
+      }
+      if (key.projectId !== projectId) return err(403, 'api_key_wrong_project', 'API 密钥不属于本活动');
+    }
+    if (!key && !open && url.pathname !== '/api/health' &&
+        (!db.currentUserId || token !== 'demo-token:' + db.currentUserId)) {
+      return err(401, 'unauthorized', '请先登录');
+    }
+    const ctx: Ctx = { db: key ? dbForApiKey(db, key) : db, params, query: url.searchParams, body, authorization, origFetch };
     try {
       const res = await r.handler(ctx);
       if (method !== 'GET' && res.ok) persist();

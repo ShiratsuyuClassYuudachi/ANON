@@ -1,6 +1,6 @@
 import { blankState, externalIds, linkedUser, normalizeWork, requirePeoplePermission, workAssignments } from '../people';
 import { buildOnsite } from '../aggregate';
-import { badRequest, bodyObj, json, membersJson, myPermissions, nameOf, notFound, nowIso, requireProject, uid } from '../helpers';
+import { currentUser, badRequest, bodyObj, json, membersJson, myPermissions, nameOf, notFound, nowIso, requireProject, uid } from '../helpers';
 import { def, type Route } from '../router';
 import type { Ctx, Db, DbWorkAssignee, DbWorkModule } from '../types';
 import type { IncidentCategory } from '../../types';
@@ -45,8 +45,8 @@ function resolveTarget(ctx: Ctx) {
   if (b.userId && b.externalMemberId) throw badRequest('只能指定一种成员身份');
   const externalId = b.externalMemberId ? String(b.externalMemberId) : null;
   const linked = externalId ? linkedUser(ctx.db, ctx.params.pid, externalId) : null;
-  const target = linked ?? String(externalId ?? b.userId ?? ctx.db.currentUserId);
-  if (externalId || target !== ctx.db.currentUserId) requirePeoplePermission(ctx, 'work:manage');
+  const target = linked ?? String(externalId ?? b.userId ?? currentUser(ctx.db).id);
+  if (externalId || target !== currentUser(ctx.db).id) requirePeoplePermission(ctx, 'work:manage');
   normalizeWork(ctx.db, m);
   const a = externalId && !linked ? m.externalAssignees?.find((x) => x.externalMemberId === target) : m.assignees.find((x) => x.userId === target);
   if (!a) throw badRequest('该成员未被安排到此岗位');
@@ -127,7 +127,7 @@ export const workRoutes: Route[] = [
       requiredCount: p.requiredCount ?? 1,
       externalAssignees: (p.externalAssigneeIds ?? []).map((externalMemberId) => ({ externalMemberId, ...blankState() })),
       assignees: (p.assigneeIds ?? []).map((userId) => ({ userId, confirmedAt: null, confirmedBy: null, checkedInAt: null, completedAt: null })),
-      createdBy: db.currentUserId,
+      createdBy: currentUser(db).id,
       createdAt: nowIso(),
     };
     db.workModules.push(m);
@@ -176,7 +176,7 @@ export const workRoutes: Route[] = [
     const { m, a } = resolveTarget(ctx);
     if (!a.confirmedAt) {
       a.confirmedAt = nowIso();
-      a.confirmedBy = db.currentUserId;
+      a.confirmedBy = currentUser(db).id;
     }
     return json({ module: moduleJson(db, m) });
   }),
@@ -212,7 +212,7 @@ export const workRoutes: Route[] = [
 
   // 任务单打印：buildSheet（Mongo 升序：无 startAt 的排最前，其次 createdAt）
   def('GET', '/api/projects/:pid/work-sheet', async (ctx) => {
-    return workSheet(ctx, ctx.db.currentUserId);
+    return workSheet(ctx, currentUser(ctx.db).id);
   }),
 
   def('GET', '/api/projects/:pid/work-sheet/external/:memberId', async (ctx) => {
@@ -252,7 +252,7 @@ export const workRoutes: Route[] = [
       moduleId,
       category: category as IncidentCategory,
       note,
-      reporterId: db.currentUserId,
+      reporterId: currentUser(db).id,
       status: 'open' as const,
       createdAt: nowIso(),
     };

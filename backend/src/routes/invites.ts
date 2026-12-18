@@ -1,6 +1,9 @@
 import { Router } from 'express';
 import { authRequired, rejectApiKey } from '../middleware/auth';
-import { Membership } from '../models/Membership';
+import { acceptPersonalInvite, previewAuthenticatedPersonalInvite } from './personalInvites';
+import { assertSameTrialEnvironment } from '../services/trialIdentity';
+import { useInviteQuota } from '../services/personalInvites';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
 import { Project } from '../models/Project';
 import { ProjectInvite } from '../models/ProjectInvite';
 import { ah } from '../utils/async';
@@ -8,6 +11,8 @@ import { AppError } from '../utils/errors';
 
 export const invitesRouter = Router();
 invitesRouter.use(authRequired, rejectApiKey);
+invitesRouter.post('/preview-personal-authenticated', previewAuthenticatedPersonalInvite);
+invitesRouter.post('/accept-personal', acceptPersonalInvite);
 
 async function loadValidInvite(token: string) {
   const invite = await ProjectInvite.findOne({ token });
@@ -44,14 +49,29 @@ invitesRouter.post(
     if (invite.targetUserId && invite.targetUserId.toString() !== req.userId) {
       throw new AppError(403, 'forbidden', '该邀请链接指定了其他用户');
     }
-    await Membership.findOneAndUpdate(
-      { projectId: invite.projectId, userId: req.userId },
-      { roleName: invite.roleName },
-      { upsert: true, new: true },
+    await useInviteQuota('accept:project:' + req.userId, 20, 900_000);
+    const project = await Project.findById(invite.projectId);
+    const role = project?.roles.find((r) => r.name === invite.roleName);
+    if (!project || !role || (invite.rolePermissionsSnapshot && role.permissions.some((p) => !invite.rolePermissionsSnapshot!.includes(p)))) {
+      throw new AppError(410, 'invite_gone', '邀请角色已失效');
+    }
+    await assertSameTrialEnvironment(req.user!, project);
+    const actor = req.user!._id;
+    const accepted = await ProjectInvite.findOneAndUpdate(
+      { _id: invite._id, expiresAt: { $gt: new Date() }, acceptedBy: null },
+      { $set: { acceptedBy: actor, acceptedAt: new Date() } }, { returnDocument: 'after' },
     );
-    invite.acceptedBy = req.userId as never;
-    invite.acceptedAt = new Date();
-    await invite.save();
+    if (!accepted) throw new AppError(410, 'invite_gone', '邀请已使用或已失效');
+    const memberFilter = { projectId: invite.projectId, userId: actor };
+    try {
+      await Membership.updateOne({ ...memberFilter, ...ACTIVE_MEMBERSHIP_FILTER },
+        { $setOnInsert: { ...memberFilter, roleName: invite.roleName, status: 'active' } }, { upsert: true });
+    } catch (error) {
+      if (!await Membership.exists({ ...memberFilter, ...ACTIVE_MEMBERSHIP_FILTER })) {
+        await ProjectInvite.updateOne({ _id: invite._id, acceptedBy: actor }, { $unset: { acceptedBy: 1, acceptedAt: 1 } });
+        throw error;
+      }
+    }
     res.json({ ok: true, projectId: invite.projectId.toString() });
   }),
 );

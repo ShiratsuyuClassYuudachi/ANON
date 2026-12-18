@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { isValidObjectId, type Types } from 'mongoose';
 import { authRequired } from '../middleware/auth';
 import { loadMembership, requirePermission } from '../middleware/projectAccess';
-import { Membership } from '../models/Membership';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
 import { PlatformAccount, type IVisibility, type PlatformAccountDoc } from '../models/PlatformAccount';
 import { User } from '../models/User';
 import { serverDecrypt, serverEncrypt } from '../services/platformCrypto';
@@ -68,7 +68,7 @@ async function parseVisibility(projectId: Types.ObjectId, roleNames: string[], r
     if (userIds.some((id) => !isValidObjectId(id))) {
       throw new AppError(400, 'bad_request', 'visibility.userIds 包含无效的用户 ID');
     }
-    const count = await Membership.countDocuments({ projectId, userId: { $in: userIds } });
+    const count = await Membership.countDocuments({ ...ACTIVE_MEMBERSHIP_FILTER, projectId, userId: { $in: userIds } });
     if (count !== new Set(userIds).size) {
       throw new AppError(400, 'bad_request', '可见范围内的用户必须是活动成员');
     }

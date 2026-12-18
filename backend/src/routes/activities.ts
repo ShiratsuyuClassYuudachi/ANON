@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { authRequired } from '../middleware/auth';
 import { loadMembership } from '../middleware/projectAccess';
 import { Activity } from '../models/Activity';
-import { User } from '../models/User';
+import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { ah } from '../utils/async';
 
 export const activitiesRouter = Router({ mergeParams: true });
@@ -29,7 +29,7 @@ activitiesRouter.get(
     );
 
     const actorIds = [...new Set(filtered.map((a) => a.actorId.toString()))];
-    const users = await User.find({ _id: { $in: actorIds } }).lean();
+    const users = await User.find({ ...ACTIVE_USER_FILTER, _id: { $in: actorIds } }).lean();
     const nameMap = new Map(users.map((u) => [u._id.toString(), u.name]));
 
     const activities = filtered.map((a) => ({

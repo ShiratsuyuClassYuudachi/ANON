@@ -1,20 +1,28 @@
-import { badRequest, bodyObj, err, form, formFiles, formStr, json, memberInfos, myPermissions, nameOf, notFound, nowIso, requireProject, storeUpload, uid } from '../helpers';
+import { badRequest, bodyObj, currentUser, deleteDemoFiles, err, form, formFiles, json, myPermissions, nameOf, notFound, nowIso, requireProject, storeUpload, uid } from '../helpers';
+import { formatCents } from '../../lib/financeMoney';
+import { assertAssignable, financeEntries, financePayer, keyOf, parseRef, resolveFinancePerson, viewPerson } from '../people';
+import type { PersonRef } from '../../types';
 import { buildFinanceSummary } from '../aggregate';
 import { def, type Route } from '../router';
 import type { Ctx, Db, DbTransaction } from '../types';
 
-function txJson(db: Db, t: DbTransaction) {
+function txJson(db: Db, t: DbTransaction, showFiles: boolean) {
+  const people = financeEntries(t);
+  const payer = viewPerson(db, t.projectId, financePayer(t));
   return {
-    id: t.id,
+    id: t.id, schemaVersion: 2,
     type: t.type,
     amountCents: t.amountCents,
     note: t.note,
-    payer: { userId: t.payerUserId, name: nameOf(db, t.payerUserId) },
-    splitAmong: t.splitAmong.map((id) => ({ userId: id, name: nameOf(db, id) })),
+    payer, payerUserId: t.payerUserId || null,
+    allocation: t.type === 'expense' ? { mode: people.length ? 'equal' : 'pool', entries: people.map((person) => ({
+      person: { ...viewPerson(db, t.projectId, person), ...person },
+    })) } : null,
+    splitAmong: people.every((p) => p.kind === 'user') ? people.map((p) => ({ userId: p.id, name: nameOf(db, p.id) })) : null,
     createdBy: t.createdBy,
     createdByName: nameOf(db, t.createdBy),
     createdAt: t.createdAt,
-    attachments: t.attachments
+    attachments: (showFiles ? t.attachments : [])
       .map((id) => (db.files[id] ? { id, filename: db.files[id].filename } : null))
       .filter((x): x is { id: string; filename: string } => !!x),
   };
@@ -32,11 +40,11 @@ function parseAmount(v: unknown): number {
   if (typeof v === 'string' && /^\d+(?:\.\d{1,2})?$/.test(v.trim())) {
     const [whole, fraction = ''] = v.trim().split('.');
     const cents = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
-    if (cents < 1n || cents > BigInt(Number.MAX_SAFE_INTEGER)) throw badRequest('金额必须为有效正数');
+    if (cents < 1n || cents > 10_000_000_000n) throw badRequest('金额必须为有效正数');
     return Number(cents);
   }
   const n = Number(v);
-  if (!Number.isFinite(n) || n <= 0 || !Number.isSafeInteger(Math.round(n * 100))) throw badRequest('金额必须为有效正数');
+  if (!Number.isFinite(n) || n <= 0 || n > 100_000_000 || !Number.isSafeInteger(Math.round(n * 100))) throw badRequest('金额必须为有效正数');
   if (Math.abs(n * 100 - Math.round(n * 100)) > 1e-6) throw badRequest('金额最多两位小数');
   return Math.round(n * 100);
 }
@@ -58,54 +66,102 @@ function parseSplitAmong(v: string): string[] {
   return [...new Set(ids)];
 }
 
-function assertMembers(ctx: Ctx, label: string, userIds: string[]) {
-  const { db, params } = ctx;
-  const members = db.memberships.filter((m) => m.projectId === params.pid);
-  if (userIds.some((id) => !members.some((m) => m.userId === id))) throw badRequest(`${label}必须是活动成员`);
+function changePayer(ctx: Ctx, tx: DbTransaction, body: Record<string, unknown>) {
+  const legacy = body.payerUserId === undefined ? undefined : parseRef({ kind: 'user', id: body.payerUserId });
+  const modern = body.payer === undefined ? undefined : parseRef(typeof body.payer === 'string' ? parseJson(body.payer) : body.payer);
+  if (modern && legacy && keyOf(modern) !== keyOf(legacy)) throw badRequest('付款人字段不一致');
+  const ref = modern ?? legacy;
+  if (!ref) {
+    if (!tx.payerUserId && !tx.payerExternalMemberId) throw badRequest('付款人必填');
+    return;
+  }
+  if (keyOf(financePayer(tx)) !== keyOf(ref)) assertAssignable(ctx, ref);
+  tx.payerUserId = ref.kind === 'user' ? ref.id : '';
+  tx.payerExternalMemberId = ref.kind === 'external' ? ref.id : undefined;
+}
+
+function parseJson(text: string): unknown {
+  try { return JSON.parse(text); }
+  catch { throw badRequest('人员或分摊格式无效'); }
+}
+
+function changeAllocation(ctx: Ctx, tx: DbTransaction, body: Record<string, unknown>) {
+  if (body.allocation !== undefined && body.splitAmong !== undefined) throw badRequest('请只提交一种分摊格式');
+  if (body.splitAmong !== undefined && financeEntries(tx).some((p) => p.kind === 'external')) {
+    throw err(409, 'legacy_allocation_incompatible', '该账目已使用新版分摊配置，请使用新版界面编辑');
+  }
+  if (tx.type === 'income') {
+    if (body.allocation !== undefined) throw badRequest('收入不能设置分摊');
+    tx.allocation = undefined;
+    tx.splitAmong = [];
+    return;
+  }
+  let refs: PersonRef[];
+  if (body.allocation !== undefined) {
+    const a = (typeof body.allocation === 'string' ? parseJson(body.allocation) : body.allocation) as DbTransaction['allocation'];
+    if (!a || !Array.isArray(a.entries) || (a.mode === 'pool' ? a.entries.length !== 0 : a.mode !== 'equal' || !a.entries.length)) throw badRequest('分摊配置无效');
+    refs = a.entries.map((e) => parseRef(e?.person));
+  } else if (body.splitAmong !== undefined) {
+    const ids = Array.isArray(body.splitAmong) ? [...new Set(body.splitAmong)] : parseSplitAmong(String(body.splitAmong ?? ''));
+    refs = ids.map((id) => parseRef({ kind: 'user', id }));
+  } else return;
+  if (new Set(refs.map(keyOf)).size !== refs.length) throw err(400, 'duplicate_split_person', '分摊人员重复');
+  refs.forEach((p) => assertAssignable(ctx, p));
+  tx.allocation = { mode: refs.length ? 'equal' : 'pool', entries: refs.map((person) => ({ person })) };
+  tx.splitAmong = refs.every((p) => p.kind === 'user') ? refs.map((p) => p.id) : [];
+}
+
+function flags(ctx: Ctx) {
+  const { project, membership } = requireProject(ctx);
+  const perms = myPermissions(ctx.db, project, membership);
+  const strict = perms.has('finance:manage');
+  const manage = strict || (!ctx.authorization.startsWith('Bearer anonk_') && perms.has('project:manage'));
+  return { project, strict, manage, add: manage || perms.has('finance:add') };
 }
 
 export const financeRoutes: Route[] = [
   def('GET', '/api/projects/:pid/finance', async (ctx) => {
     const { db } = ctx;
-    const { project } = requireProject(ctx);
-    const transactions = db.transactions
-      .filter((t) => t.projectId === project.id)
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() || b.id.localeCompare(a.id));
-    return json({ transactions: transactions.map((t) => txJson(db, t)), summary: buildFinanceSummary(db, project) });
+    const { project, strict, manage } = flags(ctx);
+    const transactions = db.transactions.filter((t) => t.projectId === project.id && (manage || t.createdBy === db.currentUserId))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+    const { perPerson, perUser, settlement, unallocatedCents, ...base } = buildFinanceSummary(db, project);
+    return json({ transactions: transactions.map((t) => txJson(db, t, !ctx.authorization.startsWith('Bearer anonk_') && (strict || t.createdBy === db.currentUserId))),
+      summary: strict ? { ...base, perPerson, perUser, settlement, unallocatedCents } : manage ? base : null });
   }),
 
   def('POST', '/api/projects/:pid/finance', async (ctx) => {
     const { db } = ctx;
-    requireProject(ctx);
+    if (!flags(ctx).add) return err(403, 'forbidden', '没有权限');
     const fd = form(ctx);
-    const type = formStr(fd, 'type');
-    if (type !== 'income' && type !== 'expense') return badRequest('type 必须是 income 或 expense');
-    const payerUserId = formStr(fd, 'payerUserId');
-    if (!payerUserId) return badRequest('付款人必填');
-    const splitAmong = parseSplitAmong(formStr(fd, 'splitAmong'));
-    assertMembers(ctx, '付款人', [payerUserId]);
-    assertMembers(ctx, '平摊人', splitAmong);
-    const attachments: string[] = [];
-    for (const f of formFiles(fd)) attachments.push(await storeUpload(db, f));
+    const body = ctx.body instanceof FormData ? Object.fromEntries(fd.entries()) : bodyObj(ctx);
+    const type = body.type;
+    if (type !== 'income' && type !== 'expense') return badRequest('收支类型无效');
     const tx: DbTransaction = {
-      id: uid(),
-      projectId: ctx.params.pid,
-      type,
-      amountCents: parseAmount(formStr(fd, 'amount')),
-      note: formStr(fd, 'note'),
-      payerUserId,
-      splitAmong,
-      createdBy: db.currentUserId,
-      createdAt: nowIso(),
-      attachments,
+      id: uid(), projectId: ctx.params.pid, type, amountCents: parseAmount(body.amount),
+      note: String(body.note ?? ''), payerUserId: '', splitAmong: [], createdBy: currentUser(db).id,
+      createdAt: nowIso(), attachments: [],
     };
+    changePayer(ctx, tx, body);
+    changeAllocation(ctx, tx, body);
+    try {
+      for (const file of formFiles(fd)) {
+        const id = await storeUpload(db, file);
+        tx.attachments.push(id);
+        Object.assign(db.files[id], { purpose: 'finance_attachment', projectId: tx.projectId, ownerEntityId: tx.id });
+      }
+    } catch (error) {
+      await deleteDemoFiles(db, tx.attachments);
+      throw error;
+    }
     db.transactions.push(tx);
-    return json({ transaction: txJson(db, tx) }, 201);
+    return json({ transaction: txJson(db, tx, true) }, 201);
   }),
 
   // /ticket 与 /export 必须先于 /:txId 注册
   def('PATCH', '/api/projects/:pid/finance/ticket', async (ctx) => {
-    const { project } = requireProject(ctx);
+    const { project, manage } = flags(ctx);
+    if (!manage) return err(403, 'forbidden', '没有权限');
     const b = bodyObj(ctx);
     if (b.ticketTypes !== undefined) {
       if (!Array.isArray(b.ticketTypes) || b.ticketTypes.length > 20) return badRequest('票种数量无效（0-20 个）');
@@ -132,28 +188,26 @@ export const financeRoutes: Route[] = [
   // R6 CSV 导出：BOM + CRLF + UTC 时间戳（与后端 routes/finance.ts export 一致）
   def('GET', '/api/projects/:pid/finance/export', async (ctx) => {
     const { db, query, params } = ctx;
-    requireProject(ctx);
-    const members = memberInfos(db, params.pid);
-    const target = query.get('userId') ?? db.currentUserId;
-    const me = members.find((m) => m.userId === target);
-    if (!me) return badRequest('userId 必须是活动成员');
-    const all = db.transactions
-      .filter((t) => t.projectId === params.pid)
-      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime() || a.id.localeCompare(b.id));
-    const related = all.filter(
-      (t) => t.payerUserId === target || t.splitAmong.length === 0 || t.splitAmong.includes(target),
-    );
-    const esc = (v: string) => (/[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
-    const nameMap = new Map(members.map((m) => [m.userId, m.name]));
+    const { manage, strict } = flags(ctx);
+    if (!manage || (!strict && ['userId', 'personKind', 'personId'].some((key) => query.has(key)))) return err(403, 'forbidden', '没有权限');
+    const ref = parseRef({ kind: query.get('personKind') ?? 'user', id: query.get('personId') ?? query.get('userId') ?? db.currentUserId });
+    const target = keyOf(resolveFinancePerson(db, params.pid, ref));
+    const poolParticipant = ref.kind === 'user' && db.memberships.some((m) => m.projectId === params.pid && m.userId === ref.id && m.defaultPoolParticipant !== false);
+    const all = db.transactions.filter((t) => t.projectId === params.pid).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    const related = strict ? all.filter((t) => {
+      const entries = financeEntries(t);
+      return poolParticipant && !entries.length ||
+        [financePayer(t), ...entries].some((p) => keyOf(resolveFinancePerson(db, params.pid, p)) === target);
+    }) : all;
+    const text = (v: string) => /^[=+\-@\t\r]/.test(v) ? "'" + v : v;
+    const esc = (v: string) => /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
     const rows = related.map((t) =>
       [
         t.createdAt.slice(0, 19).replace('T', ' '),
         t.type === 'income' ? '收入' : '支出',
-        (t.amountCents / 100).toFixed(2),
-        nameMap.get(t.payerUserId) ?? '未知',
-        t.splitAmong.length === 0 ? '全员' : t.splitAmong.map((id) => nameMap.get(id) ?? '未知').join('、'),
-        t.note,
-        nameOf(db, t.createdBy),
+        formatCents(t.amountCents), text(viewPerson(db, t.projectId, financePayer(t)).name),
+        text(financeEntries(t).map((r) => viewPerson(db, t.projectId, r).name).join('、') || '公款池'),
+        text(t.note), text(nameOf(db, t.createdBy)),
       ]
         .map(esc)
         .join(','),
@@ -162,7 +216,7 @@ export const financeRoutes: Route[] = [
     return new Response(csv, {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': `attachment; filename="finance-${me.userId}.csv"`,
+        'Content-Disposition': `attachment; filename="finance-${ref.id}.csv"`,
       },
     });
   }),
@@ -184,24 +238,18 @@ export const financeRoutes: Route[] = [
     }
     if (b.amount !== undefined) updated.amountCents = parseAmount(b.amount);
     if (b.note !== undefined) updated.note = String(b.note);
-    if (b.payerUserId !== undefined) {
-      updated.payerUserId = String(b.payerUserId);
-      assertMembers(ctx, '付款人', [updated.payerUserId]);
-    }
-    if (b.splitAmong !== undefined) {
-      updated.splitAmong = Array.isArray(b.splitAmong)
-        ? [...new Set(b.splitAmong.map(String))]
-        : parseSplitAmong(String(b.splitAmong ?? ''));
-      assertMembers(ctx, '平摊人', updated.splitAmong);
-    }
+    changePayer(ctx, updated, b);
+    changeAllocation(ctx, updated, b);
     Object.assign(tx, updated);
-    return json({ transaction: txJson(db, tx) });
+    return json({ transaction: txJson(db, tx, perms.has('finance:manage') || tx.createdBy === db.currentUserId) });
   }),
 
   def('DELETE', '/api/projects/:pid/finance/:txId', async (ctx) => {
     const { db } = ctx;
-    requireProject(ctx);
+    const { manage, add } = flags(ctx);
     const tx = findTx(ctx);
+    if (!add || (!manage && tx.createdBy !== db.currentUserId)) return err(403, 'forbidden', '没有权限');
+    await deleteDemoFiles(db, tx.attachments);
     db.transactions.splice(db.transactions.indexOf(tx), 1);
     return json({ ok: true });
   }),

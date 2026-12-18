@@ -1,4 +1,5 @@
-import { badRequest, bodyObj, currentStageOf, err, json, membersJson, myPermissions, nameOf, notFound, nowIso, requireProject, uid } from '../helpers';
+import { assertGrantable, requirePeoplePermission, roster, financeEntries, financePayer, resolveFinancePerson } from '../people';
+import { currentUser, badRequest, bodyObj, currentStageOf, err, json, membersJson, myPermissions, nameOf, notFound, nowIso, requireProject, uid } from '../helpers';
 import { projectSummary } from '../aggregate';
 import { def, type Route } from '../router';
 import type { DbProject, DbStage } from '../types';
@@ -8,6 +9,7 @@ function projectJson(p: DbProject) {
   return {
     id: p.id,
     name: p.name,
+    allowDirectRegisterInvite: p.allowDirectRegisterInvite === true,
     description: p.description,
     status: p.status,
     startDate: p.startDate,
@@ -53,7 +55,7 @@ export const projectRoutes: Route[] = [
   def('GET', '/api/projects', async (ctx) => {
     const { db } = ctx;
     const mine = db.projects.filter((p) =>
-      db.memberships.some((m) => m.projectId === p.id && m.userId === db.currentUserId),
+      db.memberships.some((m) => m.projectId === p.id && m.userId === currentUser(db).id),
     );
     return json({ projects: mine.map((p) => projectSummary(db, p)) });
   }),
@@ -85,23 +87,27 @@ export const projectRoutes: Route[] = [
         { name: '财务', permissions: ['finance:add', 'finance:manage'] },
         { name: '成员', permissions: ['todo:complete', 'file:upload'] },
       ],
-      createdBy: db.currentUserId,
+      createdBy: currentUser(db).id,
       ticketTypes: [],
       ticketPriceCents: 0,
       ticketCount: 0,
     };
     db.projects.push(project);
-    db.memberships.push({ projectId: id, userId: db.currentUserId, roleName: '管理者' });
+    db.memberships.push({ projectId: id, userId: currentUser(db).id, roleName: '管理者' });
     return json({ project: projectJson(project) }, 201);
   }),
 
+  def('GET', '/api/projects/:pid/people', async (ctx) => {
+    const { externalMembers, ...data } = roster(ctx);
+    return json(data);
+  }),
   def('GET', '/api/projects/:pid', async (ctx) => {
     const { db } = ctx;
     const { project, membership } = requireProject(ctx);
     return json({
       project: projectJson(project),
       members: membersJson(db, project.id),
-      externalMembers: db.externalMembers.filter((m) => m.projectId === project.id),
+      ...roster(ctx),
       myRole: membership.roleName,
       myPermissions: [...myPermissions(db, project, membership)],
     });
@@ -125,6 +131,10 @@ export const projectRoutes: Route[] = [
     const { project } = requireProject(ctx);
     const b = bodyObj(ctx);
     if (!b.name || !Array.isArray(b.permissions)) return badRequest('角色名与权限数组必填');
+    requirePeoplePermission(ctx, 'role:manage');
+    const membership = requireProject(ctx).membership;
+    const perms = myPermissions(ctx.db, project, membership);
+    if (!perms.has('project:manage') && b.permissions.some((p) => !perms.has(p))) return err(403, 'role_not_grantable', '不能管理超出自身权限的角色');
     const invalid = (b.permissions as unknown[]).map(String).filter((x) => !ALL_PERMISSIONS.includes(x));
     if (invalid.length) return badRequest(`未知权限点: ${invalid.join(',')}`);
     const name = String(b.name);
@@ -135,10 +145,15 @@ export const projectRoutes: Route[] = [
 
   def('PATCH', '/api/projects/:pid/roles/:roleName', async (ctx) => {
     const { project } = requireProject(ctx);
-    const role = project.roles.find((r) => r.name === ctx.params.roleName);
+    requirePeoplePermission(ctx, 'role:manage');
+    const role = assertGrantable(ctx, ctx.params.roleName);
     if (!role) return notFound('角色不存在');
     const b = bodyObj(ctx);
     if (!Array.isArray(b.permissions)) return badRequest('权限数组必填');
+    requirePeoplePermission(ctx, 'role:manage');
+    const membership = requireProject(ctx).membership;
+    const perms = myPermissions(ctx.db, project, membership);
+    if (!perms.has('project:manage') && b.permissions.some((p) => !perms.has(p))) return err(403, 'role_not_grantable', '不能管理超出自身权限的角色');
     const invalid = (b.permissions as unknown[]).map(String).filter((x) => !ALL_PERMISSIONS.includes(x));
     if (invalid.length) return badRequest(`未知权限点: ${invalid.join(',')}`);
     role.permissions = (b.permissions as unknown[]).map(String);
@@ -148,7 +163,11 @@ export const projectRoutes: Route[] = [
   def('DELETE', '/api/projects/:pid/roles/:roleName', async (ctx) => {
     const { db, params } = ctx;
     const { project } = requireProject(ctx);
-    if (db.memberships.some((m) => m.projectId === project.id && m.roleName === params.roleName)) {
+    requirePeoplePermission(ctx, 'role:manage');
+    assertGrantable(ctx, params.roleName);
+    if (db.memberships.some((m) => m.projectId === project.id && m.roleName === params.roleName) ||
+      db.externalMembers.some((p) => p.projectId === project.id && p.roleName === params.roleName && !p.archivedAt && !p.linkedUserId) ||
+      db.invites.some((i) => i.projectId === project.id && i.roleName === params.roleName && !i.acceptedBy && Date.parse(i.expiresAt) > Date.now())) {
       return err(409, 'role_in_use', '仍有成员使用该角色');
     }
     const before = project.roles.length;
@@ -161,22 +180,28 @@ export const projectRoutes: Route[] = [
   def('PATCH', '/api/projects/:pid/members/:userId', async (ctx) => {
     const { db, params } = ctx;
     const { project } = requireProject(ctx);
-    const { roleName } = bodyObj(ctx);
-    if (!project.roles.some((r) => r.name === roleName)) return badRequest('角色不存在');
+    requirePeoplePermission(ctx, 'member:manage');
+    const { roleName, duty } = bodyObj(ctx);
     const m = db.memberships.find((x) => x.projectId === project.id && x.userId === params.userId);
     if (!m) return notFound('成员不存在');
-    m.roleName = String(roleName);
+    assertGrantable(ctx, m.roleName);
+    if (roleName !== undefined) m.roleName = assertGrantable(ctx, roleName).name;
+    if (duty !== undefined) m.duty = String(duty).trim();
     return json({ members: membersJson(db, project.id) });
   }),
 
   def('DELETE', '/api/projects/:pid/members/:userId', async (ctx) => {
     const { db, params } = ctx;
     const { project } = requireProject(ctx);
-    if (params.userId === db.currentUserId) return badRequest('不能移除自己');
+    if (params.userId === currentUser(db).id) return badRequest('不能移除自己');
     const idx = db.memberships.findIndex((x) => x.projectId === project.id && x.userId === params.userId);
     if (idx < 0) return notFound('成员不存在');
+    requirePeoplePermission(ctx, 'member:manage');
+    assertGrantable(ctx, db.memberships[idx].roleName);
     db.memberships.splice(idx, 1);
-    return json({ members: membersJson(db, project.id) });
+    const hasFinanceHistory = db.transactions.some((t) => t.projectId === project.id &&
+      [financePayer(t), ...financeEntries(t)].some((p) => resolveFinancePerson(db, project.id, p).id === params.userId));
+    return json({ members: membersJson(db, project.id), hasFinanceHistory });
   }),
 
   // ---- 项目邀请 ----
@@ -185,7 +210,8 @@ export const projectRoutes: Route[] = [
     const { project } = requireProject(ctx);
     const b = bodyObj(ctx);
     const roleName = String(b.roleName ?? '');
-    if (!project.roles.some((r) => r.name === roleName)) return badRequest('角色不存在');
+    requirePeoplePermission(ctx, 'member:manage');
+    const inviteRole = assertGrantable(ctx, roleName);
     const targetUserId = b.targetUserId ? String(b.targetUserId) : null;
     if (targetUserId && !db.users.some((u) => u.id === targetUserId)) return badRequest('目标用户不存在');
     const token = crypto.randomUUID().replaceAll('-', '');
@@ -194,6 +220,7 @@ export const projectRoutes: Route[] = [
       projectId: project.id,
       roleName,
       targetUserId,
+      rolePermissionsSnapshot: inviteRole.permissions.slice(),
       expiresAt: new Date(Date.now() + Number(b.expiresInHours ?? 72) * 3600000).toISOString(),
     });
     return json({ token, url: `/invite/${token}` }, 201);
@@ -241,7 +268,7 @@ export const projectRoutes: Route[] = [
       description: String(b.description ?? ''),
       stageId: b.stageId ? String(b.stageId) : null,
       completedAt: null,
-      createdBy: db.currentUserId,
+      createdBy: currentUser(db).id,
     };
     db.milestones.push(milestone);
     const stage = milestone.stageId ? project.stages.find((s) => s.id === milestone.stageId) : null;

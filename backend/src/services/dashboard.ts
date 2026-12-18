@@ -1,6 +1,6 @@
 import { Types } from 'mongoose';
 import { loadProjectPeople } from './projectPeople';
-import { Membership } from '../models/Membership';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
 import type { ProjectDoc } from '../models/Project';
 import { Resource } from '../models/Resource';
 import { ResourceVersion } from '../models/ResourceVersion';
@@ -103,7 +103,7 @@ export async function buildSummary(
     Transaction.find({ projectId }),
     Resource.find({ projectId }),
     WorkModule.find({ projectId }),
-    Membership.find({ projectId }),
+    Membership.find({ ...ACTIVE_MEMBERSHIP_FILTER, projectId }),
     RiskInstance.countDocuments({ projectId, status: 'active' }),
   ]);
 

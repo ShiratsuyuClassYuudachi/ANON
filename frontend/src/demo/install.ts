@@ -1,10 +1,17 @@
+import { setTokens } from '../api/client';
+import { demoSession } from './handlers/auth';
 import { route } from './router';
 import { buildSeed, DB_VERSION } from './seed';
 import type { Db } from './types';
 import { deleteDemoFiles, err, restoreDemoFiles } from './helpers';
 
 const STORAGE_KEY = 'anon-demo-db';
-const TOKEN_KEY = 'anon-token';
+export type DemoView = 'host' | 'guest' | 'existing' | 'registered';
+let changeView: ((view: DemoView) => ReturnType<typeof demoSession> | null) | null = null;
+export function switchDemoView(view: DemoView) {
+  return changeView?.(view) ?? null;
+}
+
 let resetSession: (() => Promise<void>) | null = null;
 
 export async function resetDemo(): Promise<void> {
@@ -18,8 +25,6 @@ export async function resetDemo(): Promise<void> {
  * 3. 包装 window.fetch，拦截全部 /api 请求走内存路由，其余原样透传。
  */
 export async function installDemo(): Promise<void> {
-  if (!localStorage.getItem(TOKEN_KEY)) localStorage.setItem(TOKEN_KEY, 'demo-token');
-
   let db: Db;
   const saved = sessionStorage.getItem(STORAGE_KEY);
   if (saved) {
@@ -41,6 +46,22 @@ export async function installDemo(): Promise<void> {
     } catch {
       // QuotaExceeded：静默退化为当次内存态（同 offlineQueue.ts save 的容错模式）
     }
+  };
+  const syncTokens = () => {
+    const user = db.users.find((u) => u.id === db.currentUserId);
+    const session = user ? demoSession(user) : null;
+    if (localStorage.getItem('anon-token') !== (session?.token ?? null)) {
+      setTokens(session?.token ?? null, session?.refreshToken ?? null);
+    }
+  };
+  syncTokens();
+  changeView = (view) => {
+    const user = view === 'registered' ? db.users.filter((u) => u.personalInviteAccount).at(-1)
+      : db.users.find((u) => u.id === (view === 'host' ? 'u-demo' : view === 'existing' ? 'u-04' : ''));
+    if (!user && view !== 'guest') throw new Error('请先通过专属邀请注册演示账号');
+    db.currentUserId = user?.id ?? null;
+    persist();
+    return user ? demoSession(user) : null;
   };
   persist();
 

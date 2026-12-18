@@ -28,7 +28,7 @@ export async function startTour(opts: { nav: (to: string) => void; projectId?: s
   const projectSteps: TourStep[] = pid
     ? [
         { element: '[data-tour=project-card]', data: { path: '/projects' }, popover: { title: '活动状态一眼看清', description: '卡片汇总当前阶段、健康状态、开展倒计时与待办进度，点击即可进入该场活动。' } },
-        { element: isDesktop ? '[data-tour=tab-nav]' : '[data-tour=mobile-tab-nav]', data: { path: `/p/${pid}` }, popover: isDesktop ? { title: '书脊目录栏', description: '左侧目录按筹备逻辑分为四组板块，底部可一键切入活动当天的「现场模式」。' } : { title: '底部快捷导航', description: '底栏直达看板、待办、财务与物料；现场、账号、工具、成员等其余板块收纳在右侧「更多」中。' } },
+        { element: isDesktop ? '[data-tour=tab-nav]' : '[data-tour=mobile-tab-nav]', data: { path: `/p/${pid}` }, popover: isDesktop ? { title: '书脊目录栏', description: '左侧目录按筹备逻辑分为四组板块，底部可一键切入活动当天的「现场模式」。' } : { title: '底部快捷导航', description: '底栏直达看板、待办、财务与物料；现场、账号、工具、人员等其余板块收纳在右侧「更多」中。' } },
         { element: '[data-tour=tab-dashboard]', data: { path: `/p/${pid}?tab=dashboard` }, popover: { title: '看板：全局脉搏', description: '集中展示开展倒计时、阶段轨迹、待我处理与风险预警；支持切换「个人视角」与「活动全貌」。' } },
         { element: '[data-tour=tab-todos]', data: { path: `/p/${pid}?tab=todos` }, popover: { title: '待办：排期与催办', description: '输入事项回车即可快速添加，展开「详细设置」可指定负责人、开启开展倒排并设置自动提醒。' } },
         ...(canSeeFinance
@@ -37,7 +37,7 @@ export async function startTour(opts: { nav: (to: string) => void; projectId?: s
         { element: '[data-tour=tab-materials]', data: { path: `/p/${pid}?tab=materials` }, popover: { title: '物料：图稿版本与实物', description: '「文件资料」支持两级分类、1 GB 大文件上传与多版本在线预览；切到「实物清单」可跟踪物资在库与损耗。' } },
         { element: '[data-tour=tab-accounts]', data: { path: `/p/${pid}?tab=accounts` }, popover: { title: '账号：加密凭证库', description: '支持浏览器本地口令加密保管共用账号，或登记合作方联络方式，并按成员与角色精细控制可见范围。' } },
         { element: '[data-tour=tab-work]', data: { path: `/p/${pid}?tab=work` }, popover: { title: '现场：岗位排班与打印', description: '按时段地点创建现场岗位并安排人力（含未注册协作者），确认后可一键排版打印 A4 排班单。' } },
-        { element: '[data-tour=tab-members]', data: { path: `/p/${pid}?tab=members` }, popover: { title: '成员：邀请与临时建档', description: '生成链接邀请正式成员入组，也可直接录入临时支援人员档案参与排班。' } },
+        { element: '[data-tour=tab-members]', data: { path: `/p/${pid}?tab=members` }, popover: { title: '人员花名册', description: '在一个列表内录入人员、安排岗位，并给档案生成专属邀请链接。' } },
         { element: '[data-tour=onsite-content]', data: { path: `/p/${pid}/onsite` }, popover: { title: '现场模式：开展当日专用', description: '大字号单手打卡、舞台流程推进、现场异常上报与通讯录一键拨号，场馆弱网断网也能照常记录。' } },
       ]
     : [];

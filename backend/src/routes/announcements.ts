@@ -3,8 +3,8 @@ import { authRequired } from '../middleware/auth';
 import { loadMembership, requirePermission } from '../middleware/projectAccess';
 import { Announcement } from '../models/Announcement';
 import { AnnouncementConfirmation } from '../models/AnnouncementConfirmation';
-import { Membership } from '../models/Membership';
-import { User } from '../models/User';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
+import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { logActivity } from '../services/activity';
 import { notify } from '../services/notifications';
 import { canSee, type Viewer } from '../services/visibility';
@@ -58,7 +58,7 @@ announcementsRouter.get(
     const paged = visible.slice((page - 1) * limit, page * limit);
 
     const pubIds = [...new Set(paged.map((a) => a.publishedBy.toString()))];
-    const users = await User.find({ _id: { $in: pubIds } }).lean();
+    const users = await User.find({ ...ACTIVE_USER_FILTER, _id: { $in: pubIds } }).lean();
     const nameMap = new Map(users.map((u) => [u._id.toString(), u.name]));
 
     const myConfirms = await AnnouncementConfirmation.find({
@@ -113,7 +113,7 @@ announcementsRouter.post(
       if (roleNames.length) or.push({ roleName: { $in: roleNames } });
       if (userIds.length) or.push({ userId: { $in: userIds } });
       if (or.length) filter.$or = or;
-      const memberships = await Membership.find(filter).lean();
+      const memberships = await Membership.find({ ...filter, ...ACTIVE_MEMBERSHIP_FILTER }).lean();
       notify({
         projectId: req.project!._id,
         type: 'announcement:published',
@@ -189,8 +189,8 @@ announcementsRouter.get(
     if (!a) throw new AppError(404, 'not_found', '公告不存在');
     const confs = await AnnouncementConfirmation.find({ announcementId: a._id }).lean();
     const confirmedIds = new Set(confs.map((c) => c.userId.toString()));
-    const members = await Membership.find({ projectId: req.project!._id }).lean();
-    const users = await User.find({ _id: { $in: members.map((m) => m.userId) } }).lean();
+    const members = await Membership.find({ ...ACTIVE_MEMBERSHIP_FILTER, projectId: req.project!._id }).lean();
+    const users = await User.find({ ...ACTIVE_USER_FILTER, _id: { $in: members.map((m) => m.userId) } }).lean();
     const confirmed = users.filter((u) => confirmedIds.has(u._id.toString())).map((u) => ({ userId: u._id.toString(), name: u.name }));
     const unconfirmed = users.filter((u) => !confirmedIds.has(u._id.toString())).map((u) => ({ userId: u._id.toString(), name: u.name }));
     res.json({ confirmed, unconfirmed });

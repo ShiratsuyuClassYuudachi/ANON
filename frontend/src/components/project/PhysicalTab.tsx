@@ -1,8 +1,9 @@
+import { assignablePeople, personRef } from '../../lib/people';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { ArrowLeft, ArrowRight, Check, ChevronDown, History, Package, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '../../api/client';
-import type {
+import type { PersonRosterItem,
   Member,
   PhysicalCategoryItem,
   PhysicalItemItem,
@@ -41,6 +42,7 @@ import { cn } from '@/lib/utils';
 interface Props {
   project: ProjectDetail;
   members: Member[];
+  people: PersonRosterItem[];
   myPermissions: string[];
 }
 
@@ -86,7 +88,8 @@ function QtyProgress({ onHand, planned }: { onHand: number; planned: number }) {
   );
 }
 
-export default function PhysicalTab({ project, members, myPermissions }: Props) {
+export default function PhysicalTab({ project, members, people, myPermissions }: Props) {
+  const candidates = assignablePeople(people, members);
   const canManage =
     myPermissions.includes('project:manage') || myPermissions.includes('materials:manage');
   const base = `/api/projects/${project.id}/physical`;
@@ -201,7 +204,7 @@ export default function PhysicalTab({ project, members, myPermissions }: Props) 
       usedQty: it.usedQty,
       lostQty: it.lostQty,
       status: it.status,
-      responsibleId: it.responsible?.userId ?? '',
+      responsibleId: it.responsible ? (it.responsible.kind === 'external' ? 'e:' : 'u:') + (it.responsible.id ?? it.responsible.userId) : '',
       location: it.location,
       tags: it.tags.join(', '),
       note: it.note,
@@ -225,7 +228,7 @@ export default function PhysicalTab({ project, members, myPermissions }: Props) 
       usedQty: form.usedQty,
       lostQty: form.lostQty,
       status: form.status,
-      responsibleId: form.responsibleId || null,
+      responsible: form.responsibleId ? personRef(form.responsibleId) : null,
       location: form.location.trim(),
       tags: form.tags.split(/[,，]/).map((t) => t.trim()).filter(Boolean),
       note: form.note.trim(),
@@ -559,7 +562,8 @@ export default function PhysicalTab({ project, members, myPermissions }: Props) 
                 <SelectTrigger><SelectValue placeholder="未指定" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">未指定</SelectItem>
-                  {members.map((m) => <SelectItem key={m.userId} value={m.userId}>{m.name}</SelectItem>)}
+                  {candidates.map((m) => <SelectItem key={m.personKey} value={m.personKey}>{m.name}</SelectItem>)}
+                  {form.responsibleId && !candidates.some((p) => p.personKey === form.responsibleId) && <SelectItem value={form.responsibleId}>保留原负责人</SelectItem>}
                 </SelectContent>
               </Select>
             </div>

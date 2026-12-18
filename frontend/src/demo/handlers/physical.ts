@@ -1,4 +1,5 @@
-import { badRequest, bodyObj, json, nameOf, notFound, nowIso, requireProject, uid } from '../helpers';
+import { badRequest, bodyObj, currentUser, json, nameOf, notFound, nowIso, requireProject, uid } from '../helpers';
+import { assertAssignable, linkedUser, parseRef, requirePeoplePermission } from '../people';
 import { def, type Route } from '../router';
 import type { Ctx, Db, DbPhysicalItem } from '../types';
 import type { PhysicalItemStatus } from '../../types';
@@ -6,6 +7,8 @@ import type { PhysicalItemStatus } from '../../types';
 const STATUSES: PhysicalItemStatus[] = ['planned', 'in_stock', 'in_use', 'returned', 'disposed'];
 
 function itemJson(db: Db, it: DbPhysicalItem) {
+  const external = db.externalMembers.find((p) => p.projectId === it.projectId && p.id === it.responsibleExternalMemberId);
+  const userId = it.responsibleId || (external ? linkedUser(db, it.projectId, external.id) : null);
   return {
     id: it.id,
     categoryId: it.categoryId,
@@ -17,7 +20,8 @@ function itemJson(db: Db, it: DbPhysicalItem) {
     usedQty: it.usedQty,
     lostQty: it.lostQty,
     status: it.status,
-    responsible: it.responsibleId ? { userId: it.responsibleId, name: nameOf(db, it.responsibleId) } : null,
+    responsible: userId ? { kind: 'user', id: userId, userId, name: nameOf(db, userId) }
+      : external ? { kind: 'external', id: external.id, userId: null, name: external.name } : null,
     location: it.location,
     tags: it.tags,
     note: it.note,
@@ -38,6 +42,15 @@ function nonNegInt(v: unknown, field: string): number {
   const n = Number(v);
   if (!Number.isFinite(n) || n < 0 || Math.floor(n) !== n) throw badRequest(`${field} 必须为非负整数`);
   return n;
+}
+
+function parseResponsible(ctx: Ctx, body: Record<string, unknown>, old?: DbPhysicalItem) {
+  if (body.responsible !== undefined && body.responsibleId !== undefined) throw badRequest('请只提交一种负责人格式');
+  const value = body.responsible !== undefined ? body.responsible : body.responsibleId ? { kind: 'user', id: body.responsibleId } : null;
+  if (value === null) return { responsibleId: null, responsibleExternalMemberId: null };
+  const ref = parseRef(value);
+  if ((ref.kind === 'user' ? old?.responsibleId : old?.responsibleExternalMemberId) !== ref.id) assertAssignable(ctx, ref);
+  return { responsibleId: ref.kind === 'user' ? ref.id : null, responsibleExternalMemberId: ref.kind === 'external' ? ref.id : null };
 }
 
 export const physicalRoutes: Route[] = [
@@ -104,7 +117,8 @@ export const physicalRoutes: Route[] = [
     requireProject(ctx);
     const categoryId = query.get('categoryId');
     const status = query.get('status');
-    const responsibleId = query.get('responsibleId');
+    const responsibleId = query.get('responsibleId') ?? query.get('responsibleTargetId');
+    const kind = query.get('responsibleKind') ?? 'user';
     const tag = query.get('tag');
     const sortField = query.get('sort') === 'status' ? 'status' : query.get('sort') === 'plannedQty' ? 'plannedQty' : 'name';
     const dir = query.get('order') === 'desc' ? -1 : 1;
@@ -112,7 +126,7 @@ export const physicalRoutes: Route[] = [
       .filter((it) => it.projectId === params.pid)
       .filter((it) => !categoryId || it.categoryId === categoryId)
       .filter((it) => !status || it.status === status)
-      .filter((it) => !responsibleId || it.responsibleId === responsibleId)
+      .filter((it) => !responsibleId || (kind === 'external' ? it.responsibleExternalMemberId === responsibleId : itemJson(db, it).responsible?.userId === responsibleId))
       .filter((it) => !tag || it.tags.includes(tag))
       .sort((a, b) => {
         const av = a[sortField];
@@ -125,16 +139,13 @@ export const physicalRoutes: Route[] = [
 
   def('POST', '/api/projects/:pid/physical/items', async (ctx) => {
     const { db, params } = ctx;
-    requireProject(ctx);
+    requirePeoplePermission(ctx, 'materials:manage');
     const b = bodyObj(ctx);
     const name = String(b.name ?? '').trim();
     if (!name) return badRequest('物资名称不能为空');
     const categoryId = String(b.categoryId ?? '');
     if (!db.physicalCategories.some((c) => c.id === categoryId && c.projectId === params.pid)) return badRequest('分类不存在');
-    const responsibleId = b.responsibleId ? String(b.responsibleId) : null;
-    if (responsibleId && !db.memberships.some((m) => m.projectId === params.pid && m.userId === responsibleId)) {
-      return badRequest('负责人必须是活动成员');
-    }
+    const responsible = parseResponsible(ctx, b);
     const it: DbPhysicalItem = {
       id: uid(),
       projectId: params.pid,
@@ -147,11 +158,11 @@ export const physicalRoutes: Route[] = [
       usedQty: nonNegInt(b.usedQty ?? 0, '使用数量'),
       lostQty: nonNegInt(b.lostQty ?? 0, '损耗数量'),
       status: STATUSES.includes(b.status as PhysicalItemStatus) ? (b.status as PhysicalItemStatus) : 'planned',
-      responsibleId,
+      ...responsible,
       location: String(b.location ?? '').trim(),
       tags: Array.isArray(b.tags) ? b.tags.map((t: unknown) => String(t).trim()).filter(Boolean) : [],
       note: String(b.note ?? '').trim(),
-      createdBy: db.currentUserId,
+      createdBy: currentUser(db).id,
       createdAt: nowIso(),
       updatedAt: nowIso(),
     };
@@ -159,11 +170,17 @@ export const physicalRoutes: Route[] = [
     return json({ item: itemJson(db, it) }, 201);
   }),
 
+  def('GET', '/api/projects/:pid/physical/items/:iid', async (ctx) => {
+    requireProject(ctx);
+    return json({ item: itemJson(ctx.db, findItem(ctx)) });
+  }),
+
   def('PATCH', '/api/projects/:pid/physical/items/:iid', async (ctx) => {
     const { db, params } = ctx;
-    requireProject(ctx);
+    requirePeoplePermission(ctx, 'materials:manage');
     const it = findItem(ctx);
     const b = bodyObj(ctx);
+    const responsible = b.responsible !== undefined || b.responsibleId !== undefined ? parseResponsible(ctx, b, it) : {};
     if (typeof b.name === 'string' && b.name.trim()) it.name = b.name.trim();
     if (typeof b.spec === 'string') it.spec = b.spec.trim();
     if (typeof b.unit === 'string' && b.unit.trim()) it.unit = b.unit.trim();
@@ -178,14 +195,7 @@ export const physicalRoutes: Route[] = [
     if (b.location !== undefined) it.location = String(b.location).trim();
     if (b.note !== undefined) it.note = String(b.note).trim();
     if (Array.isArray(b.tags)) it.tags = b.tags.map((t: unknown) => String(t).trim()).filter(Boolean);
-    if (b.responsibleId !== undefined) {
-      if (b.responsibleId === null || b.responsibleId === '') it.responsibleId = null;
-      else {
-        const rid = String(b.responsibleId);
-        if (!db.memberships.some((m) => m.projectId === params.pid && m.userId === rid)) return badRequest('负责人必须是活动成员');
-        it.responsibleId = rid;
-      }
-    }
+    Object.assign(it, responsible);
     if (b.categoryId !== undefined) {
       if (!db.physicalCategories.some((c) => c.id === b.categoryId && c.projectId === params.pid)) return badRequest('分类不存在');
       it.categoryId = String(b.categoryId);
@@ -196,7 +206,7 @@ export const physicalRoutes: Route[] = [
 
   def('DELETE', '/api/projects/:pid/physical/items/:iid', async (ctx) => {
     const { db } = ctx;
-    requireProject(ctx);
+    requirePeoplePermission(ctx, 'materials:manage');
     const it = findItem(ctx);
     db.physicalLogs = db.physicalLogs.filter((l) => l.itemId !== it.id);
     db.physicalItems.splice(db.physicalItems.indexOf(it), 1);
@@ -205,7 +215,7 @@ export const physicalRoutes: Route[] = [
 
   def('POST', '/api/projects/:pid/physical/items/:iid/log', async (ctx) => {
     const { db, params } = ctx;
-    requireProject(ctx);
+    requirePeoplePermission(ctx, 'materials:manage');
     const it = findItem(ctx);
     const b = bodyObj(ctx);
     const type = String(b.type ?? '');
@@ -216,7 +226,7 @@ export const physicalRoutes: Route[] = [
       if (!STATUSES.includes(status)) return badRequest('状态无效');
       it.status = status;
       it.updatedAt = nowIso();
-      db.physicalLogs.push({ id: uid(), projectId: params.pid, itemId: it.id, type, qty: 0, status, note, operatorId: db.currentUserId, createdAt: nowIso() });
+      db.physicalLogs.push({ id: uid(), projectId: params.pid, itemId: it.id, type, qty: 0, status, note, operatorId: currentUser(db).id, createdAt: nowIso() });
     } else {
       const delta = Number(b.delta);
       if (!Number.isFinite(delta) || Math.floor(delta) !== delta) return badRequest('变动量必须为整数');
@@ -224,7 +234,7 @@ export const physicalRoutes: Route[] = [
       if (it[field] + delta < 0) return badRequest('数量不能为负');
       it[field] += delta;
       it.updatedAt = nowIso();
-      db.physicalLogs.push({ id: uid(), projectId: params.pid, itemId: it.id, type, qty: delta, status: null, note, operatorId: db.currentUserId, createdAt: nowIso() });
+      db.physicalLogs.push({ id: uid(), projectId: params.pid, itemId: it.id, type, qty: delta, status: null, note, operatorId: currentUser(db).id, createdAt: nowIso() });
     }
     return json({ item: itemJson(db, it) });
   }),

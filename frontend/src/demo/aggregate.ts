@@ -1,4 +1,4 @@
-import { workAssignments, todoUsers } from './people';
+import { workAssignments, todoUsers, financePayer, financeEntries, keyOf, resolveFinancePerson, viewPerson } from './people';
 import type {
   DashboardData,
   DashboardActionItem,
@@ -10,7 +10,7 @@ import type {
   ScheduleGroup,
   ScheduleItem,
 } from '../types';
-import { canSee, currentStageOf, memberInfos, membersJson, nameOf } from './helpers';
+import { canSee, currentStageOf, currentUser, membersJson, nameOf, err } from './helpers';
 import type { Db, DbAnnouncement, DbProject, DbRisk } from './types';
 
 // 聚合规则 R1–R7：逻辑移植自后端源码（出处见各函数注释），按 demo store 现算，
@@ -185,7 +185,7 @@ export function buildSummary(db: Db, p: DbProject) {
 /** R3 待我处理（services/dashboard.ts buildMyActions） */
 export function buildMyActions(db: Db, p: DbProject): DashboardActionItem[] {
   const now = Date.now();
-  const me = db.currentUserId;
+  const me = currentUser(db).id;
   const actions: DashboardActionItem[] = [];
 
   for (const t of db.todos.filter((x) => x.projectId === p.id && x.status === 'open' && todoUsers(db, x).includes(me))) {
@@ -302,7 +302,7 @@ export function announcementJson(db: Db, a: DbAnnouncement) {
     publishedBy: { userId: a.publishedBy, name: nameOf(db, a.publishedBy) },
     publishedAt: a.publishedAt,
     expiresAt: a.expiresAt,
-    confirmedByMe: a.confirmedBy.includes(db.currentUserId),
+    confirmedByMe: a.confirmedBy.includes(currentUser(db).id),
   };
 }
 
@@ -310,7 +310,7 @@ function buildAnnouncements(db: Db, p: DbProject, membershipRole: string | null,
   const now = Date.now();
   const visible = db.announcements
     .filter((a) => a.projectId === p.id && (!a.expiresAt || new Date(a.expiresAt).getTime() > now))
-    .filter((a) => canSee(a.visibility, db.currentUserId, membershipRole))
+    .filter((a) => canSee(a.visibility, currentUser(db).id, membershipRole))
     .sort((a, b) => Number(b.isPinned) - Number(a.isPinned) || new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime())
     .slice(0, limit);
   return visible.map((a) => announcementJson(db, a));
@@ -338,8 +338,13 @@ export function buildDashboard(db: Db, p: DbProject, membershipRole: string | nu
   const prefs = prefsOf(db, p.id);
   const days = Math.min(scheduleDays || prefs.scheduleRange, 30);
   const active = sortRisks(activeRisksOf(db, p.id));
+  const summary = buildSummary(db, p);
+  const canReadFinance = permissions.has('finance:manage') || permissions.has('project:manage') || permissions.has('finance:add');
   return {
-    summary: buildSummary(db, p),
+    summary: canReadFinance ? summary : {
+      ...summary, metrics: { ...summary.metrics, budgetUsageRate: null },
+      modules: { ...summary.modules, finance: null },
+    },
     myActions: { items: buildMyActions(db, p) },
     risks: { risks: active.map(riskJson), health: computeHealth(active.map((r) => r.level)) },
     schedule: { groups: buildSchedule(db, p, days) },
@@ -351,88 +356,82 @@ export function buildDashboard(db: Db, p: DbProject, membershipRole: string | nu
 
 /** R5 财务汇总（services/finance.ts buildSummary） */
 export function buildFinanceSummary(db: Db, p: DbProject) {
-  const members = memberInfos(db, p.id);
+  const members = db.memberships.filter((m) => m.projectId === p.id).sort((a, b) => a.userId.localeCompare(b.userId));
   const txs = db.transactions.filter((t) => t.projectId === p.id);
-  const memberIds = members.map((m) => m.userId);
-  const net = new Map<string, number>(memberIds.map((id) => [id, 0]));
-  const add = (id: string, v: number) => net.set(id, (net.get(id) ?? 0) + v);
-
-  /** 整数分均摊：余数按顺序每人多摊 1 分；支出分摊取负、公款池盈余取正，由调用方决定符号 */
-  const sharesOf = (amountCents: number, ids: string[]) => {
-    const base = Math.floor(amountCents / ids.length);
-    const rem = amountCents - base * ids.length;
-    return ids.map((id, i) => ({ id, share: base + (i < rem ? 1 : 0) }));
+  const key = (person: import('../types').PersonRef) => keyOf(resolveFinancePerson(db, p.id, person));
+  const people = new Map(members.map((m) => {
+    const view = viewPerson(db, p.id, { kind: 'user', id: m.userId });
+    return [keyOf(view), view];
+  }));
+  const participants = members.filter((m) => m.defaultPoolParticipant !== false).map((m) => 'u:' + m.userId);
+  const net = new Map<string, bigint>();
+  const add = (id: string, amount: bigint) => net.set(id, (net.get(id) ?? 0n) + amount);
+  const register = (person: import('../types').PersonRef) => people.set(key(person), viewPerson(db, p.id, person));
+  const shares = (amount: bigint, count: number) => {
+    if (!count) return [];
+    const base = amount / BigInt(count);
+    const remainder = amount % BigInt(count);
+    const sign = remainder < 0n ? -1n : 1n;
+    return Array.from({ length: count }, (_, i) => base + (BigInt(i) < remainder * sign ? sign : 0n));
   };
-
-  const ticketTypes = p.ticketTypes.map((t) => ({ name: t.name, priceCents: t.priceCents, count: t.count }));
-  const ticketIncomeCents =
-    ticketTypes.reduce((s, t) => s + t.priceCents * t.count, 0) + p.ticketPriceCents * p.ticketCount;
-  let incomeCents = 0;
-  let expenseCents = 0;
-  let commonExpenseCents = 0;
-
-  for (const t of txs) {
-    if (t.type === 'income') {
-      incomeCents += t.amountCents;
-      add(t.payerUserId, -t.amountCents);
-    } else {
-      expenseCents += t.amountCents;
-      add(t.payerUserId, t.amountCents);
-      if (t.splitAmong.length === 0) commonExpenseCents += t.amountCents;
-      else for (const { id, share } of sharesOf(t.amountCents, t.splitAmong)) add(id, -share);
+  const ticketTotal = p.ticketTypes.reduce((sum, t) => sum + BigInt(t.priceCents) * BigInt(t.count), BigInt(p.ticketPriceCents) * BigInt(p.ticketCount));
+  let income = 0n;
+  let expense = 0n;
+  let commonExpense = 0n;
+  for (const tx of txs) {
+    const payer = financePayer(tx);
+    const entries = financeEntries(tx);
+    register(payer);
+    entries.forEach(register);
+    const amount = BigInt(tx.amountCents);
+    if (tx.type === 'income') { income += amount; add(key(payer), -amount); }
+    else {
+      expense += amount; add(key(payer), amount);
+      if (entries.length) {
+        const amounts = shares(amount, entries.length);
+        entries.forEach((ref, i) => add(key(ref), -amounts[i]));
+      } else commonExpense += amount;
     }
   }
-
-  const poolProfitCents = ticketIncomeCents + incomeCents - commonExpenseCents;
-  for (const { id, share } of sharesOf(poolProfitCents, memberIds)) add(id, share);
-
-  const perUser = members.map((m) => ({ ...m, netCents: net.get(m.userId) ?? 0 }));
-  const nameOfId = new Map(members.map((m) => [m.userId, m.name]));
-  const debtors = perUser
-    .filter((x) => x.netCents < 0)
-    .map((x) => ({ ...x }))
-    .sort((a, b) => a.netCents - b.netCents || a.userId.localeCompare(b.userId));
-  const creditors = perUser
-    .filter((x) => x.netCents > 0)
-    .map((x) => ({ ...x }))
-    .sort((a, b) => b.netCents - a.netCents || a.userId.localeCompare(b.userId));
-
-  const settlement: { from: { userId: string; name: string }; to: { userId: string; name: string }; amountCents: number }[] = [];
+  const pool = ticketTotal + income - commonExpense;
+  const amounts = shares(pool, participants.length);
+  participants.forEach((person, i) => add(person, amounts[i]));
+  const asNumber = (value: bigint) => {
+    const converted = Number(value);
+    if (!Number.isSafeInteger(converted)) throw err(422, 'finance_amount_overflow', '财务金额超出可计算范围');
+    return converted;
+  };
+  const perPerson = [...people].map(([personKey, person]) => ({ ...person, personKey, netCents: asNumber(net.get(personKey) ?? 0n) }));
+  const unsettled = (sign: number) => perPerson.filter((m) => m.netCents * sign > 0)
+    .sort((a, b) => sign * (b.netCents - a.netCents) || a.personKey.localeCompare(b.personKey))
+    .map(({ netCents, ...person }) => ({ person, amount: BigInt(netCents) * BigInt(sign) }));
+  const debtors = unsettled(-1);
+  const creditors = unsettled(1);
+  const settlement = [];
   let i = 0;
   let j = 0;
   while (i < debtors.length && j < creditors.length) {
-    const d = debtors[i];
-    const c = creditors[j];
-    const amount = Math.min(-d.netCents, c.netCents);
-    if (amount > 0) {
-      settlement.push({
-        from: { userId: d.userId, name: nameOfId.get(d.userId) ?? '' },
-        to: { userId: c.userId, name: nameOfId.get(c.userId) ?? '' },
-        amountCents: amount,
-      });
-    }
-    d.netCents += amount;
-    c.netCents -= amount;
-    if (d.netCents === 0) i += 1;
-    if (c.netCents === 0) j += 1;
+    const from = debtors[i];
+    const to = creditors[j];
+    const amount = from.amount < to.amount ? from.amount : to.amount;
+    settlement.push({ from: from.person, to: to.person, amountCents: asNumber(amount) });
+    from.amount -= amount;
+    to.amount -= amount;
+    if (from.amount === 0n) i++;
+    if (to.amount === 0n) j++;
   }
-
   return {
-    ticketPriceCents: p.ticketPriceCents,
-    ticketCount: p.ticketCount,
-    ticketTypes,
-    ticketIncomeCents,
-    incomeCents,
-    expenseCents,
-    profitCents: ticketIncomeCents + incomeCents - expenseCents,
-    perUser,
-    settlement,
+    ticketPriceCents: p.ticketPriceCents, ticketCount: p.ticketCount, ticketTypes: p.ticketTypes,
+    ticketIncomeCents: asNumber(ticketTotal), incomeCents: asNumber(income), expenseCents: asNumber(expense),
+    profitCents: asNumber(ticketTotal + income - expense),
+    perUser: perPerson.filter((person) => person.kind === 'user'), perPerson, settlement,
+    unallocatedCents: participants.length ? 0 : asNumber(pool),
   };
 }
 
 /** R7 现场模式（routes/onsite.ts GET /） */
 export function buildOnsite(db: Db, p: DbProject, membershipRole: string | null, permissions: Set<string>): OnsiteData {
-  const me = db.currentUserId;
+  const me = currentUser(db).id;
   const now = new Date();
   const nowMs = now.getTime();
 
@@ -479,11 +478,11 @@ export function buildOnsite(db: Db, p: DbProject, membershipRole: string | null,
       const u = db.users.find((x) => x.id === m.userId);
       const profiles = m.externalProfiles ?? [];
       const contacts = [...(u?.contacts ?? []), ...profiles.flatMap((x) => x.contacts)];
-      return { userId: m.userId as string | null, name: m.name, roleName: m.roleName as string | null, duty: profiles.map((x) => x.duty).filter(Boolean).join('；'), contacts: contacts.filter((c, i) => contacts.findIndex((x) => x.platform === c.platform && x.value === c.value) === i) };
+      return { userId: m.userId as string | null, name: m.name, roleName: m.roleName as string | null, duty: m.duty, contacts: contacts.filter((c, i) => contacts.findIndex((x) => x.platform === c.platform && x.value === c.value) === i) };
     })
     .filter((c) => c.contacts.length > 0);
 
-  contacts.push(...db.externalMembers.filter((m) => m.projectId === p.id && !m.archivedAt && !m.linkedUserId && m.contacts.length).map((m) => ({ userId: null, externalMemberId: m.id, name: m.name, roleName: null, duty: m.duty, contacts: m.contacts })));
+  contacts.push(...db.externalMembers.filter((m) => m.projectId === p.id && !m.archivedAt && !m.linkedUserId && m.contacts.length).map((m) => ({ userId: null, externalMemberId: m.id, name: m.name, roleName: m.roleName ?? null, duty: m.duty, contacts: m.contacts })));
 
   const moduleNameOf = new Map(db.workModules.filter((m) => m.projectId === p.id).map((m) => [m.id, m.name]));
   const incidents = db.incidents

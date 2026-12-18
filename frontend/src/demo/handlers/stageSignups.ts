@@ -1,4 +1,4 @@
-import { badRequest, bodyObj, json, nameOf, notFound, nowIso, requireProject, uid } from '../helpers';
+import { currentUser, badRequest, bodyObj, json, nameOf, notFound, nowIso, requireProject, uid } from '../helpers';
 import { def, type Route } from '../router';
 import type { Ctx, Db, DbStageRundown, DbStageSignup, DbStageSignupItem } from '../types';
 
@@ -143,7 +143,7 @@ export const stageSignupRoutes: Route[] = [
       endAt,
       note: String(b.note ?? '').trim(),
       items: [],
-      createdBy: ctx.db.currentUserId,
+      createdBy: currentUser(ctx.db).id,
       createdAt: now,
       updatedAt: now,
     };
@@ -245,13 +245,13 @@ export const stageSignupRoutes: Route[] = [
     const decision = b.decision;
     if (decision !== 'approve' && decision !== 'reject') throw badRequest('无效的投票');
     const comment = String(b.comment ?? '').trim();
-    const existing = item.reviews.find((r) => r.userId === ctx.db.currentUserId);
+    const existing = item.reviews.find((r) => r.userId === currentUser(ctx.db).id);
     if (existing) {
       existing.decision = decision;
       existing.comment = comment;
       existing.updatedAt = nowIso();
     } else {
-      item.reviews.push({ userId: ctx.db.currentUserId, decision, comment, updatedAt: nowIso() });
+      item.reviews.push({ userId: currentUser(ctx.db).id, decision, comment, updatedAt: nowIso() });
     }
     s.updatedAt = nowIso();
     return json({ signup: signupJson(ctx.db, s) });
@@ -261,7 +261,7 @@ export const stageSignupRoutes: Route[] = [
     requireProject(ctx);
     const s = findSignup(ctx);
     const item = findItem(s, ctx.params.itemId);
-    item.reviews = item.reviews.filter((r) => r.userId !== ctx.db.currentUserId);
+    item.reviews = item.reviews.filter((r) => r.userId !== currentUser(ctx.db).id);
     s.updatedAt = nowIso();
     return json({ signup: signupJson(ctx.db, s) });
   }),
