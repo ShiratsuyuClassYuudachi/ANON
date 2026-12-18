@@ -3194,7 +3194,7 @@ paths:
     get:
       tags: [财务]
       summary: 列出账目与汇总
-      description: 任一项目成员可用。严格 finance:manage 可读取逐人净额和转账。仅有 project:manage 的登录用户可读全部账目及基础经营指标。其他成员仅能读取本人创建的账目。transactions 按创建时间倒序。
+      description: 任一项目成员可用。严格 finance:manage 可读取逐人净额、转账、当前可执行公款拨付、待筹资应付和预警。仅有 project:manage 的登录用户可读全部账目及基础经营指标。其他成员仅能读取本人创建的账目。transactions 按创建时间倒序。
       parameters:
         - name: id
           in: path
@@ -3213,8 +3213,9 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/TransactionItem' }
                   summary:
-                    $ref: '#/components/schemas/FinanceSummary'
-                    nullable: true
+                    oneOf:
+                      - $ref: '#/components/schemas/FinanceSummaryV2'
+                      - { type: object, nullable: true, enum: [null] }
         '401':
           description: 未认证（unauthorized）
           content:
@@ -3222,6 +3223,11 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '403':
           description: 非项目成员（forbidden / api_key_forbidden / api_key_wrong_project）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: 财务汇总超出安全整数范围（finance_amount_overflow）
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -3299,6 +3305,178 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/finance/rules:
+    get:
+      tags: [财务]
+      summary: 读取分账规则
+      description: 返回全员有效规则、版本、绑定规则冲突及离项保留规则计数。 需严格 finance:manage，API 密钥须显式包含该 scope。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 当前分账数据
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FinanceRuleSetView' }
+        '401':
+          description: 未认证
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 缺少严格财务管理权限
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    put:
+      tags: [财务]
+      summary: 保存分账规则
+      description: 按版本原子保存。未实质修改的默认规则由系统继续推导，pinExplicit 可明确固定默认规则。 需严格 finance:manage，API 密钥须显式包含该 scope。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SaveFinanceRulesRequest' }
+      responses:
+        '200':
+          description: 当前分账数据
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FinanceRuleSetView' }
+        '400':
+          description: 规则或版本无效
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 冲突不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 规则版本冲突（rule_revision_conflict），返回当前规则
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FinanceRuleRevisionConflict' }
+        '422':
+          description: 财务汇总超出安全整数范围（finance_amount_overflow）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: 未认证
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 缺少严格财务管理权限
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/finance/preview:
+    post:
+      tags: [财务]
+      summary: 试算分账规则
+      description: 基于未保存草稿动态试算，返回当前与试算结算及发生变化的个人净额。 需严格 finance:manage，API 密钥须显式包含该 scope。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinanceRuleDraft' }
+      responses:
+        '200':
+          description: 当前分账数据
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FinanceRulePreview' }
+        '400':
+          description: 规则无效
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: 财务汇总超出安全整数范围（finance_amount_overflow）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: 未认证
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 缺少严格财务管理权限
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/finance/rules/conflicts/{conflictId}/resolve:
+    post:
+      tags: [财务]
+      summary: 裁决一项绑定规则冲突
+      description: 选择保留账号现有规则或采用原档案规则，按版本原子保存。 需严格 finance:manage，API 密钥须显式包含该 scope。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: conflictId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FinanceConflictResolution' }
+      responses:
+        '200':
+          description: 当前分账数据
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FinanceRuleSetView' }
+        '400':
+          description: 裁决方式或版本无效
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 冲突不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 规则版本冲突（rule_revision_conflict），返回当前规则
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FinanceRuleRevisionConflict' }
+        '422':
+          description: 财务汇总超出安全整数范围（finance_amount_overflow）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: 未认证
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 缺少严格财务管理权限
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /api/projects/{id}/finance/ticket:
     patch:
       tags: [财务]
@@ -3365,20 +3543,28 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: 票房累计金额超出安全整数范围（finance_amount_overflow）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /api/projects/{id}/finance/export:
     get:
       tags: [财务]
       summary: 导出账目 CSV
-      description: 按人员导出需严格 finance:manage。公款池交易仅关联池参与者或该笔付款人。仅有 project:manage 的登录用户可导出基础账目。响应为 text/csv; charset=utf-8，UTF-8 带 BOM，Content-Disposition：attachment；列为 日期,类型,金额(元),付款人,参与平摊,备注,添加人。
+      description: transactions（默认）导出 7 列收支明细，含分摊方式与指定分摊的本人承担额。settlement 导出 12 列逐人结算拆解及公款汇总。按人员筛选或导出结算需严格 finance:manage。未参与公款池的人员仅匹配其实际收付款及指定分摊。
       parameters:
         - name: id
           in: path
           required: true
           schema: { type: string }
+        - name: scope
+          in: query
+          schema: { type: string, enum: [transactions, settlement], default: transactions }
         - name: userId
           in: query
           schema: { type: string }
-          description: 目标成员 userId，缺省为当前用户；必须是项目成员
+          description: 目标账号，含历史经济身份。未指定人员时导出全部。
         - name: personKind
           in: query
           schema: { type: string, enum: [user, external] }
@@ -3406,11 +3592,16 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: 财务汇总超出安全整数范围（finance_amount_overflow）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /api/projects/{id}/finance/{txId}:
     patch:
       tags: [财务]
       summary: 编辑账目
-      description: 需 finance:manage 或 finance:add 权限。财务管理者可改任意账目；finance:add 记账者仅能改自己添加的账目，改他人账目返回 403。仅传 amount 即可修改金额，未提交字段保持原值，不修改附件；后续汇总、结算与 CSV 按新金额计算。
+      description: 需 finance:manage 或 finance:add 权限。财务管理者可改任意账目；finance:add 记账者仅能改自己添加的账目，改他人账目返回 403。未提交字段保持原值，附件继续保留。指定金额分摊改总额时须同步给出与新总额相等的 allocation。支出转收入清除分摊，收入转支出默认计入公款池。payer 与 payerUserId 须一致，allocation 与 splitAmong 互斥。
       parameters:
         - name: id
           in: path
@@ -3452,12 +3643,12 @@ paths:
                 properties:
                   transaction: { $ref: '#/components/schemas/TransactionItem' }
         '409':
-          description: 旧 splitAmong 无法编辑混合身份均摊（legacy_allocation_incompatible）
+          description: 旧 splitAmong 无法编辑混合身份均摊（legacy_allocation_incompatible）、权重或固定金额分摊（legacy_split_conflict），或账目并发更新（transaction_revision_conflict）
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '400':
-          description: 参数错误（bad_request）
+          description: 参数错误（bad_request / duplicate_split_person / allocation_amount_mismatch）
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -9254,6 +9445,8 @@ components:
       type: object
       required: [personKey, kind, id, name, userId, externalMemberId, email, roleName, duty, contacts, status, linkedExternalCount, invitation]
       properties:
+        financeBadge: { type: string, enum: [pool, excluded, subsidy_only, conflict], description: 仅人员或财务管理权限可见的分账状态 }
+        inactiveFinanceRule: { type: boolean, description: 仅人员或财务管理权限可见，表示离项或归档规则仍生效 }
         personKey: { type: string }
         kind: { type: string, enum: [user, external] }
         id: { type: string }
@@ -9332,7 +9525,7 @@ components:
       type: object
       required: [mode, entries]
       properties:
-        mode: { type: string, enum: [pool, equal] }
+        mode: { type: string, enum: [pool, equal, weighted, amount] }
         entries:
           type: array
           items:
@@ -9340,12 +9533,14 @@ components:
             required: [person]
             properties:
               person: { $ref: '#/components/schemas/PersonRef' }
+              weightUnits: { type: integer, minimum: 1, maximum: 10000000000, description: weighted 模式必填，10000 代表 1.0000 }
+              amountCents: { type: integer, minimum: 1, maximum: 10000000000, description: amount 模式必填，逐行之和等于账目总额 }
     TransactionAllocationView:
       type: object
       nullable: true
       required: [mode, entries]
       properties:
-        mode: { type: string, enum: [pool, equal] }
+        mode: { type: string, enum: [pool, equal, weighted, amount] }
         entries:
           type: array
           items:
@@ -9353,6 +9548,8 @@ components:
             required: [person]
             properties:
               person: { $ref: '#/components/schemas/PersonRefView' }
+              weightUnits: { type: integer, minimum: 1, maximum: 10000000000, description: weighted 模式必填，10000 代表 1.0000 }
+              amountCents: { type: integer, minimum: 1, maximum: 10000000000, description: amount 模式必填，逐行之和等于账目总额 }
     TransactionItem:
       description: 财务账目
       type: object
@@ -9371,7 +9568,7 @@ components:
           type: array
           items: { $ref: '#/components/schemas/TxUser' }
           nullable: true
-          description: 纯账号均摊时返回账号数组。公款池或收入返回空数组，含档案的均摊返回 null。
+          description: 纯账号均摊时返回账号数组。公款池或收入返回空数组，含档案的均摊、权重及指定金额分摊返回 null。
         createdBy: { type: string }
         createdByName: { type: string }
         createdAt: { type: string, format: date-time }
@@ -9383,8 +9580,8 @@ components:
             properties:
               id: { type: string }
               filename: { type: string }
-    FinanceSummary:
-      description: 项目财务汇总（仅财务管理者可见；门票收入视为项目公款，不挂在任何成员名下）
+    FinanceSummaryV2:
+      description: 前七个必填字段为基础经营指标，其余字段仅向严格 finance:manage 返回。
       type: object
       required: [ticketPriceCents, ticketCount, ticketTypes, ticketIncomeCents, incomeCents, expenseCents, profitCents]
       properties:
@@ -9405,28 +9602,35 @@ components:
         incomeCents: { type: integer, description: 记账收入（不含门票） }
         expenseCents: { type: integer, description: 全部记账支出 }
         profitCents: { type: integer, description: ticketIncomeCents + incomeCents − expenseCents }
-        unallocatedCents: { type: integer, description: 无公款池参与人时的未分配余额，仅严格财务管理员可见 }
+        poolBeforeSubsidyCents: { type: integer }
+        totalSubsidyCents: { type: integer }
+        distributableCents: { type: integer }
+        unallocatedCents: { type: integer, description: 正数为未分配盈余，负数为未分配亏损 }
+        lossFallbackCents: { type: integer }
+        lossFallbackTriggered: { type: boolean }
+        availablePoolCashCents: { type: integer, description: 当前可用公款，等于门票收入 }
+        totalPayableCents: { type: integer, description: 成员间转账后剩余总应付 }
+        fundingGapCents: { type: integer, description: 剩余应付减可用现金后的净缺口 }
+        executablePayouts:
+          type: array
+          items: { $ref: '#/components/schemas/FinancePayment' }
+        unfundedPayables:
+          type: array
+          items: { $ref: '#/components/schemas/FinancePayment' }
+        projectRemittances:
+          type: array
+          items: { $ref: '#/components/schemas/FinancePayment' }
+        poolCollections:
+          type: array
+          items: { $ref: '#/components/schemas/FinancePayment' }
+        conflictCount: { type: integer }
+        inactiveActiveCount: { type: integer }
         perPerson:
           type: array
-          description: 仅严格 finance:manage 可见，含历史经济身份
-          items:
-            allOf:
-              - { $ref: '#/components/schemas/PersonRefView' }
-              - type: object
-                required: [personKey, netCents]
-                properties:
-                  personKey: { type: string }
-                  netCents: { type: integer }
+          items: { $ref: '#/components/schemas/FinancePersonSettlement' }
         perUser:
           type: array
-          description: 覆盖全体项目成员的净额（分）
-          items:
-            type: object
-            required: [userId, name, netCents]
-            properties:
-              userId: { type: string }
-              name: { type: string }
-              netCents: { type: integer }
+          items: { $ref: '#/components/schemas/FinancePersonSettlement' }
         settlement:
           type: array
           description: 建议转账（净额为负者向为正者转账的贪心结算列表）
@@ -9437,6 +9641,127 @@ components:
               from: { $ref: '#/components/schemas/PersonRefView' }
               to: { $ref: '#/components/schemas/PersonRefView' }
               amountCents: { type: integer }
+    FinancePayment:
+      type: object
+      required: [person, amountCents]
+      properties:
+        person: { $ref: '#/components/schemas/PersonRefView' }
+        amountCents: { type: integer }
+    FinancePersonSettlement:
+      allOf:
+        - $ref: '#/components/schemas/PersonRefView'
+        - type: object
+          required: [personKey, status, inactiveRuleActive, advanceCents, collectedCents, specifiedSplitCents, subsidyCents, profitShareCents, normalLossCents, fallbackLossCents, netCents]
+          properties:
+            personKey: { type: string }
+            status: { type: string, enum: [bound, unbound, archived, left] }
+            inactiveRuleActive: { type: boolean }
+            advanceCents: { type: integer }
+            collectedCents: { type: integer }
+            specifiedSplitCents: { type: integer }
+            subsidyCents: { type: integer }
+            profitShareCents: { type: integer }
+            normalLossCents: { type: integer }
+            fallbackLossCents: { type: integer }
+            netCents: { type: integer }
+    FinanceRuleSnapshot:
+      type: object
+      required: [participates, weightUnits, lossMode, lossCapCents, subsidyCents]
+      properties:
+        participates: { type: boolean }
+        weightUnits: { type: integer, minimum: 1, maximum: 10000000000, description: 权重固定四位小数，10000 代表 1.0000 }
+        lossMode: { type: string, enum: [normal, exempt, capped] }
+        lossCapCents: { type: integer, nullable: true, minimum: 0, maximum: 10000000000, description: capped 时为整数分，其余方式为 null }
+        subsidyCents: { type: integer, minimum: 0, maximum: 10000000000 }
+    FinanceRuleDraft:
+      type: object
+      required: [rules]
+      properties:
+        rules:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/FinanceRuleSnapshot'
+              - type: object
+                required: [person]
+                properties:
+                  person: { $ref: '#/components/schemas/PersonRef' }
+                  pinExplicit: { type: boolean }
+    SaveFinanceRulesRequest:
+      allOf:
+        - $ref: '#/components/schemas/FinanceRuleDraft'
+        - type: object
+          required: [expectedRevision]
+          properties:
+            expectedRevision: { type: integer, minimum: 0 }
+            resolveConflicts:
+              type: array
+              items:
+                type: object
+                required: [conflictId, resolution]
+                properties:
+                  conflictId: { type: string }
+                  resolution: { type: string, enum: [keep_user, use_external, manual] }
+    FinanceConflictResolution:
+      type: object
+      required: [expectedRevision, resolution]
+      properties:
+        expectedRevision: { type: integer, minimum: 0 }
+        resolution: { type: string, enum: [keep_user, use_external] }
+    FinanceRuleSetView:
+      type: object
+      required: [revision, rules, conflicts, inactiveActiveCount]
+      properties:
+        revision: { type: integer, minimum: 0 }
+        inactiveActiveCount: { type: integer, minimum: 0 }
+        rules:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/PersonRefView'
+              - $ref: '#/components/schemas/FinanceRuleSnapshot'
+              - type: object
+                required: [person, personKey, status, source, inactiveRuleActive]
+                properties:
+                  person: { $ref: '#/components/schemas/PersonRef' }
+                  personKey: { type: string }
+                  status: { type: string, enum: [bound, unbound, archived, left] }
+                  source: { type: string, enum: [default, explicit] }
+                  inactiveRuleActive: { type: boolean }
+        conflicts:
+          type: array
+          items:
+            type: object
+            required: [conflictId, targetUserId, sourceExternalMemberId, sourceName, snapshot, detectedAt]
+            properties:
+              conflictId: { type: string }
+              targetUserId: { type: string }
+              sourceExternalMemberId: { type: string }
+              sourceName: { type: string }
+              snapshot: { $ref: '#/components/schemas/FinanceRuleSnapshot' }
+              detectedAt: { type: string, format: date-time }
+    FinanceRuleRevisionConflict:
+      allOf:
+        - $ref: '#/components/schemas/Error'
+        - type: object
+          required: [current]
+          properties:
+            current: { $ref: '#/components/schemas/FinanceRuleSetView' }
+    FinanceRulePreview:
+      type: object
+      required: [current, preview, diffs]
+      properties:
+        current: { $ref: '#/components/schemas/FinanceSummaryV2' }
+        preview: { $ref: '#/components/schemas/FinanceSummaryV2' }
+        diffs:
+          type: array
+          items:
+            type: object
+            required: [personKey, currentNetCents, previewNetCents]
+            properties:
+              personKey: { type: string }
+              currentNetCents: { type: integer }
+              previewNetCents: { type: integer }
     ResourceTypeItem:
       description: 两层物料类别；空可见范围沿父类别继承，一级类别为空时不限制
       type: object

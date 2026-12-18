@@ -37,6 +37,7 @@ import { StageScreenShare } from '../models/StageScreenShare';
 import { StageSignup } from '../models/StageSignup';
 import { Todo } from '../models/Todo';
 import { TrialSession } from '../models/TrialSession';
+import { FinanceRuleSet } from '../models/FinanceRuleSet';
 import { Transaction } from '../models/Transaction';
 import { User } from '../models/User';
 import { WeeklyReportLog } from '../models/WeeklyReportLog';
@@ -505,7 +506,7 @@ async function deleteDemoProject(projectId: Types.ObjectId) {
   });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const projectScoped: Model<any>[] = [
-    ExternalMember, ExternalMemberBatchReceipt, ResourceType, Todo, Transaction, PlatformAccount, WorkModule, Announcement,
+    ExternalMember, ExternalMemberBatchReceipt, ResourceType, Todo, Transaction, FinanceRuleSet, PlatformAccount, WorkModule, Announcement,
     AnnouncementConfirmation, Activity, Milestone, RiskInstance, DashboardPreference,
     Incident, PhysicalCategory, PhysicalItem, PhysicalItemLog, ProjectInvite, WeeklyReportLog,
     StageRundown, StageScreenShare, StageSignup, LostFoundItem, LostFoundShare,

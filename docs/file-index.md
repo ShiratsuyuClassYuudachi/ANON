@@ -18,7 +18,7 @@
 | 认证/注册/会话 | routes/auth.ts、middleware/auth.ts、services/session.ts、utils/jwt.ts、models/{User,RefreshToken,InviteCode}.ts | pages/{Login,Register}.tsx、auth.tsx、api/client.ts | tests/auth.test.ts |
 | 项目/成员/角色/邀请 | routes/{projects,invites,personalInvites,externalMembers}.ts、models/{Project,Membership,ProjectInvite,ExternalMember,ExternalMemberBatchReceipt}.ts、services/{permissions,projectPeople,personBinding,roleDelegation}.ts | pages/{Projects,ProjectHome,InviteAccept,PersonalInvite}.tsx、project/{MembersTab,TaskAssigneePicker,RolesTab,SettingsTab}.tsx | tests/{projects,invites,external-members,personal-invites}.test.ts |
 | 待办（含模板/进度） | routes/todos.ts、models/{Todo,ReminderLog}.ts、services/{template,todos}.ts | project/{TodosTab,TodoFormDialog,TodoActionSheet}.tsx | tests/{todos,todo-complete,todo-updates,template}.test.ts |
-| 财务 | routes/finance.ts、models/Transaction.ts、services/{finance,financeEntries}.ts | project/FinanceTab.tsx（记账/修改金额/汇总）、demo/handlers/finance.ts（演示站同契约） | tests/finance.test.ts（含金额修改、权限、凭证保留及汇总结算/导出） |
+| 财务 | routes/finance.ts、models/{Transaction,FinanceRuleSet}.ts、services/{finance,financeEntries,financeRules,financeRuleLogic,financeKernel,financeCsv}.ts | project/FinanceTab.tsx、project/finance/（规则、结算、分摊、凭证和导出）、demo/handlers/finance.ts（同契约） | tests/{finance,finance-rules,finance-kernel,finance-demo}.test.ts |
 | 物料/资料库/文件 | routes/{materials,files}.ts、models/{Resource,ResourceType,ResourceVersion,File}.ts、services/{materialVisibility,materialUploads,preview,storage}.ts、middleware/upload.ts | project/MaterialsTab.tsx（两层类别/联动筛选/类别管理/上传进度/小图与大图预览）、components/{AuthImg,AuthMedia}.tsx | tests/{materials,material-uploads,files}.test.ts |
 | 实物/物资台账 | routes/physical.ts、models/Physical{Category,Item,ItemLog}.ts | project/PhysicalTab.tsx | tests/physical.test.ts |
 | 平台账号（加密） | routes/accounts.ts、models/PlatformAccount.ts、services/platformCrypto.ts | project/AccountsTab.tsx、crypto.ts（浏览器端加密） | tests/accounts.test.ts |
@@ -74,7 +74,7 @@
 - `externalMembers.ts` — 未注册成员建档/查询/编辑/归档恢复、手动关联已入项账号；member:manage 管理，项目内成员可读
 - `invites.ts` — GET /:token 查询、POST /:token/accept
 - `todos.ts` — 待办 CRUD、模板 import/export、POST /:todoId/complete|updates
-- `finance.ts` — 账目 CRUD、PATCH /ticket、GET /export(CSV)
+- `finance.ts` — 账目 CRUD、PATCH /ticket、GET /export（收支或结算 CSV），严格财务权限下的 /rules、/preview 与冲突裁决
 - `materials.ts` — 资料类型/资源/版本 CRUD、preview/download、内联预览白名单（位图+PDF/Markdown/音视频）
 - `files.ts` — 双路由：项目内 POST 上传；/api/files GET /:id 下载
 - `physical.ts` — 实物分类/条目 CRUD、POST /items/:itemId/log、GET /summary
@@ -107,7 +107,8 @@
 - `Todo.ts` — 待办：title/assigneeIds/dueAt/status/qqSourceGroupOpenId（QQ 群@录单来源群，节点/到期提醒只回该群）
 - `ReminderLog.ts` — 提醒去重：todoId+kind+targetId（唯一；targetId 必填写入——FerretDB sparse 索引将缺失字段按 null 索引）
 - `QQBindCode.ts` — QQ 绑定码：code 唯一/kind(user|project)/userId|projectId/expiresAt（TTL 自动清理）
-- `Transaction.ts` — 财务：type/amountCents/payerUserId/splitAmong
+- `Transaction.ts` — 财务：混合付款身份、四种支出分摊与旧 splitAmong 兼容
+- `FinanceRuleSet.ts` — 公款池规则、逐项绑定冲突与项目单文档版本锁
 - `Resource.ts` / `ResourceType.ts` / `ResourceVersion.ts` / `File.ts` — 资料库：两层类别（parentId）→资源→版本→文件；ResourceType 导出共用 visibilitySchema
 - `PhysicalCategory.ts` / `PhysicalItem.ts` / `PhysicalItemLog.ts` — 实物台账：分类(含默认常量)/条目(状态枚举+中文标签)/操作日志
 - `PlatformAccount.ts` — 平台账号：platform/mode/passwordCipher/visibility
@@ -164,7 +165,7 @@
 - `qqIntake.ts` — QQ 录入会话与意图分流：节目选择项目/批次、预览确认、待审核建档；内存会话按群和稳定发送者隔离，个人权限或仅限舞台的群授权复核；控制回复不重新调用 AI
 - `qqHelp.ts` — QQ 纯文本帮助：帮助/菜单/help 总菜单、绑定/待办/报名/记账/物料/导出六类主题、AI 可用状态与欢迎消息；不消费草稿、转发或附件说明
 - `qqContext.ts` — QQ 稳定个人身份、项目实时写权限、会话键/消息串行与机器人提及归一化（qqMessageText 复用于帮助与控制回复）；@成员身份对照共用于待办与记账
-- `qqFinance.ts` — QQ 单笔记账会话：真实提及转换引用，付款/收款与平摊身份映射，多项目选择、预览确认、绑定/角色复核；平摊对象不明确时默认全员
+- `qqFinance.ts` — QQ 单笔记账会话：真实提及转换引用，付款/收款与平摊身份映射，多项目选择、预览确认、绑定/角色复核；未指定人员时计入公款池，指定对象无法识别或需不等额分摊时引导至网页
 - `todos.ts` — 待办建单共用逻辑：createTodo（成员校验+落库+动态+指派通知）、assertAssigneesAreMembers/todoAssignBody/todoLink（HTTP 路由与 QQ 录单共用）
 - `workModules.ts` — buildSheet 任务单生成、moduleJson 序列化
 

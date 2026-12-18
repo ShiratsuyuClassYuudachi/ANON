@@ -1,3 +1,5 @@
+import { FinanceOverflowError } from './financeKernel';
+import { RuleInputError } from './financeRuleLogic';
 import { dbForApiKey, err, notFound } from './helpers';
 import type { Ctx, Db, Handler } from './types';
 
@@ -96,6 +98,8 @@ export async function route(
       return res;
     } catch (e) {
       if (e instanceof Response) return e;
+      if (e instanceof FinanceOverflowError) return err(422, 'finance_amount_overflow', e.message);
+      if (e instanceof RuleInputError) return err(400, 'bad_request', e.message);
       return err(500, 'demo_error', e instanceof Error ? e.message : 'demo 内部错误');
     }
   }

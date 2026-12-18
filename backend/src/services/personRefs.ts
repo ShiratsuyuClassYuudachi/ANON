@@ -1,7 +1,7 @@
 import { isObjectIdOrHexString, Types } from 'mongoose';
 import { ExternalMember } from '../models/ExternalMember';
 import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
-import { type ITransaction, type PersonRef, Transaction } from '../models/Transaction';
+import { type ITransaction, type PersonRef, type TransactionAllocation, Transaction } from '../models/Transaction';
 import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { AppError } from '../utils/errors';
 
@@ -21,7 +21,7 @@ export function transactionPayer(tx: ITransaction): PersonRef {
   return { kind: 'user', id: tx.payerUserId ?? tx.createdBy };
 }
 
-export function transactionAllocation(tx: ITransaction) {
+export function transactionAllocation(tx: ITransaction): TransactionAllocation | null {
   if (tx.type === 'income') return null;
   if (tx.allocation) return tx.allocation;
   const entries = (tx.splitAmong ?? []).map((id) => ({ person: { kind: 'user' as const, id } }));
@@ -46,7 +46,7 @@ export function financeHistoryFilter(projectId: Types.ObjectId, ref: PersonRef) 
   };
 }
 
-export async function loadFinancePeople(projectId: Types.ObjectId, transactions?: ITransaction[]) {
+export async function loadFinancePeople(projectId: Types.ObjectId, transactions?: ITransaction[], ruleRefs?: PersonRef[]) {
   const [members, profiles, history] = await Promise.all([
     Membership.find({ projectId, ...ACTIVE_MEMBERSHIP_FILTER }).sort({ userId: 1 }).lean(),
     ExternalMember.find({ projectId }).lean(),
@@ -60,6 +60,12 @@ export async function loadFinancePeople(projectId: Types.ObjectId, transactions?
   const references = new Map<string, PersonRef>();
   const add = (ref: PersonRef) => references.set(personKey(ref), ref);
   for (const m of members) add({ kind: 'user', id: m.userId });
+  if (ruleRefs) {
+    for (const profile of profiles) {
+      if (!profile.linkedUserId && !profile.archivedAt) add({ kind: 'external', id: profile._id });
+    }
+    for (const ref of ruleRefs) add(resolve(ref));
+  }
   for (const tx of history) {
     add(resolve(transactionPayer(tx)));
     for (const { person } of transactionAllocation(tx)?.entries ?? []) add(resolve(person));
@@ -69,7 +75,7 @@ export async function loadFinancePeople(projectId: Types.ObjectId, transactions?
   } }).lean();
   const byUser = new Map(users.map((u) => [String(u._id), u]));
   const active = new Map(members.map((m) => [String(m.userId), m]));
-  function view(ref: PersonRef) {
+  function view(ref: PersonRef): PersonRef<string> & { name: string; status: 'bound' | 'left' | 'archived' | 'unbound' } {
     const canonical = resolve(ref);
     const id = String(canonical.id);
     const profile = canonical.kind === 'external' ? external.get(id) : undefined;

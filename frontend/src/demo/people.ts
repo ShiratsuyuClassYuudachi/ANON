@@ -1,3 +1,4 @@
+import { emptyRules, mergeBoundRule, rosterFinanceFlags } from './financeRuleLogic';
 import type { PersonRef, PersonRosterItem } from '../types';
 import type { Ctx, Db, DbExternalMember, DbTransaction, DbTodo, DbWorkAssignee, DbWorkModule } from './types';
 import { badRequest, err, nameOf, nowIso, myPermissions, requireProject } from './helpers';
@@ -72,6 +73,10 @@ export function roster(ctx: Ctx) {
   for (const tx of db.transactions.filter((t) => t.projectId === project.id)) {
     for (const p of [financePayer(tx), ...financeEntries(tx)]) if (p.kind === 'user') historical.add(p.id);
   }
+  const showFinanceStatus = permissions.has('finance:manage') || permissions.has('member:manage');
+  const finance = showFinanceStatus ? db.financeRules[project.id] ?? emptyRules() : undefined;
+  for (const rule of finance?.rules ?? []) if (rule.source === 'explicit' && rule.person.kind === 'user') historical.add(rule.person.id);
+  for (const conflict of finance?.conflicts ?? []) historical.add(conflict.targetUserId);
   const users: PersonRosterItem[] = db.users.flatMap((user) => {
     const member = memberships.find((m) => m.userId === user.id);
     if (!member && !historical.has(user.id)) return [];
@@ -95,7 +100,11 @@ export function roster(ctx: Ctx) {
       invitation: active && manage ? { expiresAt: invite.expiresAt, issuedAt: invite.issuedAt, generation: invite.generation, allowDirectRegister: invite.allowDirectRegister } : null,
     };
   });
-  const people = [...users, ...external];
+  const financeFlags = finance && rosterFinanceFlags(finance);
+  const poolDefaults = new Set(memberships.filter((m) => m.defaultPoolParticipant !== false).map((m) => m.userId));
+  const people = [...users, ...external].map((person) => ({
+    ...person, ...financeFlags?.(person.personKey, person.status, person.kind === 'user' && poolDefaults.has(person.id)),
+  }));
   return {
     people, grantableRoles: manage ? grantable(ctx) : [],
     counts: Object.fromEntries(['bound', 'unbound', 'pending', 'archived', 'left'].map((status) =>
@@ -142,9 +151,15 @@ export function financePayer(t: DbTransaction): PersonRef {
   return t.payerExternalMemberId ? { kind: 'external', id: t.payerExternalMemberId } : { kind: 'user', id: t.payerUserId };
 }
 
+export function financeAllocation(t: DbTransaction): NonNullable<DbTransaction['allocation']> | null {
+  if (t.type === 'income') return null;
+  if (t.allocation) return t.allocation;
+  const entries = t.splitAmong.map((id) => ({ person: { kind: 'user' as const, id } }));
+  return { mode: entries.length ? 'equal' : 'pool', entries };
+}
+
 export function financeEntries(t: DbTransaction): PersonRef[] {
-  if (t.type === 'income') return [];
-  return t.allocation ? t.allocation.entries.map((e) => e.person) : t.splitAmong.map((id) => ({ kind: 'user', id }));
+  return financeAllocation(t)?.entries.map((e) => e.person) ?? [];
 }
 
 export function resolveFinancePerson(db: Db, projectId: string, ref: PersonRef): PersonRef {
@@ -157,14 +172,16 @@ export function viewPerson(db: Db, projectId: string, ref: PersonRef) {
   const resolved = resolveFinancePerson(db, projectId, ref);
   const profile = resolved.kind === 'external' ? db.externalMembers.find((p) => p.projectId === projectId && p.id === resolved.id) : undefined;
   const member = resolved.kind === 'user' && db.memberships.some((m) => m.projectId === projectId && m.userId === resolved.id);
+  const status: 'bound' | 'left' | 'archived' | 'unbound' = resolved.kind === 'user' ? member ? 'bound' : 'left' : profile?.archivedAt ? 'archived' : 'unbound';
   return { ...resolved, userId: resolved.kind === 'user' ? resolved.id : null,
     name: resolved.kind === 'user' ? nameOf(db, resolved.id) : profile?.name ?? '未知人员',
-    status: resolved.kind === 'user' ? member ? 'bound' : 'left' : profile?.archivedAt ? 'archived' : 'unbound' };
+    status };
 }
 
 export function bindDemoProfile(db: Db, profile: DbExternalMember, userId: string, createMembership: boolean) {
   if (profile.archivedAt || (profile.linkedUserId && profile.linkedUserId !== userId)) throw err(409, 'member_already_linked', '档案无法关联该账号');
   let member = db.memberships.find((m) => m.projectId === profile.projectId && m.userId === userId);
+  const firstMembership = !member;
   if (!member) {
     if (!createMembership) throw badRequest('只能关联本活动已加入的账号');
     member = { projectId: profile.projectId, userId, roleName: profile.roleName!, defaultPoolParticipant: false };
@@ -174,6 +191,10 @@ export function bindDemoProfile(db: Db, profile: DbExternalMember, userId: strin
     member.duty = [...new Set([...(member.duty ?? '').split('；'), profile.duty].filter(Boolean))].join('；');
     member.dutyMergedFromIds = [...(member.dutyMergedFromIds ?? []), profile.id];
   }
+  const state = db.financeRules[profile.projectId] ?? emptyRules();
+  const updated = mergeBoundRule(state, { profileId: profile.id, profileName: profile.name, userId,
+    firstMembership, defaultParticipant: member.defaultPoolParticipant !== false, now: nowIso() });
+  if (updated !== state) db.financeRules[profile.projectId] = { ...updated, revision: state.revision + 1 };
   profile.linkedUserId = userId;
   profile.linkedAt = nowIso();
   delete profile.personalInvite;

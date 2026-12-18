@@ -6,6 +6,7 @@ import type { TodoDoc } from '../models/Todo';
 import type { IExternalWorkAssignee, IWorkAssignee, WorkModuleDoc } from '../models/WorkModule';
 import { invitationView } from './personalInvites';
 import { Transaction } from '../models/Transaction';
+import { type RuleState, rosterFinanceFlags } from './financeRuleLogic';
 import { transactionAllocation, transactionPayer } from './personRefs';
 import { AppError } from '../utils/errors';
 
@@ -28,6 +29,8 @@ export class ProjectPeople extends Map<string, string> {
   duties = new Map<string, string>();
   emails = new Map<string, string>();
   historicalNames = new Map<string, string>();
+  financeFlags?: ReturnType<typeof rosterFinanceFlags>;
+  defaultPoolParticipants = new Set<string>();
 
   profilesFor(userId: string) {
     return [...this.externals.values()].filter((p) => String(p.linkedUserId) === userId);
@@ -71,7 +74,10 @@ export class ProjectPeople extends Map<string, string> {
         linkedExternalCount: 0, invitation: canManage ? invitation : null,
       };
     });
-    const people = [...users, ...external];
+    const people = [...users, ...external].map((person) => ({
+      ...person, ...this.financeFlags?.(person.personKey, person.status,
+        person.kind === 'user' && this.defaultPoolParticipants.has(person.id)),
+    }));
     const counts = Object.fromEntries(['bound', 'unbound', 'pending', 'archived', 'left'].map((status) =>
       [status, people.filter((p) => p.status === status).length]));
     return { people, counts };
@@ -158,7 +164,7 @@ function mergeState<T extends Omit<IWorkAssignee, 'userId'>>(old: T | undefined,
     checkedInAt: earliest(old.checkedInAt, next.checkedInAt), completedAt: earliest(old.completedAt, next.completedAt) };
 }
 
-export async function loadProjectPeople(projectId: Types.ObjectId | string, includeHistory = false): Promise<ProjectPeople> {
+export async function loadProjectPeople(projectId: Types.ObjectId | string, includeHistory = false, finance?: RuleState): Promise<ProjectPeople> {
   const [members, external] = await Promise.all([
     Membership.find({ ...ACTIVE_MEMBERSHIP_FILTER, projectId }).lean(), ExternalMember.find({ projectId }).lean(),
   ]);
@@ -172,8 +178,11 @@ export async function loadProjectPeople(projectId: Types.ObjectId | string, incl
       }
     }
   }
+  for (const rule of finance?.rules ?? []) if (rule.source === 'explicit' && rule.person.kind === 'user') historyIds.add(rule.person.id);
+  for (const conflict of finance?.conflicts ?? []) historyIds.add(conflict.targetUserId);
   const users = await User.find({ ...ACTIVE_USER_FILTER, _id: { $in: [...activeIds, ...historyIds] } }).lean();
   const people = new ProjectPeople();
+  if (finance) people.financeFlags = rosterFinanceFlags(finance);
   for (const u of users) {
     if (activeIds.has(String(u._id))) people.set(String(u._id), u.name);
     else people.historicalNames.set(String(u._id), u.name);
@@ -181,6 +190,7 @@ export async function loadProjectPeople(projectId: Types.ObjectId | string, incl
     people.registeredContacts.set(String(u._id), u.contacts ?? []);
   }
   for (const m of members) {
+    if (finance && m.defaultPoolParticipant !== false) people.defaultPoolParticipants.add(String(m.userId));
     people.roles.set(String(m.userId), m.roleName);
     people.duties.set(String(m.userId), m.duty ?? '');
   }

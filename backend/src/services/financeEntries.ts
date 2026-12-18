@@ -5,7 +5,9 @@ import { AppError } from '../utils/errors';
 import { logActivity } from './activity';
 import { assertAssignablePerson, personKey } from './personRefs';
 
-export const MAX_FINANCE_CENTS = 10_000_000_000;
+import { allocationError, MAX_ITEM_CENTS } from './financeKernel';
+
+export const MAX_FINANCE_CENTS = MAX_ITEM_CENTS;
 
 export function parseFinanceAmount(value: unknown): number {
   const raw = typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
@@ -24,9 +26,13 @@ export function validateNormalizedTransaction(tx: ITransaction) {
     throw new AppError(400, 'bad_request', '收支类型、金额或付款人无效');
   }
   if (tx.type === 'income' && tx.allocation) throw new AppError(400, 'bad_request', '收入不能设置分摊');
-  if (tx.allocation && (tx.allocation.mode === 'pool' ? tx.allocation.entries.length !== 0 : !tx.allocation.entries.length)) {
-    throw new AppError(400, 'bad_request', '分摊配置无效');
-  }
+  if (tx.allocation) validateAllocation(tx.allocation, tx.amountCents);
+}
+
+export function validateAllocation(allocation: TransactionAllocation, amountCents: number) {
+  const error = allocationError(allocation, amountCents);
+  if (error) throw new AppError(400, error, error === 'allocation_amount_mismatch'
+    ? '各人分摊金额之和须等于账目总额，修改总额时请同步调整分摊' : '分摊配置无效');
 }
 
 export function payerFields(payer: PersonRef) {

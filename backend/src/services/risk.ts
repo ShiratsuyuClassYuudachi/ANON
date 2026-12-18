@@ -1,3 +1,4 @@
+import { formatCents, operatingTotals, ticketIncome } from './financeKernel';
 import { loadProjectPeople } from './projectPeople';
 import { Types } from 'mongoose';
 import type { ProjectDoc } from '../models/Project';
@@ -90,25 +91,17 @@ export async function computeRisks(project: ProjectDoc): Promise<void> {
   }
 
   // --- Finance risks ---
-  const ticketTypes = project.ticketTypes ?? [];
-  const ticketIncomeCents =
-    ticketTypes.reduce((sum, t) => sum + t.priceCents * t.count, 0) +
-    (project.ticketPriceCents ?? 0) * (project.ticketCount ?? 0);
-  let incomeCents = 0;
-  let expenseCents = 0;
-  for (const t of transactions) {
-    if (t.type === 'income') incomeCents += t.amountCents;
-    else expenseCents += t.amountCents;
-  }
-  const totalIncome = ticketIncomeCents + incomeCents;
-  if (totalIncome > 0 && expenseCents > totalIncome) {
+  const { ticketIncomeCents } = ticketIncome(project);
+  const { incomeCents, expenseCents } = operatingTotals(ticketIncomeCents, transactions);
+  const totalIncome = BigInt(ticketIncomeCents) + BigInt(incomeCents);
+  if (totalIncome > 0n && BigInt(expenseCents) > totalIncome) {
     detected.push({
       ruleCode: 'finance:over_budget',
       level: 'critical',
       sourceType: 'finance',
       fingerprint: 'finance:project:over_budget',
       title: '支出超过收入',
-      description: `已发生支出 ¥${(expenseCents / 100).toFixed(2)}，超过总收入 ¥${(totalIncome / 100).toFixed(2)}`,
+      description: `已发生支出 ¥${formatCents(expenseCents)}，超过总收入 ¥${formatCents(totalIncome)}`,
     });
   }
 

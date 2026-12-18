@@ -507,3 +507,99 @@ describe('finance', () => {
     expect(res.status).toBe(403);
   });
 });
+
+describe('自定义分摊与导出', () => {
+  const endpoint = () => '/api/projects/' + projectId + '/finance';
+  const post = (body: unknown) => request(app).post(endpoint()).set('Authorization', 'Bearer ' + owner.token).send(body as object);
+  const edit = (id: string, body: unknown) => request(app).patch(endpoint() + '/' + id)
+    .set('Authorization', 'Bearer ' + owner.token).send(body as object);
+  const get = (suffix = '') => request(app).get(endpoint() + suffix).set('Authorization', 'Bearer ' + owner.token);
+  const ref = (id: string) => ({ kind: 'user', id });
+
+  it('权重按整数分重算，金额与备注编辑保留历史分摊，拒绝旧客户端覆盖', async () => {
+    const entry = await post({ type: 'expense', amount: '1.01', payerUserId: owner.user.id, allocation: {
+      mode: 'weighted', entries: [{ person: ref(staff.user.id), weightUnits: 10_000 }, { person: ref(staff2.user.id), weightUnits: 20_000 }],
+    } });
+    expect(entry.status).toBe(201);
+    const tx = entry.body.transaction;
+    expect(tx).toMatchObject({ schemaVersion: 2, splitAmong: null, allocation: { mode: 'weighted' } });
+    const first = (await get()).body.summary;
+    expect(first.perPerson.find((p: { id: string }) => p.id === staff.user.id).specifiedSplitCents).toBe(34);
+    const legacy = await edit(tx.id, { splitAmong: [staff.user.id] });
+    expect(legacy.status).toBe(409);
+    expect(legacy.body.error.code).toBe('legacy_split_conflict');
+    expect((await edit(tx.id, { payer: ref(staff.user.id), payerUserId: owner.user.id })).status).toBe(400);
+    const next = await edit(tx.id, { amount: '1.10', note: '调整' });
+    expect(next.status).toBe(200);
+    expect(next.body.transaction.allocation).toEqual(tx.allocation);
+    expect((await get()).body.summary.perPerson.find((p: { id: string }) => p.id === staff.user.id).specifiedSplitCents).toBe(37);
+  });
+
+  it('指定金额强制正整数、金额精确匹配、人员去重，并处理收支互转', async () => {
+    const expense = { type: 'expense', amount: '1.00', payerUserId: owner.user.id };
+    const entries = [{ person: ref(owner.user.id), amountCents: 1 }, { person: ref(staff.user.id), amountCents: 99 }];
+    const allocation = { mode: 'amount', entries };
+    const duplicate = await post({ ...expense, allocation: { mode: 'equal',
+      entries: [{ person: ref(staff.user.id) }, { person: ref(staff.user.id) }] } });
+    expect(duplicate.body.error.code).toBe('duplicate_split_person');
+    expect((await post({ ...expense, allocation: { mode: 'weighted', entries: [{ person: ref(staff.user.id), weightUnits: 0 }] } })).status).toBe(400);
+    expect((await post({ ...expense, allocation: { ...allocation, entries: [{ ...entries[0], amountCents: 0 }, entries[1]] } })).status).toBe(400);
+    expect((await post({ ...expense, allocation, splitAmong: [] })).status).toBe(400);
+    const created = await post({ ...expense, allocation });
+    expect(created.status).toBe(201);
+    const tx = created.body.transaction;
+    expect(tx.splitAmong).toBeNull();
+    expect((await edit(tx.id, { amount: '1.01' })).body.error.code).toBe('allocation_amount_mismatch');
+    expect((await edit(tx.id, { amount: '0.01' })).status).toBe(400);
+    const changed = await edit(tx.id, { amount: '1.01',
+      allocation: { ...allocation, entries: [entries[0], { ...entries[1], amountCents: 100 }] } });
+    expect(changed.status).toBe(200);
+    expect((await edit(tx.id, { type: 'income', allocation })).status).toBe(400);
+    const income = await edit(tx.id, { type: 'income' });
+    expect(income.body.transaction).toMatchObject({ type: 'income', allocation: null, splitAmong: [] });
+    const pool = await edit(tx.id, { type: 'expense' });
+    expect(pool.body.transaction).toMatchObject({ type: 'expense', allocation: { mode: 'pool', entries: [] }, splitAmong: [] });
+  });
+
+  it('按人导出排除无关公款账目并转义公式，结算 CSV 保留带符号金额', async () => {
+    const rules = await request(app).put(endpoint() + '/rules').set('Authorization', 'Bearer ' + owner.token).send({
+      expectedRevision: 0, rules: [{ person: ref(staff.user.id), participates: false,
+        weightUnits: 10_000, lossMode: 'normal', lossCapCents: null, subsidyCents: 0 }],
+    });
+    expect(rules.status).toBe(200);
+    expect((await post({ type: 'expense', amount: '2.00', payerUserId: owner.user.id, note: '无关公款' })).status).toBe(201);
+    expect((await post({ type: 'expense', amount: '1.00', payerUserId: owner.user.id, note: '=1+2', allocation: {
+      mode: 'amount', entries: [{ person: ref(staff.user.id), amountCents: 100 }],
+    } })).status).toBe(201);
+    const personal = await get('/export?scope=transactions&userId=' + staff.user.id);
+    expect(personal.status).toBe(200);
+    expect(personal.text).toContain("'=1+2");
+    expect(personal.text).toContain('按具体金额');
+    expect(personal.text).toContain('本人承担 ¥1.00');
+    expect(personal.text).not.toContain('无关公款');
+    const settlement = await get('/export?scope=settlement&userId=' + staff.user.id);
+    expect(settlement.status).toBe(200);
+    expect(settlement.text).toContain('净资金缺口');
+    expect(settlement.text).toContain(',-1.00,');
+  });
+
+  it('售票累积溢出返回 422 且不保存', async () => {
+    const overflow = await request(app).patch(endpoint() + '/ticket').set('Authorization', 'Bearer ' + owner.token)
+      .send({ ticketPrice: '100000000.00', ticketCount: 10_000_000 });
+    expect(overflow.status).toBe(422);
+    expect(overflow.body.error.code).toBe('finance_amount_overflow');
+    expect((await get()).body.summary.ticketIncomeCents).toBe(0);
+  });
+});
+
+it('风险在零收入筹备期维持原口径，有收入且超支时触发', async () => {
+  const prefix = '/api/projects/' + projectId;
+  await addTx(owner.token, { type: 'expense', amount: '10.00', payerUserId: owner.user.id });
+  const evaluate = () => request(app).post(prefix + '/risks/evaluate').set('Authorization', 'Bearer ' + owner.token).send({});
+  const risks = () => request(app).get(prefix + '/risks').set('Authorization', 'Bearer ' + owner.token);
+  expect((await evaluate()).status).toBe(200);
+  expect((await risks()).text).not.toContain('finance:over_budget');
+  await addTx(owner.token, { type: 'income', amount: '1.00', payerUserId: owner.user.id });
+  expect((await evaluate()).status).toBe(200);
+  expect((await risks()).text).toContain('finance:over_budget');
+});

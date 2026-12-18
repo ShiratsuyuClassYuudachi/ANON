@@ -1,3 +1,5 @@
+import type { AllocationMode, SplitAmounts } from './financeKernel';
+import type { RuleState } from './financeRuleLogic';
 import type { ExternalMember, PersonRef, IncidentCategory, PhysicalItemStatus, ProjectStatus, TicketType, Visibility } from '../types';
 
 // 演示站内存库：全部字段可 JSON 序列化（日期一律 ISO-8601 字符串），
@@ -90,7 +92,7 @@ export interface DbTransaction {
   note: string;
   payerUserId: string;
   payerExternalMemberId?: string;
-  allocation?: { mode: 'pool' | 'equal'; entries: { person: PersonRef }[] };
+  allocation?: { mode: AllocationMode; entries: ({ person: PersonRef } & SplitAmounts)[] };
   splitAmong: string[];
   createdBy: string;
   createdAt: string;
@@ -436,6 +438,7 @@ export interface Db {
   externalMembers: DbExternalMember[];
   todos: DbTodo[];
   transactions: DbTransaction[];
+  financeRules: Record<string, RuleState>;
   resourceTypes: DbResourceType[];
   resources: DbResource[];
   versions: DbResourceVersion[];

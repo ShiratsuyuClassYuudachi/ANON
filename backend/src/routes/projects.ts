@@ -19,6 +19,7 @@ import { computeHealth } from '../services/risk';
 import { loadProjectPeople, externalMemberJson } from '../services/projectPeople';
 import { assertGrantableRole, assertPermissionsSubset, grantableRoles } from '../services/roleDelegation';
 import { isTrialUser, assertSameTrialEnvironment } from '../services/trialIdentity';
+import { loadRuleState } from '../services/financeRules';
 import { financeHistoryFilter } from '../services/personRefs';
 import { ah } from '../utils/async';
 import { AppError } from '../utils/errors';
@@ -59,7 +60,9 @@ function rosterVisibility(perms: Set<string>) {
 }
 
 projectsRouter.get('/:id/people', loadMembership, ah(async (req, res) => {
-  const directory = await loadProjectPeople(req.project!._id, true);
+  const directory = await loadProjectPeople(req.project!._id, true,
+      req.myPermissions!.has('finance:manage') || req.myPermissions!.has('member:manage')
+        ? await loadRuleState(req.project!._id) : undefined);
   const { canManage, canSeeHistory } = rosterVisibility(req.myPermissions!);
   res.json({ ...directory.roster(canSeeHistory, canManage), grantableRoles: canManage ? await grantableRoles(req) : [] });
 }));
@@ -143,7 +146,9 @@ projectsRouter.get(
     await new Promise<void>((resolve, reject) =>
       loadMembership(req, res, (err?: unknown) => (err ? reject(err) : resolve())),
     );
-    const directory = await loadProjectPeople(req.project!._id, true);
+    const directory = await loadProjectPeople(req.project!._id, true,
+      req.myPermissions!.has('finance:manage') || req.myPermissions!.has('member:manage')
+        ? await loadRuleState(req.project!._id) : undefined);
     const { canManage, canSeeHistory } = rosterVisibility(req.myPermissions!);
     res.json({
       project: projectJson(req.project!),

@@ -150,7 +150,7 @@ async function preview(original: QqMessage, current: QqMessage, user: UserDoc, p
   const entry: Entry = { type: parsed.type, amountCents, note, payer: refOf(payer), allocation: parsed.type === 'expense'
     ? { mode: split.length ? 'equal' : 'pool', entries: split.map((p) => ({ person: refOf(p) })) } : undefined };
   save(qqSessionKey(current)!, { step: 'confirm', original, userId: String(user._id), projectId: String(project._id), entry, mentionBindings, expiresAt: Date.now() + TTL });
-  await reply(current, `请确认记账：\n活动：${project.name}\n类型：${entry.type === 'income' ? '收入' : '支出'}\n金额：${formatCents(amountCents)} 元\n${entry.type === 'income' ? '收款人' : '付款人'}：${memberLabel(payer)}${parsed.payerName === null ? '（默认本人）' : ''}\n平摊：${entry.type === 'income' ? '收入计入活动公款池' : split.length ? split.map(memberLabel).join('、') : '计入活动公款池（按分账规则结算）'}\n事由：${entry.note || '未提供'}\n回复「确认」保存，回复「取消」或 0 放弃；修改请完整重发。${current.group_openid ? '\n群内回复请继续 @我。' : ''}`);
+  await reply(current, `请确认记账：\n活动：${project.name}\n类型：${entry.type === 'income' ? '收入' : '支出'}\n金额：${formatCents(amountCents)} 元\n${entry.type === 'income' ? '收款人' : '付款人'}：${memberLabel(payer)}${parsed.payerName === null ? '（默认本人）' : ''}\n平摊：${entry.type === 'income' ? '收入计入活动公款池' : split.length ? split.map(memberLabel).join('、') : '计入活动公款池，按分账规则结算'}\n事由：${entry.note || '未提供'}\n回复「确认」保存，回复「取消」或 0 放弃；修改请完整重发。${current.group_openid ? '\n群内回复请继续 @我。' : ''}`);
 }
 
 export async function beginQqFinance(original: QqMessage, current = original): Promise<void> {

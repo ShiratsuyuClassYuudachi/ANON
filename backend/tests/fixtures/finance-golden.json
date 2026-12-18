@@ -1,0 +1,437 @@
+[
+  {
+    "id": 1,
+    "ticketCash": 10000,
+    "entries": [],
+    "people": [
+      {
+        "kind": "user",
+        "id": "A",
+        "name": "A",
+        "status": "bound",
+        "personKey": "u:A",
+        "participates": true,
+        "weightUnits": 10000,
+        "lossMode": "normal",
+        "lossCapCents": null,
+        "subsidyCents": 0,
+        "inactiveRuleActive": false
+      },
+      {
+        "kind": "user",
+        "id": "B",
+        "name": "B",
+        "status": "bound",
+        "personKey": "u:B",
+        "participates": true,
+        "weightUnits": 10000,
+        "lossMode": "normal",
+        "lossCapCents": null,
+        "subsidyCents": 0,
+        "inactiveRuleActive": false
+      },
+      {
+        "kind": "user",
+        "id": "C",
+        "name": "C",
+        "status": "bound",
+        "personKey": "u:C",
+        "participates": false,
+        "weightUnits": 10000,
+        "lossMode": "normal",
+        "lossCapCents": null,
+        "subsidyCents": 16000,
+        "inactiveRuleActive": false
+      }
+    ],
+    "expected": {
+      "nets": [
+        -3000,
+        -3000,
+        16000
+      ],
+      "unallocated": 0,
+      "payouts": [
+        10000
+      ],
+      "unfunded": [],
+      "gap": 0,
+      "fallback": 0
+    }
+  },
+  {
+    "id": 2,
+    "ticketCash": 0,
+    "entries": [
+      {
+        "type": "expense",
+        "amountCents": 10000,
+        "payerKey": "u:A",
+        "allocation": {
+          "mode": "pool",
+          "entries": []
+        }
+      }
+    ],
+    "people": [
+      {
+        "kind": "user",
+        "id": "A",
+        "name": "A",
+        "status": "bound",
+        "personKey": "u:A",
+        "participates": true,
+        "weightUnits": 10000,
+        "lossMode": "exempt",
+        "lossCapCents": null,
+        "subsidyCents": 0,
+        "inactiveRuleActive": false
+      },
+      {
+        "kind": "user",
+        "id": "B",
+        "name": "B",
+        "status": "bound",
+        "personKey": "u:B",
+        "participates": true,
+        "weightUnits": 20000,
+        "lossMode": "capped",
+        "lossCapCents": 3000,
+        "subsidyCents": 0,
+        "inactiveRuleActive": false
+      },
+      {
+        "kind": "user",
+        "id": "C",
+        "name": "C",
+        "status": "bound",
+        "personKey": "u:C",
+        "participates": true,
+        "weightUnits": 10000,
+        "lossMode": "normal",
+        "lossCapCents": null,
+        "subsidyCents": 0,
+        "inactiveRuleActive": false
+      }
+    ],
+    "expected": {
+      "nets": [
+        10000,
+        -3000,
+        -7000
+      ],
+      "unallocated": 0,
+      "payouts": [],
+      "unfunded": [],
+      "gap": 0,
+      "fallback": 0
+    }
+  },
+  {
+    "id": 3,
+    "ticketCash": 0,
+    "entries": [
+      {
+        "type": "expense",
+        "amountCents": 10000,
+        "payerKey": "u:A",
+        "allocation": {
+          "mode": "pool",
+          "entries": []
+        }
+      }
+    ],
+    "people": [
+      {
+        "kind": "user",
+        "id": "A",
+        "name": "A",
+        "status": "bound",
+        "personKey": "u:A",
+        "participates": true,
+        "weightUnits": 10000,
+        "lossMode": "exempt",
+        "lossCapCents": null,
+        "subsidyCents": 0,
+        "inactiveRuleActive": false
+      },
+      {
+        "kind": "user",
+        "id": "B",
+        "name": "B",
+        "status": "bound",
+        "personKey": "u:B",
+        "participates": true,
+        "weightUnits": 20000,
+        "lossMode": "capped",
+        "lossCapCents": 3000,
+        "subsidyCents": 0,
+        "inactiveRuleActive": false
+      },
+      {
+        "kind": "user",
+        "id": "C",
+        "name": "C",
+        "status": "bound",
+        "personKey": "u:C",
+        "participates": true,
+        "weightUnits": 10000,
+        "lossMode": "capped",
+        "lossCapCents": 4000,
+        "subsidyCents": 0,
+        "inactiveRuleActive": false
+      }
+    ],
+    "expected": {
+      "nets": [
+        9250,
+        -4500,
+        -4750
+      ],
+      "unallocated": 0,
+      "payouts": [],
+      "unfunded": [],
+      "gap": 0,
+      "fallback": 3000
+    }
+  },
+  {
+    "id": 4,
+    "ticketCash": 0,
+    "entries": [
+      {
+        "type": "expense",
+        "amountCents": 100,
+        "payerKey": "u:A",
+        "allocation": {
+          "mode": "equal",
+          "entries": [
+            {
+              "key": "u:B"
+            },
+            {
+              "key": "u:B"
+            },
+            {
+              "key": "u:A"
+            }
+          ]
+        }
+      }
+    ],
+    "people": [
+      {
+        "kind": "user",
+        "id": "A",
+        "name": "A",
+        "status": "bound",
+        "personKey": "u:A",
+        "participates": true,
+        "weightUnits": 10000,
+        "lossMode": "normal",
+        "lossCapCents": null,
+        "subsidyCents": 0,
+        "inactiveRuleActive": false
+      },
+      {
+        "kind": "user",
+        "id": "B",
+        "name": "B",
+        "status": "bound",
+        "personKey": "u:B",
+        "participates": true,
+        "weightUnits": 10000,
+        "lossMode": "normal",
+        "lossCapCents": null,
+        "subsidyCents": 0,
+        "inactiveRuleActive": false
+      }
+    ],
+    "expected": {
+      "nets": [
+        67,
+        -67
+      ],
+      "unallocated": 0,
+      "payouts": [],
+      "unfunded": [],
+      "gap": 0,
+      "fallback": 0
+    }
+  },
+  {
+    "id": 5,
+    "ticketCash": 20000,
+    "entries": [
+      {
+        "type": "expense",
+        "amountCents": 5000,
+        "payerKey": "u:A",
+        "allocation": {
+          "mode": "pool",
+          "entries": []
+        }
+      }
+    ],
+    "people": [
+      {
+        "kind": "user",
+        "id": "A",
+        "name": "A",
+        "status": "bound",
+        "personKey": "u:A",
+        "participates": false,
+        "weightUnits": 10000,
+        "lossMode": "normal",
+        "lossCapCents": null,
+        "subsidyCents": 0,
+        "inactiveRuleActive": false
+      }
+    ],
+    "expected": {
+      "nets": [
+        5000
+      ],
+      "unallocated": 15000,
+      "payouts": [
+        5000
+      ],
+      "unfunded": [],
+      "gap": 0,
+      "fallback": 0
+    }
+  },
+  {
+    "id": 6,
+    "ticketCash": 0,
+    "entries": [
+      {
+        "type": "expense",
+        "amountCents": 10000,
+        "payerKey": "u:A",
+        "allocation": {
+          "mode": "pool",
+          "entries": []
+        }
+      }
+    ],
+    "people": [
+      {
+        "kind": "user",
+        "id": "A",
+        "name": "A",
+        "status": "bound",
+        "personKey": "u:A",
+        "participates": false,
+        "weightUnits": 10000,
+        "lossMode": "normal",
+        "lossCapCents": null,
+        "subsidyCents": 0,
+        "inactiveRuleActive": false
+      }
+    ],
+    "expected": {
+      "nets": [
+        10000
+      ],
+      "unallocated": -10000,
+      "payouts": [],
+      "unfunded": [
+        10000
+      ],
+      "gap": 10000,
+      "fallback": 0
+    }
+  },
+  {
+    "id": 7,
+    "ticketCash": 10000,
+    "entries": [],
+    "people": [
+      {
+        "kind": "user",
+        "id": "A",
+        "name": "A",
+        "status": "bound",
+        "personKey": "u:A",
+        "participates": false,
+        "weightUnits": 10000,
+        "lossMode": "normal",
+        "lossCapCents": null,
+        "subsidyCents": 15000,
+        "inactiveRuleActive": false
+      }
+    ],
+    "expected": {
+      "nets": [
+        15000
+      ],
+      "unallocated": -5000,
+      "payouts": [
+        10000
+      ],
+      "unfunded": [
+        5000
+      ],
+      "gap": 5000,
+      "fallback": 0
+    }
+  },
+  {
+    "id": 8,
+    "ticketCash": 10000,
+    "entries": [
+      {
+        "type": "expense",
+        "amountCents": 8000,
+        "payerKey": "u:A",
+        "allocation": {
+          "mode": "pool",
+          "entries": []
+        }
+      }
+    ],
+    "people": [
+      {
+        "kind": "user",
+        "id": "A",
+        "name": "A",
+        "status": "bound",
+        "personKey": "u:A",
+        "participates": false,
+        "weightUnits": 10000,
+        "lossMode": "normal",
+        "lossCapCents": null,
+        "subsidyCents": 0,
+        "inactiveRuleActive": false
+      },
+      {
+        "kind": "user",
+        "id": "B",
+        "name": "B",
+        "status": "bound",
+        "personKey": "u:B",
+        "participates": false,
+        "weightUnits": 10000,
+        "lossMode": "normal",
+        "lossCapCents": null,
+        "subsidyCents": 7000,
+        "inactiveRuleActive": false
+      }
+    ],
+    "expected": {
+      "nets": [
+        8000,
+        7000
+      ],
+      "unallocated": -5000,
+      "payouts": [],
+      "unfunded": [
+        8000,
+        7000
+      ],
+      "gap": 5000,
+      "fallback": 0
+    }
+  }
+]

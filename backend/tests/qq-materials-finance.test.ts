@@ -267,7 +267,7 @@ describe('QQ 指定分摊必须识别完整人员名单', () => {
   });
   it('未知通知对象不阻断公款池记账', async () => {
     await g('记账：我付120元，全员平摊，@陌生群友知悉', { mentions: [{ member_openid: 'unknown', username: '陌生群友' }] });
-    expect(last()).toContain('计入活动公款池'); await g('确认'); expect((await Transaction.findOne())?.allocation?.mode).toBe('pool');
+    expect(last()).toContain('计入活动公款池，按分账规则结算'); await g('确认'); expect((await Transaction.findOne())?.allocation?.mode).toBe('pool');
   });
   it('唯一未绑定人员可作为付款人并参加指定均摊', async () => {
     const profile = await ExternalMember.create({ projectId: project._id, name: '小夏', createdBy: auth.user.id });
@@ -336,7 +336,7 @@ describe('QQ 文字 AI 记账', () => {
 
   it('预览后确认才保存，网页可见、创建人为绑定成员，不产生待办', async () => {
     await g('记账：我印海报花了120.50元');
-    expect(last()).toContain('请确认记账'); expect(last()).toContain('默认本人'); expect(last()).toContain('计入活动公款池');
+    expect(last()).toContain('请确认记账'); expect(last()).toContain('默认本人'); expect(last()).toContain('计入活动公款池，按分账规则结算');
     expect(await Transaction.countDocuments()).toBe(0);
     await g('确认');
     const tx = await Transaction.findOne();
