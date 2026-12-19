@@ -1,14 +1,37 @@
 import { Router } from 'express';
 import { Types } from 'mongoose';
-import { authRequired } from '../middleware/auth';
-import { loadMembership, requirePermission } from '../middleware/projectAccess';
+import { authRequired, rejectApiKey } from '../middleware/auth';
+import { loadMembership } from '../middleware/projectAccess';
 import { File } from '../models/File';
-import { StageRundown, type IStageParticipant } from '../models/StageRundown';
-import { StageSignup, type IStageSignupItem, type StageSignupDoc } from '../models/StageSignup';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
+import { StageRundown } from '../models/StageRundown';
+import { StageSignup, type StageSignupDoc } from '../models/StageSignup';
 import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { ah } from '../utils/async';
 import { AppError } from '../utils/errors';
-import { addSignupItem, assertSignupDuration as assertDurationMin } from '../services/stageSignups';
+import {
+  assertBatchDecider,
+  assertBatchManager,
+  assertBatchReviewer,
+  assertStageAdmin,
+  resolveSignupAccess,
+} from '../services/stageAccess';
+import {
+  addSignupItem,
+  applyTableImport,
+  assertSignupDuration as assertDurationMin,
+  assignMissingCodes,
+  ItemRevisionConflictError,
+  normalizeCodePrefix,
+  parseAuditionUrl,
+  parseConstraints,
+  parseParticipants,
+  parsePrimaryContact,
+  previewTableImport,
+  serializeSignupDetail,
+  serializeSignupSummary,
+  updateSignupItemWithLock,
+} from '../services/stageSignups';
 
 export const stageSignupsRouter = Router({ mergeParams: true });
 stageSignupsRouter.use(authRequired, loadMembership);
@@ -16,62 +39,6 @@ stageSignupsRouter.use(authRequired, loadMembership);
 // ---------- helpers ----------
 
 type FileMeta = { id: string; filename: string; mime: string; size: number };
-
-async function buildUserMap(items: IStageSignupItem[]): Promise<Map<string, string>> {
-  const ids = [...new Set(items.flatMap((it) => it.reviews.map((r) => r.userId.toString())))];
-  if (ids.length === 0) return new Map();
-  const users = await User.find({ ...ACTIVE_USER_FILTER, _id: { $in: ids } }).lean();
-  return new Map(users.map((u) => [u._id.toString(), u.name]));
-}
-
-function itemJson(it: IStageSignupItem, userMap: Map<string, string>) {
-  return {
-    id: it._id.toString(),
-    name: it.name,
-    durationMin: it.durationMin,
-    participants: it.participants.map((p) => ({ cn: p.cn, contact: p.contact })),
-    note: it.note,
-    status: it.status,
-    reviews: it.reviews.map((r) => ({
-      userId: r.userId.toString(),
-      userName: userMap.get(r.userId.toString()) ?? '未知用户',
-      decision: r.decision,
-      comment: r.comment,
-      updatedAt: r.updatedAt,
-    })),
-  };
-}
-
-async function signupJson(doc: StageSignupDoc) {
-  const userMap = await buildUserMap(doc.items);
-  return {
-    id: doc._id.toString(),
-    name: doc.name,
-    startAt: doc.startAt,
-    endAt: doc.endAt,
-    note: doc.note,
-    items: doc.items.map((it) => itemJson(it, userMap)),
-    createdBy: doc.createdBy.toString(),
-    createdAt: doc.createdAt,
-    updatedAt: doc.updatedAt,
-  };
-}
-
-function summaryJson(doc: StageSignupDoc) {
-  return {
-    id: doc._id.toString(),
-    name: doc.name,
-    startAt: doc.startAt,
-    endAt: doc.endAt,
-    note: doc.note,
-    itemCount: doc.items.length,
-    approvedCount: doc.items.filter((it) => it.status === 'approved').length,
-    totalDurationMin: doc.items.reduce((sum, it) => sum + it.durationMin, 0),
-    availableMin: Math.round((doc.endAt.getTime() - doc.startAt.getTime()) / 60000),
-    createdAt: doc.createdAt,
-    updatedAt: doc.updatedAt,
-  };
-}
 
 /** 导入后返回的 rundown 序列化（与 stageRundowns 路由同形；附件经 File 批量解析，缺失跳过） */
 async function rundownJson(rid: Types.ObjectId) {
@@ -109,21 +76,6 @@ function parseTime(v: unknown, field: string): Date {
   return d;
 }
 
-/** participants 直接接受 JSON 数组：每项取 cn/contact trim，过滤空 cn */
-function parseParticipants(v: unknown): IStageParticipant[] {
-  if (v === undefined || v === null) return [];
-  if (!Array.isArray(v)) throw new AppError(400, 'bad_request', 'participants 格式无效');
-  return v
-    .map((p) => {
-      const o: Record<string, unknown> = p !== null && typeof p === 'object' ? p : {};
-      return {
-        cn: String(o.cn ?? '').trim(),
-        contact: String(o.contact ?? '').trim(),
-      };
-    })
-    .filter((p) => p.cn);
-}
-
 async function loadSignup(sid: string, projectId: Types.ObjectId) {
   const doc = await StageSignup.findOne({ _id: sid, projectId });
   if (!doc) throw new AppError(404, 'not_found', '报名批次不存在');
@@ -136,20 +88,50 @@ function loadItem(doc: StageSignupDoc, itemId: string) {
   return item;
 }
 
+function parseUserIdArray(v: unknown, field: string): Types.ObjectId[] {
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) throw new AppError(400, 'bad_request', `${field} 必须为数组`);
+  const seen = new Set<string>();
+  const out: Types.ObjectId[] = [];
+  for (const raw of v) {
+    const id = String(raw ?? '').trim();
+    if (!id) continue;
+    if (!Types.ObjectId.isValid(id)) throw new AppError(400, 'bad_request', `${field} 含无效用户 ID`);
+    if (!seen.has(id)) {
+      seen.add(id);
+      out.push(new Types.ObjectId(id));
+    }
+  }
+  return out;
+}
+
+async function assertValidProjectUsers(projectId: Types.ObjectId, userIds: Types.ObjectId[]) {
+  if (userIds.length === 0) return;
+  const uniqueIds = [...new Set(userIds.map((id) => id.toString()))];
+  const [members, superAdmins] = await Promise.all([
+    Membership.find({ ...ACTIVE_MEMBERSHIP_FILTER, projectId, userId: { $in: uniqueIds } }, { userId: 1 }).lean(),
+    User.find({ ...ACTIVE_USER_FILTER, _id: { $in: uniqueIds }, isSuperAdmin: true }, { _id: 1 }).lean(),
+  ]);
+  const valid = new Set([...members.map((m) => m.userId.toString()), ...superAdmins.map((u) => u._id.toString())]);
+  for (const id of uniqueIds) {
+    if (!valid.has(id)) throw new AppError(400, 'bad_request', '委派成员必须为当前活动的有效成员');
+  }
+}
+
 // ---------- 报名批次 ----------
 
 stageSignupsRouter.get(
   '/',
   ah(async (req, res) => {
     const docs = await StageSignup.find({ projectId: req.project!._id }).sort({ startAt: 1, createdAt: 1 });
-    res.json({ signups: docs.map(summaryJson) });
+    res.json({ signups: docs.map((d) => serializeSignupSummary(d, resolveSignupAccess(req, d))) });
   }),
 );
 
 stageSignupsRouter.post(
   '/',
-  ...requirePermission('tools:manage'),
   ah(async (req, res) => {
+    assertStageAdmin(resolveSignupAccess(req));
     const b = req.body ?? {};
     const name = String(b.name ?? '').trim();
     if (!name) throw new AppError(400, 'bad_request', '名称不能为空');
@@ -162,10 +144,14 @@ stageSignupsRouter.post(
       startAt,
       endAt,
       note: String(b.note ?? '').trim(),
+      rev: 1,
+      codePrefix: normalizeCodePrefix(b.codePrefix),
+      nextItemSeq: 1,
+      assignments: { managerUserIds: [], reviewerUserIds: [], deciderUserIds: [] },
       items: [],
       createdBy: req.userId,
     });
-    res.status(201).json({ signup: await signupJson(doc) });
+    res.status(201).json({ signup: await serializeSignupDetail(doc, resolveSignupAccess(req, doc)) });
   }),
 );
 
@@ -173,15 +159,17 @@ stageSignupsRouter.get(
   '/:sid',
   ah(async (req, res) => {
     const doc = await loadSignup(req.params.sid, req.project!._id);
-    res.json({ signup: await signupJson(doc) });
+    const access = resolveSignupAccess(req, doc);
+    res.json({ signup: await serializeSignupDetail(doc, access) });
   }),
 );
 
 stageSignupsRouter.patch(
   '/:sid',
-  ...requirePermission('tools:manage'),
   ah(async (req, res) => {
     const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, doc);
+    assertStageAdmin(access);
     const b = req.body ?? {};
     if (b.name !== undefined) {
       const name = String(b.name).trim();
@@ -194,18 +182,84 @@ stageSignupsRouter.patch(
       throw new AppError(400, 'bad_request', '结束时间必须晚于开始时间');
     }
     if (b.note !== undefined) doc.note = String(b.note).trim();
+    if (b.codePrefix !== undefined) doc.codePrefix = normalizeCodePrefix(b.codePrefix);
+    doc.rev = (doc.rev ?? 1) + 1;
     await doc.save();
-    res.json({ signup: await signupJson(doc) });
+    res.json({ signup: await serializeSignupDetail(doc, access) });
   }),
 );
 
 stageSignupsRouter.delete(
   '/:sid',
-  ...requirePermission('tools:manage'),
   ah(async (req, res) => {
     const doc = await loadSignup(req.params.sid, req.project!._id);
+    assertStageAdmin(resolveSignupAccess(req, doc));
     await doc.deleteOne();
     res.json({ ok: true });
+  }),
+);
+
+// ---------- 批次级委派 ----------
+
+stageSignupsRouter.patch(
+  '/:sid/assignments',
+  rejectApiKey,
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, doc);
+    assertStageAdmin(access);
+    const b = req.body ?? {};
+    const managerUserIds = parseUserIdArray(b.managerUserIds, 'managerUserIds');
+    const reviewerUserIds = parseUserIdArray(b.reviewerUserIds, 'reviewerUserIds');
+    const deciderUserIds = parseUserIdArray(b.deciderUserIds, 'deciderUserIds');
+    await assertValidProjectUsers(req.project!._id, [...managerUserIds, ...reviewerUserIds, ...deciderUserIds]);
+    doc.assignments = { managerUserIds, reviewerUserIds, deciderUserIds };
+    doc.rev = (doc.rev ?? 1) + 1;
+    await doc.save();
+    const updatedAccess = resolveSignupAccess(req, doc);
+    res.json({
+      assignments: {
+        managerUserIds: managerUserIds.map((id) => id.toString()),
+        reviewerUserIds: reviewerUserIds.map((id) => id.toString()),
+        deciderUserIds: deciderUserIds.map((id) => id.toString()),
+      },
+      signup: await serializeSignupDetail(doc, updatedAccess),
+    });
+  }),
+);
+
+// ---------- 稳定编号补齐 & 表格导入 ----------
+
+stageSignupsRouter.post(
+  '/:sid/assign-codes',
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, doc);
+    assertBatchManager(access);
+    const { assignedCount, doc: updated } = await assignMissingCodes(req.project!._id, req.params.sid);
+    res.json({ assignedCount, signup: await serializeSignupDetail(updated, access) });
+  }),
+);
+
+stageSignupsRouter.post(
+  '/:sid/import-table/preview',
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, doc);
+    assertBatchManager(access);
+    const result = await previewTableImport(req.project!._id, req.params.sid, req.userId!, req.body ?? {});
+    res.json(result);
+  }),
+);
+
+stageSignupsRouter.post(
+  '/:sid/import-table/apply',
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, doc);
+    assertBatchManager(access);
+    const result = await applyTableImport(req.project!._id, req.params.sid, req.userId!, access, req.body ?? {});
+    res.json(result);
   }),
 );
 
@@ -213,67 +267,82 @@ stageSignupsRouter.delete(
 
 stageSignupsRouter.post(
   '/:sid/items',
-  ...requirePermission('tools:manage'),
   ah(async (req, res) => {
-    await loadSignup(req.params.sid, req.project!._id);
+    const existing = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, existing);
+    assertBatchManager(access);
     const b = req.body ?? {};
     const name = String(b.name ?? '').trim();
     if (!name) throw new AppError(400, 'bad_request', '节目名称不能为空');
     const doc = await addSignupItem(req.project!._id, req.params.sid, {
       name,
+      programType: b.programType !== undefined ? String(b.programType) : '',
       durationMin: assertDurationMin(b.durationMin),
       participants: parseParticipants(b.participants),
+      primaryContact: parsePrimaryContact(b.primaryContact),
+      auditionUrl: parseAuditionUrl(b.auditionUrl),
+      constraints: parseConstraints(b.constraints),
       note: String(b.note ?? '').trim(),
+      source: 'manual',
+      createdByUserId: req.userId ?? null,
     });
-    res.status(201).json({ signup: await signupJson(doc) });
+    res.status(201).json({ signup: await serializeSignupDetail(doc, access) });
   }),
 );
 
 stageSignupsRouter.patch(
   '/:sid/items/:itemId',
-  ...requirePermission('tools:manage'),
   ah(async (req, res) => {
-    const doc = await loadSignup(req.params.sid, req.project!._id);
-    const item = loadItem(doc, req.params.itemId);
-    const b = req.body ?? {};
-    if (b.name !== undefined) {
-      const name = String(b.name).trim();
-      if (!name) throw new AppError(400, 'bad_request', '节目名称不能为空');
-      item.name = name;
+    const existing = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, existing);
+    assertBatchManager(access);
+    try {
+      const doc = await updateSignupItemWithLock(req.project!._id, req.params.sid, req.params.itemId, req.body ?? {}, access);
+      res.json({ signup: await serializeSignupDetail(doc, access) });
+    } catch (err) {
+      if (err instanceof ItemRevisionConflictError) {
+        res.status(409).json({
+          error: { code: err.code, message: err.message },
+          currentItem: err.currentItem,
+        });
+        return;
+      }
+      throw err;
     }
-    if (b.durationMin !== undefined) item.durationMin = assertDurationMin(b.durationMin);
-    if (b.participants !== undefined) item.participants = parseParticipants(b.participants);
-    if (b.note !== undefined) item.note = String(b.note).trim();
-    await doc.save();
-    res.json({ signup: await signupJson(doc) });
   }),
 );
 
 stageSignupsRouter.delete(
   '/:sid/items/:itemId',
-  ...requirePermission('tools:manage'),
   ah(async (req, res) => {
     const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, doc);
+    assertBatchManager(access);
     const item = loadItem(doc, req.params.itemId);
     doc.items.pull({ _id: item._id });
+    doc.rev = (doc.rev ?? 1) + 1;
     await doc.save();
-    res.json({ signup: await signupJson(doc) });
+    res.json({ signup: await serializeSignupDetail(doc, access) });
   }),
 );
 
 stageSignupsRouter.patch(
   '/:sid/items/:itemId/status',
-  ...requirePermission('tools:manage'),
   ah(async (req, res) => {
     const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, doc);
+    assertBatchDecider(access);
     const item = loadItem(doc, req.params.itemId);
     const status = req.body?.status;
     if (status !== 'pending' && status !== 'approved' && status !== 'rejected') {
       throw new AppError(400, 'bad_request', '无效的状态');
     }
     item.status = status;
+    item.isWaitlist = status === 'pending' && req.body?.isWaitlist === true;
+    item.rev = (item.rev ?? 1) + 1;
+    doc.rev = (doc.rev ?? 1) + 1;
     await doc.save();
-    res.json({ signup: await signupJson(doc) });
+    res.json({ signup: await serializeSignupDetail(doc, access) });
   }),
 );
 
@@ -281,9 +350,10 @@ stageSignupsRouter.patch(
 
 stageSignupsRouter.put(
   '/:sid/items/:itemId/review',
-  ...requirePermission('tools:manage'),
   ah(async (req, res) => {
     const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, doc);
+    assertBatchReviewer(access);
     const item = loadItem(doc, req.params.itemId);
     const b = req.body ?? {};
     const decision = b.decision;
@@ -298,33 +368,38 @@ stageSignupsRouter.put(
     } else {
       item.reviews.push({ userId: new Types.ObjectId(userId), decision, comment, updatedAt: new Date() });
     }
+    item.rev = (item.rev ?? 1) + 1;
+    doc.rev = (doc.rev ?? 1) + 1;
     await doc.save();
-    res.json({ signup: await signupJson(doc) });
+    res.json({ signup: await serializeSignupDetail(doc, access) });
   }),
 );
 
 stageSignupsRouter.delete(
   '/:sid/items/:itemId/review',
-  ...requirePermission('tools:manage'),
   ah(async (req, res) => {
     const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, doc);
+    assertBatchReviewer(access);
     const item = loadItem(doc, req.params.itemId);
     const idx = item.reviews.findIndex((r) => r.userId.toString() === req.userId!);
     if (idx >= 0) {
       item.reviews.splice(idx, 1);
+      item.rev = (item.rev ?? 1) + 1;
+      doc.rev = (doc.rev ?? 1) + 1;
       await doc.save();
     }
-    res.json({ signup: await signupJson(doc) });
+    res.json({ signup: await serializeSignupDetail(doc, access) });
   }),
 );
 
-// ---------- 导入 Rundown ----------
+// ---------- 导入 Rundown（兼容旧入口） ----------
 
 stageSignupsRouter.post(
   '/:sid/import',
-  ...requirePermission('tools:manage'),
   ah(async (req, res) => {
     const doc = await loadSignup(req.params.sid, req.project!._id);
+    assertStageAdmin(resolveSignupAccess(req, doc));
     const rundown = await StageRundown.findOne({ _id: String(req.body?.rundownId ?? ''), projectId: req.project!._id });
     if (!rundown) throw new AppError(404, 'not_found', '流程单不存在');
     const approved = doc.items.filter((it) => it.status === 'approved');

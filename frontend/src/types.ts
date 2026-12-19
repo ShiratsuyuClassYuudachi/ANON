@@ -316,22 +316,159 @@ export interface PublicRundownScreenResponse {
 
 // --- Tools (实用工具) · 舞台报名审核 ---
 
+export type StageSignupCompleteness = 'draft_incomplete' | 'complete' | 'need_fix';
+export type StageSignupSource = 'manual' | 'table_import' | 'public_form' | 'qq';
+export type StageSignupImportColumnKey =
+  | 'code'
+  | 'name'
+  | 'programType'
+  | 'durationMin'
+  | 'participants'
+  | 'primaryContactName'
+  | 'primaryContact'
+  | 'auditionUrl'
+  | 'unavailableSlots'
+  | 'minChangeoverMin'
+  | 'propsNote'
+  | 'venueNote'
+  | 'note'
+  | 'ignore';
+
+export interface StageSignupAssignments {
+  managerUserIds: string[];
+  reviewerUserIds: string[];
+  deciderUserIds: string[];
+}
+
+export interface StageSignupBatchAccess {
+  isStageAdmin: boolean;
+  canManageBatch: boolean;
+  canReview: boolean;
+  canDecide: boolean;
+  canSeeContacts: boolean;
+  canSeeReviews: boolean;
+}
+
+export interface StageSignupPrimaryContact {
+  name: string;
+  contact: string;
+}
+
+export interface StageSignupConstraints {
+  unavailableSlots: string[];
+  minChangeoverMin: number | null;
+  propsNote: string;
+  venueNote: string;
+}
+
 export interface StageSignupReview {
   userId: string; userName: string; decision: 'approve' | 'reject'; comment: string; updatedAt: string;
 }
 export interface StageSignupItem {
-  id: string; name: string; durationMin: number;
-  participants: StageParticipant[]; note: string;
-  status: 'pending' | 'approved' | 'rejected'; reviews: StageSignupReview[];
+  id: string;
+  code: string;
+  rev: number;
+  name: string;
+  programType: string;
+  durationMin: number;
+  participants: StageParticipant[];
+  primaryContact: StageSignupPrimaryContact;
+  auditionUrl: string;
+  constraints: StageSignupConstraints;
+  completeness: StageSignupCompleteness;
+  isWaitlist: boolean;
+  withdrawnAt: string | null;
+  withdrawnReason: string;
+  source: StageSignupSource;
+  note: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviews: StageSignupReview[];
 }
 export interface StageSignup {
-  id: string; name: string; startAt: string; endAt: string; note: string;
-  items: StageSignupItem[]; createdBy: string; createdAt: string; updatedAt: string;
+  id: string;
+  name: string;
+  startAt: string;
+  endAt: string;
+  note: string;
+  rev: number;
+  codePrefix: string;
+  nextItemSeq: number;
+  assignments: StageSignupAssignments;
+  myBatchAccess: StageSignupBatchAccess;
+  items: StageSignupItem[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
 }
 export interface StageSignupSummary {
-  id: string; name: string; startAt: string; endAt: string; note: string;
-  itemCount: number; approvedCount: number; totalDurationMin: number; availableMin: number;
-  createdAt: string; updatedAt: string;
+  id: string;
+  name: string;
+  startAt: string;
+  endAt: string;
+  note: string;
+  rev: number;
+  codePrefix: string;
+  itemCount: number;
+  approvedCount: number;
+  missingAuditionCount: number;
+  totalDurationMin: number;
+  availableMin: number;
+  myBatchAccess: StageSignupBatchAccess;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StageSignupImportRowError {
+  field: string;
+  message: string;
+}
+
+export interface StageSignupImportCandidate {
+  itemId: string;
+  code: string;
+  name: string;
+  reason: string;
+}
+
+export interface StageSignupImportRow {
+  rowNo: number;
+  raw: string[];
+  code: string;
+  name: string;
+  programType: string;
+  durationMin: number | null;
+  participants: StageParticipant[];
+  primaryContact: StageSignupPrimaryContact;
+  auditionUrl: string;
+  constraints: Partial<StageSignupConstraints>;
+  note: string;
+  classification: 'create' | 'update' | 'duplicate_suspect' | 'invalid';
+  errors: StageSignupImportRowError[];
+  matchedItemId: string | null;
+  matchedCode: string | null;
+  candidates: StageSignupImportCandidate[];
+  emptyFields: string[];
+}
+
+export interface StageSignupImportPreviewResponse {
+  previewId: string;
+  expiresAt: string;
+  summary: {
+    total: number;
+    create: number;
+    update: number;
+    duplicateSuspect: number;
+    invalid: number;
+  };
+  rows: StageSignupImportRow[];
+}
+
+export interface StageSignupImportApplyResponse {
+  createdCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  results: Array<{ rowNo: number; action: 'create' | 'update' | 'skip'; itemId?: string; code?: string }>;
+  signup: StageSignup;
 }
 
 export interface LostFoundItem {

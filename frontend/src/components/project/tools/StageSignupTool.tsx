@@ -1,13 +1,30 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { ArrowLeft, Check, ChevronLeft, Import, MoreHorizontal, Plus, Trash2, Vote, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import {
+  ArrowLeft,
+  Check,
+  ExternalLink,
+  FileSpreadsheet,
+  Hash,
+  Import,
+  MoreHorizontal,
+  Plus,
+  Search,
+  ShieldCheck,
+  Trash2,
+  Vote,
+  X,
+} from 'lucide-react';
 import { toast } from 'sonner';
-import { api } from '../../../api/client';
+import { ApiError, api } from '../../../api/client';
 import { useAuth } from '../../../auth';
 import { fmtLocal, toLocalInput } from '../../../lib/datetime';
 import type {
+  Member,
   ProjectDetail,
   StageRundownSummary,
   StageSignup,
+  StageSignupBatchAccess,
   StageSignupItem,
   StageSignupSummary,
 } from '../../../types';
@@ -33,35 +50,83 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
+import SignupBatchAccessDialog from './SignupBatchAccessDialog';
+import SignupGridView, { type GridSortDir, type GridSortKey } from './SignupGridView';
 import SignupItemDialog from './SignupItemDialog';
 import SignupReviewDialog from './SignupReviewDialog';
-import SwipeRow, { type SwipeAction } from './SwipeRow';
+import SignupTableImportDialog from './SignupTableImportDialog';
 import { computeSchedule, hhmm } from './rundownExport';
 
 interface Props {
   project: ProjectDetail;
+  members: Member[];
   myPermissions: string[];
 }
 
+type FilterKey = 'all' | 'missing_audition' | 'need_fix' | 'need_my_review' | 'waitlist' | 'approved' | 'duplicate' | 'withdrawn';
+
+const FILTER_OPTIONS: { key: FilterKey; label: string }[] = [
+  { key: 'all', label: '全部' },
+  { key: 'missing_audition', label: '缺试演片' },
+  { key: 'need_fix', label: '待补改' },
+  { key: 'need_my_review', label: '待我评' },
+  { key: 'waitlist', label: '候补' },
+  { key: 'approved', label: '已录用' },
+  { key: 'duplicate', label: '撞名' },
+  { key: 'withdrawn', label: '已退演' },
+];
+
 const STATUS_LABEL: Record<StageSignupItem['status'], string> = {
   pending: '待审',
-  approved: '通过',
+  approved: '录用',
   rejected: '不通过',
 };
-const STATUS_VARIANT: Record<StageSignupItem['status'], 'secondary' | 'default' | 'destructive'> = {
-  pending: 'secondary',
-  approved: 'default',
-  rejected: 'destructive',
+
+const COMPLETENESS_LABEL: Record<StageSignupItem['completeness'], string> = {
+  complete: '已齐',
+  draft_incomplete: '缺试演片',
+  need_fix: '待补改',
 };
 
-/** 结束时间标签：与开始同日只给钟点，跨天给完整本地时间 */
+const COLLATOR = new Intl.Collator('zh', { numeric: true, sensitivity: 'base' });
+
 function endLabel(startAt: string, endAt: string): string {
   const s = new Date(startAt);
   const e = new Date(endAt);
   const sameDay =
     s.getFullYear() === e.getFullYear() && s.getMonth() === e.getMonth() && s.getDate() === e.getDate();
   return sameDay ? hhmm(e) : fmtLocal(endAt, true);
+}
+
+function parseFilter(raw: string | null): FilterKey {
+  const hit = FILTER_OPTIONS.find((o) => o.key === raw);
+  return hit ? hit.key : 'all';
+}
+
+function parseSort(raw: string | null): { key: GridSortKey; dir: GridSortDir } {
+  const [k, d] = (raw ?? 'code:asc').split(':');
+  const validKey: GridSortKey =
+    k === 'code' || k === 'name' || k === 'programType' || k === 'durationMin' || k === 'status' ? k : 'code';
+  const validDir: GridSortDir = d === 'desc' ? 'desc' : 'asc';
+  return { key: validKey, dir: validDir };
+}
+
+function itemDecisionLabel(it: StageSignupItem) {
+  if (it.withdrawnAt) return '已退演';
+  if (it.status === 'approved') return '录用';
+  if (it.status === 'rejected') return '不通过';
+  if (it.isWaitlist) return '候补';
+  return '待审';
+}
+
+function itemDecisionVariant(it: StageSignupItem): 'default' | 'secondary' | 'destructive' | 'warning-soft' {
+  if (it.withdrawnAt) return 'destructive';
+  if (it.status === 'approved') return 'default';
+  if (it.status === 'rejected') return 'destructive';
+  if (it.isWaitlist) return 'warning-soft';
+  return 'secondary';
 }
 
 /** 报名批次新建/编辑表单 */
@@ -81,6 +146,7 @@ function SignupFormDialog({
   const [name, setName] = useState('');
   const [startAt, setStartAt] = useState('');
   const [endAt, setEndAt] = useState('');
+  const [codePrefix, setCodePrefix] = useState('S');
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -89,6 +155,7 @@ function SignupFormDialog({
     setName(signup?.name ?? '');
     setStartAt(signup ? toLocalInput(signup.startAt) : '');
     setEndAt(signup ? toLocalInput(signup.endAt) : '');
+    setCodePrefix(signup?.codePrefix ?? 'S');
     setNote(signup?.note ?? '');
   }, [open, signup]);
 
@@ -101,6 +168,7 @@ function SignupFormDialog({
         name: name.trim(),
         startAt: new Date(startAt).toISOString(),
         endAt: new Date(endAt).toISOString(),
+        codePrefix: codePrefix.trim() || 'S',
         note: note.trim(),
       };
       const res = signup
@@ -124,6 +192,10 @@ function SignupFormDialog({
           <Input id="signup-name" required placeholder="如 Day1 舞台报名" value={name} onChange={(e) => setName(e.target.value)} />
         </div>
         <div className="space-y-1.5">
+          <Label htmlFor="signup-prefix">稳定编号前缀</Label>
+          <Input id="signup-prefix" maxLength={8} placeholder="如 S 或 D1-" value={codePrefix} onChange={(e) => setCodePrefix(e.target.value)} />
+        </div>
+        <div className="space-y-1.5">
           <Label htmlFor="signup-start">舞台可用开始</Label>
           <Input id="signup-start" type="datetime-local" required value={startAt} onChange={(e) => setStartAt(e.target.value)} />
         </div>
@@ -143,161 +215,77 @@ function SignupFormDialog({
   );
 }
 
-/** 单个报名节目行 */
-function SignupItemRow({
-  item,
-  dup,
-  checked,
-  onCheckedChange,
-  canManage,
-  voted,
-  onReview,
-  onStatus,
-  onEdit,
-  onDelete,
-}: {
+interface ConflictState {
   item: StageSignupItem;
-  dup: boolean;
-  checked: boolean;
-  onCheckedChange: (v: boolean) => void;
-  canManage: boolean;
-  voted: boolean;
-  onReview: () => void;
-  onStatus: (status: StageSignupItem['status']) => void;
-  onEdit: () => void;
-  onDelete: () => void;
-}) {
-  const contacts = item.participants.filter((p) => p.contact);
-  const content = (
-    <div className="flex min-w-0 flex-1 items-start gap-2.5">
-      <Checkbox
-        className="mt-1 shrink-0"
-        checked={checked}
-        onCheckedChange={(v) => onCheckedChange(v === true)}
-        aria-label={`选择 ${item.name}`}
-      />
-      <div className="min-w-0 flex-1 space-y-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-balance font-medium">{item.name}</span>
-          {dup && (
-            <Badge variant="warning-soft">
-              撞名
-            </Badge>
-          )}
-          <Badge variant={STATUS_VARIANT[item.status]}>{STATUS_LABEL[item.status]}</Badge>
-          <span className="text-sm text-muted-foreground tabular-nums">{item.durationMin} 分钟</span>
-        </div>
-        {item.participants.length > 0 && (
-          <p className="text-sm text-muted-foreground">
-            报名：{item.participants.map((p) => p.cn).join('、')}
-            {contacts.length > 0 && `（${contacts.map((p) => `${p.cn} ${p.contact}`).join('；')}）`}
-          </p>
-        )}
-        {item.note && <p className="text-pretty text-sm text-muted-foreground">{item.note}</p>}
-        {item.reviews.length > 0 && (
-          <div className="space-y-1">
-            {item.reviews.map((r) => (
-              <p key={r.userId} className="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
-                <Badge
-                  variant="outline"
-                  className={
-                    r.decision === 'approve'
-                      ? 'border-success/40 text-success'
-                      : 'border-destructive/40 text-destructive'
-                  }
-                >
-                  {r.decision === 'approve' ? '赞成' : '反对'}
-                </Badge>
-                <span>{r.userName}</span>
-                {r.comment && <span className="text-pretty">· {r.comment}</span>}
-                <span className="tabular-nums">· {fmtLocal(r.updatedAt)}</span>
-              </p>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-
-  if (!canManage) return <div className="py-3.5">{content}</div>;
-
-  const swipeActions: SwipeAction[] = [
-    {
-      key: 'approve',
-      label: '通过',
-      ariaLabel: `拍板通过 ${item.name}`,
-      icon: <Check className="size-5" />,
-      className: 'bg-success text-success-foreground',
-      onClick: () => onStatus('approved'),
-    },
-    {
-      key: 'reject',
-      label: '不通过',
-      ariaLabel: `拍板不通过 ${item.name}`,
-      icon: <X className="size-5" />,
-      className: 'bg-destructive text-white',
-      onClick: () => onStatus('rejected'),
-    },
-    {
-      key: 'remove',
-      label: '移除',
-      ariaLabel: `移除 ${item.name}`,
-      icon: <Trash2 className="size-5" />,
-      className: 'bg-muted-foreground text-background',
-      onClick: onDelete,
-    },
-  ];
-
-  return (
-    <SwipeRow actions={swipeActions}>
-      {(ctl) => (
-        <div className="flex items-start gap-2 bg-background py-3.5">
-          {content}
-          <div className="flex shrink-0 flex-col items-end gap-1 sm:flex-row sm:items-center">
-            <Button variant="outline" size="sm" onClick={onReview}>
-              <Vote className="size-4" /> {voted ? '改投' : '投票'}
-            </Button>
-            <div className="flex items-center">
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={`展开操作 ${item.name}`}
-                aria-expanded={ctl.open}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  ctl.toggle();
-                }}
-              >
-                <ChevronLeft className={`size-4 transition-transform ${ctl.open ? 'rotate-180' : ''}`} />
-              </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" aria-label={`节目操作 ${item.name}`}>
-                    <MoreHorizontal className="size-4" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={onEdit}>编辑</DropdownMenuItem>
-                  {item.status !== 'pending' && (
-                    <DropdownMenuItem onClick={() => onStatus('pending')}>重置待审</DropdownMenuItem>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          </div>
-        </div>
-      )}
-    </SwipeRow>
-  );
+  localPatch: Record<string, unknown>;
+  currentItem: StageSignupItem;
 }
 
-export default function StageSignupTool({ project, myPermissions }: Props) {
-  const canManage = myPermissions.includes('project:manage') || myPermissions.includes('tools:manage');
+const DEFAULT_ACCESS: StageSignupBatchAccess = {
+  isStageAdmin: false,
+  canManageBatch: false,
+  canReview: false,
+  canDecide: false,
+  canSeeContacts: false,
+  canSeeReviews: false,
+};
+
+function formatConflictVal(field: string, val: unknown): string {
+  if (val === undefined || val === null || val === '') return '（空）';
+  if (field === 'primaryContact' && typeof val === 'object') {
+    const o = val as { name?: string; contact?: string };
+    return [o.name, o.contact].filter(Boolean).join(' / ') || '（空）';
+  }
+  if (field === 'constraints' && typeof val === 'object') {
+    return JSON.stringify(val);
+  }
+  if (Array.isArray(val)) {
+    return val.map((x) => (typeof x === 'object' && x ? (x as { cn?: string }).cn ?? '' : String(x))).filter(Boolean).join('、') || '（空）';
+  }
+  return String(val);
+}
+
+const CONFLICT_FIELD_LABEL: Record<string, string> = {
+  name: '节目名',
+  programType: '类型',
+  durationMin: '时长',
+  primaryContact: '主要对接人',
+  auditionUrl: '审核视频',
+  note: '备注',
+  participants: '演员',
+  constraints: '限制条件',
+};
+
+export default function StageSignupTool({ project, members, myPermissions }: Props) {
+  const isStageAdmin = myPermissions.includes('project:manage') || myPermissions.includes('tools:manage');
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const base = `/api/projects/${project.id}/stage-signups`;
 
+  const selected = searchParams.get('sid');
+  const filter = parseFilter(searchParams.get('filter'));
+  const queryText = searchParams.get('q') ?? '';
+  const { key: sortKey, dir: sortDir } = parseSort(searchParams.get('sort'));
+
+  const updateQuery = useCallback(
+    (patch: Record<string, string | null>) => {
+      setSearchParams(
+        (prev) => {
+          const sp = new URLSearchParams(prev);
+          sp.set('tool', 'stage-signup');
+          for (const [k, v] of Object.entries(patch)) {
+            if (v === null || v === '') sp.delete(k);
+            else sp.set(k, v);
+          }
+          return sp;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
   const [signups, setSignups] = useState<StageSignupSummary[] | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
   const [detail, setDetail] = useState<StageSignup | null>(null);
 
   const [formOpen, setFormOpen] = useState(false);
@@ -310,11 +298,22 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
   const [reviewItem, setReviewItem] = useState<StageSignupItem | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
 
+  const [drawerItemId, setDrawerItemId] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importInitialText, setImportInitialText] = useState('');
+  const [accessOpen, setAccessOpen] = useState(false);
+  const [conflict, setConflict] = useState<ConflictState | null>(null);
+  const [resolvingConflict, setResolvingConflict] = useState(false);
+
   const [checked, setChecked] = useState<Set<string>>(new Set());
+  const scrollRestoredRef = useRef<string | null>(null);
 
   const [rundownOptions, setRundownOptions] = useState<StageRundownSummary[] | null>(null);
   const [importTarget, setImportTarget] = useState<StageRundownSummary | null>(null);
   const [importing, setImporting] = useState(false);
+
+  const checkedStorageKey = selected ? `anon-signup-checked:${project.id}:${selected}` : null;
+  const scrollStorageKey = selected ? `anon-signup-scroll:${project.id}:${selected}` : null;
 
   const loadList = useCallback(async () => {
     const d = await api<{ signups: StageSignupSummary[] }>(base);
@@ -334,14 +333,81 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
   }, [loadList]);
 
   useEffect(() => {
-    if (selected) loadDetail(selected).catch((e) => toast.error(e.message));
-    else setDetail(null);
+    if (selected) {
+      loadDetail(selected).catch((e) => toast.error(e.message));
+    } else {
+      setDetail(null);
+      setDrawerItemId(null);
+    }
   }, [selected, loadDetail]);
 
-  // 勾选预览为本地状态，切换批次即清空
+  // 恢复/保存勾选集合到 sessionStorage
   useEffect(() => {
-    setChecked(new Set());
-  }, [selected]);
+    if (!checkedStorageKey) {
+      setChecked(new Set());
+      return;
+    }
+    try {
+      const saved = sessionStorage.getItem(checkedStorageKey);
+      if (saved) setChecked(new Set(JSON.parse(saved) as string[]));
+      else setChecked(new Set());
+    } catch {
+      setChecked(new Set());
+    }
+  }, [checkedStorageKey]);
+
+  useEffect(() => {
+    if (!checkedStorageKey) return;
+    try {
+      sessionStorage.setItem(checkedStorageKey, JSON.stringify([...checked]));
+    } catch {
+      // 忽略存储配额错误
+    }
+  }, [checkedStorageKey, checked]);
+
+  // 恢复滚动位置（进详情返回或刷新不丢失上下文）
+  useEffect(() => {
+    if (!scrollStorageKey || !detail || scrollRestoredRef.current === scrollStorageKey) return;
+    scrollRestoredRef.current = scrollStorageKey;
+    try {
+      const y = Number(sessionStorage.getItem(scrollStorageKey) ?? 0);
+      if (y > 0) requestAnimationFrame(() => window.scrollTo(0, y));
+    } catch {
+      // ignore
+    }
+  }, [scrollStorageKey, detail]);
+
+  useEffect(() => {
+    if (!scrollStorageKey) return;
+    const onScroll = () => {
+      try {
+        sessionStorage.setItem(scrollStorageKey, String(window.scrollY));
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [scrollStorageKey]);
+
+  const access = detail?.myBatchAccess ?? { ...DEFAULT_ACCESS, isStageAdmin, canManageBatch: isStageAdmin, canDecide: isStageAdmin, canReview: isStageAdmin, canSeeContacts: isStageAdmin, canSeeReviews: isStageAdmin };
+
+  // 全局粘贴表格自动打开列映射导入向导
+  useEffect(() => {
+    if (!detail || !access.canManageBatch) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      const text = e.clipboardData?.getData('text/plain') ?? '';
+      if (text.includes('\t') || text.split(/\r?\n/).length >= 2) {
+        e.preventDefault();
+        setImportInitialText(text);
+        setImportOpen(true);
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [detail, access.canManageBatch]);
 
   const toggleChecked = (id: string, v: boolean) => {
     setChecked((prev) => {
@@ -352,13 +418,18 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
     });
   };
 
+  const handleSortChange = (nextKey: GridSortKey) => {
+    const nextDir: GridSortDir = sortKey === nextKey && sortDir === 'asc' ? 'desc' : 'asc';
+    updateQuery({ sort: `${nextKey}:${nextDir}` });
+  };
+
   const removeSignup = async () => {
     if (!deleteSignup) return;
     try {
       await api(`${base}/${deleteSignup.id}`, { method: 'DELETE' });
       toast.success('报名批次已删除');
       setDeleteSignup(null);
-      if (selected === deleteSignup.id) setSelected(null);
+      if (selected === deleteSignup.id) updateQuery({ sid: null, filter: null, q: null });
       await loadList();
     } catch (e) {
       toast.error((e as Error).message);
@@ -368,23 +439,81 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
   const removeItem = async () => {
     if (!deleteItem || !detail) return;
     try {
-      await api(`${base}/${detail.id}/items/${deleteItem.id}`, { method: 'DELETE' });
+      const res = await api<{ signup: StageSignup }>(`${base}/${detail.id}/items/${deleteItem.id}`, { method: 'DELETE' });
       toast.success('节目已删除');
       setDeleteItem(null);
-      await loadDetail(detail.id);
+      if (drawerItemId === deleteItem.id) setDrawerItemId(null);
+      setDetail(res.signup);
     } catch (e) {
       toast.error((e as Error).message);
     }
   };
 
-  const setStatus = async (item: StageSignupItem, status: StageSignupItem['status']) => {
+  const setStatus = async (item: StageSignupItem, status: StageSignupItem['status'], isWaitlist = false) => {
     if (!detail) return;
     try {
-      await api(`${base}/${detail.id}/items/${item.id}/status`, { method: 'PATCH', body: { status } });
-      toast.success(`已拍板「${item.name}」为${STATUS_LABEL[status]}`);
-      await loadDetail(detail.id);
+      const res = await api<{ signup: StageSignup }>(`${base}/${detail.id}/items/${item.id}/status`, {
+        method: 'PATCH',
+        body: { status, isWaitlist },
+      });
+      toast.success(`已将「${item.name}」设为${isWaitlist ? '候补' : STATUS_LABEL[status]}`);
+      setDetail(res.signup);
     } catch (e) {
       toast.error((e as Error).message);
+    }
+  };
+
+  const assignMissingCodes = async () => {
+    if (!detail) return;
+    try {
+      const res = await api<{ assignedCount: number; signup: StageSignup }>(`${base}/${detail.id}/assign-codes`, {
+        method: 'POST',
+      });
+      toast.success(res.assignedCount > 0 ? `已为 ${res.assignedCount} 条老节目分配稳定编号` : '所有节目已有编号');
+      setDetail(res.signup);
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+  };
+
+  const handleInlineSave = async (item: StageSignupItem, patch: Record<string, unknown>): Promise<boolean> => {
+    if (!detail) return false;
+    try {
+      const res = await api<{ signup: StageSignup }>(`${base}/${detail.id}/items/${item.id}`, {
+        method: 'PATCH',
+        body: { ...patch, expectedItemRev: item.rev ?? 1 },
+      });
+      toast.success(`已更新 ${item.code || item.name}`);
+      setDetail(res.signup);
+      return true;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.code === 'item_revision_conflict') {
+        const latest = err.data?.currentItem as StageSignupItem | undefined;
+        if (latest) {
+          setConflict({ item, localPatch: patch, currentItem: latest });
+          return false;
+        }
+      }
+      toast.error((err as Error).message);
+      return false;
+    }
+  };
+
+  const forceOverwriteConflict = async () => {
+    if (!conflict || !detail || resolvingConflict) return;
+    setResolvingConflict(true);
+    try {
+      const res = await api<{ signup: StageSignup }>(`${base}/${detail.id}/items/${conflict.item.id}`, {
+        method: 'PATCH',
+        body: { ...conflict.localPatch, expectedItemRev: conflict.currentItem.rev },
+      });
+      toast.success('已按最新修订号覆盖保存');
+      setDetail(res.signup);
+      setConflict(null);
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setResolvingConflict(false);
     }
   };
 
@@ -411,41 +540,107 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
     }
   };
 
+  const duplicateIds = useMemo(() => {
+    const counts = new Map<string, string[]>();
+    for (const it of detail?.items ?? []) {
+      const k = it.name.trim().toLowerCase();
+      if (!k) continue;
+      counts.set(k, [...(counts.get(k) ?? []), it.id]);
+    }
+    const ids = new Set<string>();
+    for (const list of counts.values()) {
+      if (list.length > 1) list.forEach((id) => ids.add(id));
+    }
+    return ids;
+  }, [detail]);
+
+  const filteredSortedItems = useMemo(() => {
+    if (!detail) return [];
+    const q = queryText.trim().toLowerCase();
+    const list = detail.items.filter((it) => {
+      if (filter === 'missing_audition' && it.auditionUrl.trim()) return false;
+      if (filter === 'need_fix' && it.completeness !== 'need_fix') return false;
+      if (filter === 'need_my_review') {
+        if (it.status !== 'pending' || it.withdrawnAt) return false;
+        if (user && it.reviews.some((r) => r.userId === user.id)) return false;
+      }
+      if (filter === 'waitlist' && !it.isWaitlist) return false;
+      if (filter === 'approved' && (it.status !== 'approved' || !!it.withdrawnAt)) return false;
+      if (filter === 'duplicate' && !duplicateIds.has(it.id)) return false;
+      if (filter === 'withdrawn' && !it.withdrawnAt) return false;
+      if (q) {
+        const haystack = [
+          it.code,
+          it.name,
+          it.programType,
+          it.primaryContact.name,
+          it.note,
+          ...it.participants.map((p) => p.cn),
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const factor = sortDir === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      if (sortKey === 'durationMin') return factor * (a.durationMin - b.durationMin);
+      if (sortKey === 'code') return factor * COLLATOR.compare(a.code || 'ZZZ999', b.code || 'ZZZ999');
+      if (sortKey === 'programType') return factor * COLLATOR.compare(a.programType, b.programType);
+      if (sortKey === 'status') return factor * COLLATOR.compare(itemDecisionLabel(a), itemDecisionLabel(b));
+      return factor * COLLATOR.compare(a.name, b.name);
+    });
+  }, [detail, filter, queryText, sortKey, sortDir, duplicateIds, user]);
+
+  const drawerItem = useMemo(
+    () => (drawerItemId && detail ? detail.items.find((x) => x.id === drawerItemId) ?? null : null),
+    [drawerItemId, detail],
+  );
+
   // ---------- 详情视图 ----------
   if (selected && detail) {
     const availableMin = Math.round((new Date(detail.endAt).getTime() - new Date(detail.startAt).getTime()) / 60000);
-    const approvedCount = detail.items.filter((it) => it.status === 'approved').length;
+    const approvedCount = detail.items.filter((it) => it.status === 'approved' && !it.withdrawnAt).length;
+    const missingCodeCount = detail.items.filter((it) => !it.code).length;
     const total = detail.items.reduce((sum, it) => sum + it.durationMin, 0);
-    const displayItems = [...detail.items].sort((a, b) => a.name.localeCompare(b.name, 'zh'));
-    const nameCount = new Map<string, number>();
-    for (const it of displayItems) {
-      const k = it.name.trim().toLocaleLowerCase();
-      nameCount.set(k, (nameCount.get(k) ?? 0) + 1);
-    }
-    const isDup = (it: StageSignupItem) => (nameCount.get(it.name.trim().toLocaleLowerCase()) ?? 0) > 1;
-    const checkedItems = displayItems.filter((it) => checked.has(it.id));
+    const checkedItems = detail.items.filter((it) => checked.has(it.id));
     const selectedTotal = checkedItems.reduce((sum, it) => sum + it.durationMin, 0);
     const remaining = availableMin - selectedTotal;
+    const allFilteredChecked =
+      filteredSortedItems.length > 0 && filteredSortedItems.every((it) => checked.has(it.id));
 
     return (
       <div className="space-y-3">
-        <Button variant="ghost" size="sm" className="-ml-2" onClick={() => setSelected(null)}>
+        <Button variant="ghost" size="sm" className="-ml-2" onClick={() => updateQuery({ sid: null, filter: null, q: null, sort: null })}>
           <ArrowLeft className="size-4" /> 返回批次列表
         </Button>
 
         <div className="space-y-3 border-b pb-4">
           <div className="flex items-start justify-between gap-2">
             <div className="space-y-1">
-              <h3 className="text-balance text-xl font-semibold tracking-tight">{detail.name}</h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-balance text-xl font-semibold tracking-tight">{detail.name}</h3>
+                <Badge variant="outline" className="font-mono text-xs">
+                  前缀 {detail.codePrefix} · rev {detail.rev}
+                </Badge>
+                {access.canManageBatch && !access.isStageAdmin && (
+                  <Badge variant="secondary">本批次负责人</Badge>
+                )}
+                {access.canReview && !access.canManageBatch && (
+                  <Badge variant="secondary">本批次评审</Badge>
+                )}
+              </div>
               <p className="text-sm text-muted-foreground tabular-nums">
                 {fmtLocal(detail.startAt, true)} – {endLabel(detail.startAt, detail.endAt)} ｜ 可用 {availableMin} 分钟
               </p>
               <p className="text-sm text-muted-foreground tabular-nums">
-                {detail.items.length} 个节目 · 通过 {approvedCount} 个 · 合计 {total} 分钟
+                {detail.items.length} 个节目 · 录用 {approvedCount} 个 · 合计 {total} 分钟
               </p>
               {detail.note && <p className="text-pretty text-sm text-muted-foreground">{detail.note}</p>}
             </div>
-            {canManage && (
+            {access.isStageAdmin && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="ghost" size="icon" aria-label="批次操作">
@@ -461,10 +656,14 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
                         startAt: detail.startAt,
                         endAt: detail.endAt,
                         note: detail.note,
+                        rev: detail.rev,
+                        codePrefix: detail.codePrefix,
                         itemCount: detail.items.length,
                         approvedCount,
+                        missingAuditionCount: detail.items.filter((i) => !i.auditionUrl.trim()).length,
                         totalDurationMin: total,
                         availableMin,
+                        myBatchAccess: access,
                         createdAt: detail.createdAt,
                         updatedAt: detail.updatedAt,
                       });
@@ -482,10 +681,14 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
                         startAt: detail.startAt,
                         endAt: detail.endAt,
                         note: detail.note,
+                        rev: detail.rev,
+                        codePrefix: detail.codePrefix,
                         itemCount: detail.items.length,
                         approvedCount,
+                        missingAuditionCount: detail.items.filter((i) => !i.auditionUrl.trim()).length,
                         totalDurationMin: total,
                         availableMin,
+                        myBatchAccess: access,
                         createdAt: detail.createdAt,
                         updatedAt: detail.updatedAt,
                       })
@@ -497,107 +700,410 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
               </DropdownMenu>
             )}
           </div>
-          {canManage && (
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                onClick={() => {
-                  setEditingItem(null);
-                  setItemFormOpen(true);
-                }}
-              >
-                <Plus className="size-4" /> 添加节目
-              </Button>
-              <DropdownMenu
-                onOpenChange={(o) => {
-                  if (o) void loadRundownOptions();
-                }}
-              >
-                <DropdownMenuTrigger asChild>
-                  <Button variant="outline" size="sm">
-                    <Import className="size-4" /> 导入流程单
+
+          <div className="flex flex-wrap gap-2">
+            {access.canManageBatch && (
+              <>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setEditingItem(null);
+                    setItemFormOpen(true);
+                  }}
+                >
+                  <Plus className="size-4" /> 添加节目
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setImportInitialText('');
+                    setImportOpen(true);
+                  }}
+                >
+                  <FileSpreadsheet className="size-4" /> 表格导入
+                </Button>
+                {missingCodeCount > 0 && (
+                  <Button variant="outline" size="sm" onClick={() => void assignMissingCodes()}>
+                    <Hash className="size-4" /> 补齐编号（{missingCodeCount}）
                   </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  {approvedCount === 0 ? (
-                    <DropdownMenuItem disabled>没有已通过的节目可导入</DropdownMenuItem>
-                  ) : rundownOptions === null ? (
-                    <DropdownMenuItem disabled>加载中…</DropdownMenuItem>
-                  ) : rundownOptions.length === 0 ? (
-                    <DropdownMenuItem disabled>暂无流程单</DropdownMenuItem>
-                  ) : (
-                    rundownOptions.map((r) => (
-                      <DropdownMenuItem key={r.id} onClick={() => setImportTarget(r)}>
-                        {r.name}（{r.itemCount} 个节目）
-                      </DropdownMenuItem>
-                    ))
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          )}
+                )}
+              </>
+            )}
+            {access.isStageAdmin && (
+              <>
+                <Button variant="outline" size="sm" onClick={() => setAccessOpen(true)}>
+                  <ShieldCheck className="size-4" /> 批次授权
+                </Button>
+                <DropdownMenu
+                  onOpenChange={(o) => {
+                    if (o) void loadRundownOptions();
+                  }}
+                >
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="outline" size="sm">
+                      <Import className="size-4" /> 导入流程单
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    {approvedCount === 0 ? (
+                      <DropdownMenuItem disabled>没有已通过的节目可导入</DropdownMenuItem>
+                    ) : rundownOptions === null ? (
+                      <DropdownMenuItem disabled>加载中…</DropdownMenuItem>
+                    ) : rundownOptions.length === 0 ? (
+                      <DropdownMenuItem disabled>暂无流程单</DropdownMenuItem>
+                    ) : (
+                      rundownOptions.map((r) => (
+                        <DropdownMenuItem key={r.id} onClick={() => setImportTarget(r)}>
+                          {r.name}（{r.itemCount} 个节目）
+                        </DropdownMenuItem>
+                      ))
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </>
+            )}
+          </div>
         </div>
 
+        {/* 搜索 + 快捷筛选栏 */}
+        <div className="space-y-2">
+          <div className="relative max-w-md">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              aria-label="搜索报名节目"
+              placeholder="搜索编号、节目名、类型、演员或对接人…"
+              className="pl-8"
+              value={queryText}
+              onChange={(e) => updateQuery({ q: e.target.value })}
+            />
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {FILTER_OPTIONS.map((opt) => (
+              <Button
+                key={opt.key}
+                type="button"
+                size="sm"
+                variant={filter === opt.key ? 'default' : 'outline'}
+                onClick={() => updateQuery({ filter: opt.key === 'all' ? null : opt.key })}
+              >
+                {opt.label}
+              </Button>
+            ))}
+          </div>
+        </div>
+
+        {/* 勾选试算条 */}
         {checkedItems.length > 0 && (
-          <div className="space-y-2 border-y bg-muted/30 px-4 py-3">
-            <p className="text-sm tabular-nums">
-              选中 {checkedItems.length} 个 · 合计 {selectedTotal} / 可用 {availableMin} 分钟
-              {remaining >= 0 ? (
-                <span className="ml-2 text-success">剩余 {remaining} 分钟</span>
-              ) : (
-                <span className="ml-2 text-destructive">超支 {-remaining} 分钟</span>
-              )}
-            </p>
-            <div className="space-y-1">
+          <div className="space-y-2 rounded-lg border bg-muted/30 px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm tabular-nums">
+              <p>
+                选中 {checkedItems.length} 个 · 合计 {selectedTotal} / 可用 {availableMin} 分钟
+                {remaining >= 0 ? (
+                  <span className="ml-2 text-success">剩余 {remaining} 分钟</span>
+                ) : (
+                  <span className="ml-2 text-destructive">超支 {-remaining} 分钟</span>
+                )}
+              </p>
+              <Button variant="ghost" size="sm" onClick={() => setChecked(new Set())}>
+                清空勾选
+              </Button>
+            </div>
+            <div className="flex flex-wrap gap-2">
               {computeSchedule(detail.startAt, checkedItems).map((it) => (
-                <p key={it.id} className="flex flex-wrap items-center gap-2 text-sm tabular-nums">
-                  <Badge variant="secondary" className="font-mono">
-                    {hhmm(it.start)}–{hhmm(it.end)}
-                  </Badge>
-                  <span>{it.name}</span>
-                  <span className="text-muted-foreground">{it.durationMin} 分钟</span>
-                </p>
+                <Badge key={it.id} variant="secondary" className="font-mono tabular-nums">
+                  {hhmm(it.start)}–{hhmm(it.end)} {it.name}
+                </Badge>
               ))}
             </div>
           </div>
         )}
 
-        {detail.items.length === 0 ? (
-          <div className="border-y py-10 text-center text-sm text-muted-foreground">
-            暂无报名节目{canManage ? '，点击「添加节目」开始录入' : ''}
+        {/* 数据展示：桌面总表 + 移动卡片 */}
+        {filteredSortedItems.length === 0 ? (
+          <div className="rounded-lg border py-10 text-center text-sm text-muted-foreground">
+            {detail.items.length === 0
+              ? `暂无报名节目${access.canManageBatch ? '，可点击「添加节目」或「表格导入」' : ''}`
+              : '没有符合当前筛选条件的节目'}
           </div>
         ) : (
-          <div className="divide-y border-y">
-            {displayItems.map((it) => (
-              <SignupItemRow
-                key={it.id}
-                item={it}
-                dup={isDup(it)}
-                checked={checked.has(it.id)}
-                onCheckedChange={(v) => toggleChecked(it.id, v)}
-                canManage={canManage}
-                voted={!!user && it.reviews.some((r) => r.userId === user.id)}
-                onReview={() => {
+          <>
+            <div className="hidden md:block">
+              <SignupGridView
+                items={filteredSortedItems}
+                duplicateIds={duplicateIds}
+                checked={checked}
+                onToggleChecked={toggleChecked}
+                onToggleAllChecked={(v) => {
+                  setChecked((prev) => {
+                    const next = new Set(prev);
+                    if (v) filteredSortedItems.forEach((it) => next.add(it.id));
+                    else filteredSortedItems.forEach((it) => next.delete(it.id));
+                    return next;
+                  });
+                }}
+                canManageBatch={access.canManageBatch}
+                canReview={access.canReview || access.canManageBatch}
+                canSeeContacts={access.canSeeContacts}
+                canSeeReviews={access.canSeeReviews}
+                currentUserId={user?.id ?? null}
+                sortKey={sortKey}
+                sortDir={sortDir}
+                onSortChange={handleSortChange}
+                onInlineSave={handleInlineSave}
+                onOpenDetail={(it) => setDrawerItemId(it.id)}
+                onOpenReview={(it) => {
                   setReviewItem(it);
                   setReviewOpen(true);
                 }}
-                onStatus={(status) => setStatus(it, status)}
-                onEdit={() => {
-                  setEditingItem(detail.items.find((x) => x.id === it.id) ?? null);
-                  setItemFormOpen(true);
-                }}
-                onDelete={() => setDeleteItem(it)}
               />
-            ))}
-          </div>
+            </div>
+
+            <div className="divide-y rounded-lg border md:hidden">
+              <div className="flex items-center justify-between px-3 py-2 text-xs text-muted-foreground">
+                <Label className="flex items-center gap-2 font-normal">
+                  <Checkbox
+                    checked={allFilteredChecked}
+                    onCheckedChange={(v) => {
+                      setChecked((prev) => {
+                        const next = new Set(prev);
+                        if (v === true) filteredSortedItems.forEach((it) => next.add(it.id));
+                        else filteredSortedItems.forEach((it) => next.delete(it.id));
+                        return next;
+                      });
+                    }}
+                  />
+                  全选当前 {filteredSortedItems.length} 条
+                </Label>
+              </div>
+              {filteredSortedItems.map((it) => {
+                const isDup = duplicateIds.has(it.id);
+                return (
+                  <div key={it.id} className="space-y-2 p-3">
+                    <div className="flex items-start gap-2.5">
+                      <Checkbox
+                        className="mt-1 shrink-0"
+                        checked={checked.has(it.id)}
+                        onCheckedChange={(v) => toggleChecked(it.id, v === true)}
+                        aria-label={`选择 ${it.code || ''} ${it.name}`}
+                      />
+                      <button
+                        type="button"
+                        className="min-w-0 flex-1 space-y-1 text-left"
+                        onClick={() => setDrawerItemId(it.id)}
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-xs text-muted-foreground">{it.code || '待编'}</span>
+                          <span className="font-medium">{it.name}</span>
+                          {isDup && <Badge variant="warning-soft">撞名</Badge>}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          <Badge variant={it.completeness === 'complete' ? 'outline' : it.completeness === 'need_fix' ? 'destructive' : 'warning-soft'}>
+                            {COMPLETENESS_LABEL[it.completeness]}
+                          </Badge>
+                          <Badge variant={itemDecisionVariant(it)}>{itemDecisionLabel(it)}</Badge>
+                          <span className="tabular-nums text-muted-foreground">{it.durationMin} 分钟</span>
+                          {it.programType && <span className="text-muted-foreground">· {it.programType}</span>}
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {it.primaryContact.name ? `对接：${it.primaryContact.name}` : '未填对接人'}
+                          {access.canSeeContacts && it.primaryContact.contact ? `（${it.primaryContact.contact}）` : ''}
+                        </p>
+                      </button>
+                      {(access.canReview || access.canManageBatch) && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setReviewItem(it);
+                            setReviewOpen(true);
+                          }}
+                        >
+                          <Vote className="size-4" />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
         )}
 
+        {/* 右侧纯只读详情抽屉（无任何输入框，编辑统一走 FormOverlay） */}
+        <Sheet open={!!drawerItem} onOpenChange={(o) => { if (!o) setDrawerItemId(null); }}>
+          <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-md">
+            {drawerItem && (
+              <div className="space-y-5 pb-6">
+                <SheetHeader>
+                  <SheetTitle className="flex flex-wrap items-center gap-2 pr-6">
+                    <span className="font-mono text-sm text-muted-foreground">{drawerItem.code || '待编'}</span>
+                    <span>{drawerItem.name}</span>
+                  </SheetTitle>
+                </SheetHeader>
+
+                <div className="flex flex-wrap gap-1.5">
+                  <Badge variant={drawerItem.completeness === 'complete' ? 'outline' : drawerItem.completeness === 'need_fix' ? 'destructive' : 'warning-soft'}>
+                    {COMPLETENESS_LABEL[drawerItem.completeness]}
+                  </Badge>
+                  <Badge variant={itemDecisionVariant(drawerItem)}>{itemDecisionLabel(drawerItem)}</Badge>
+                  <Badge variant="outline" className="tabular-nums">rev {drawerItem.rev}</Badge>
+                  <Badge variant="outline">{drawerItem.durationMin} 分钟</Badge>
+                  {drawerItem.programType && <Badge variant="secondary">{drawerItem.programType}</Badge>}
+                </div>
+
+                <div className="space-y-3 text-sm">
+                  <div>
+                    <p className="text-xs text-muted-foreground">主要对接人</p>
+                    <p>
+                      {drawerItem.primaryContact.name || '未填'}
+                      {access.canSeeContacts && drawerItem.primaryContact.contact ? ` · ${drawerItem.primaryContact.contact}` : ''}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-muted-foreground">演员 / 参与者</p>
+                    <p>
+                      {drawerItem.participants.length > 0
+                        ? drawerItem.participants
+                            .map((p) => (access.canSeeContacts && p.contact ? `${p.cn}（${p.contact}）` : p.cn))
+                            .join('、')
+                        : '未填'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-muted-foreground">审核视频链接</p>
+                    {drawerItem.auditionUrl ? (
+                      <a
+                        href={drawerItem.auditionUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 break-all text-primary hover:underline"
+                      >
+                        <ExternalLink className="size-3.5 shrink-0" /> {drawerItem.auditionUrl}
+                      </a>
+                    ) : (
+                      <p className="text-muted-foreground">暂未提交试演视频</p>
+                    )}
+                  </div>
+                  {(drawerItem.constraints.unavailableSlots.length > 0 ||
+                    drawerItem.constraints.minChangeoverMin !== null ||
+                    drawerItem.constraints.propsNote ||
+                    drawerItem.constraints.venueNote) && (
+                    <div className="space-y-1 rounded-md border p-3">
+                      <p className="text-xs font-medium text-muted-foreground">限制与场地条件</p>
+                      {drawerItem.constraints.unavailableSlots.length > 0 && (
+                        <p>不可上场：{drawerItem.constraints.unavailableSlots.join('、')}</p>
+                      )}
+                      {drawerItem.constraints.minChangeoverMin !== null && (
+                        <p>最短换装：{drawerItem.constraints.minChangeoverMin} 分钟</p>
+                      )}
+                      {drawerItem.constraints.propsNote && <p>道具：{drawerItem.constraints.propsNote}</p>}
+                      {drawerItem.constraints.venueNote && <p>场地：{drawerItem.constraints.venueNote}</p>}
+                    </div>
+                  )}
+                  <div>
+                    <p className="text-xs text-muted-foreground">备注</p>
+                    <p className="text-pretty">{drawerItem.note || '无'}</p>
+                  </div>
+                </div>
+
+                {access.canSeeReviews && (
+                  <div className="space-y-2 border-t pt-4">
+                    <p className="text-sm font-medium">评议记录（{drawerItem.reviews.length}）</p>
+                    {drawerItem.reviews.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">暂无投票意见</p>
+                    ) : (
+                      <div className="space-y-2">
+                        {drawerItem.reviews.map((r) => (
+                          <div key={r.userId} className="rounded-md border p-2.5 text-xs space-y-1">
+                            <div className="flex items-center gap-2">
+                              <Badge
+                                variant="outline"
+                                className={
+                                  r.decision === 'approve'
+                                    ? 'border-success/40 text-success'
+                                    : 'border-destructive/40 text-destructive'
+                                }
+                              >
+                                {r.decision === 'approve' ? '赞成' : '反对'}
+                              </Badge>
+                              <span className="font-medium">{r.userName}</span>
+                              <span className="ml-auto tabular-nums text-muted-foreground">{fmtLocal(r.updatedAt)}</span>
+                            </div>
+                            {r.comment && <p className="text-pretty text-muted-foreground">{r.comment}</p>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2 border-t pt-4">
+                  {(access.canReview || access.canManageBatch) && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setReviewItem(drawerItem);
+                        setReviewOpen(true);
+                      }}
+                    >
+                      <Vote className="size-4" /> 投票
+                    </Button>
+                  )}
+                  {access.canDecide && (
+                    <>
+                      <Button size="sm" onClick={() => void setStatus(drawerItem, 'approved')}>
+                        <Check className="size-4" /> 录用
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => void setStatus(drawerItem, 'pending', true)}>
+                        候补
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => void setStatus(drawerItem, 'rejected')}>
+                        <X className="size-4" /> 不通过
+                      </Button>
+                      {drawerItem.status !== 'pending' && (
+                        <Button size="sm" variant="ghost" onClick={() => void setStatus(drawerItem, 'pending')}>
+                          重置待审
+                        </Button>
+                      )}
+                    </>
+                  )}
+                  {access.canManageBatch && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setEditingItem(drawerItem);
+                          setItemFormOpen(true);
+                        }}
+                      >
+                        编辑
+                      </Button>
+                      <Button size="sm" variant="ghost" className="text-destructive" onClick={() => setDeleteItem(drawerItem)}>
+                        <Trash2 className="size-4" /> 删除
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+          </SheetContent>
+        </Sheet>
+
+        {/* 表单弹层全部走 FormOverlay */}
         <SignupItemDialog
           open={itemFormOpen}
           onOpenChange={setItemFormOpen}
           base={`${base}/${detail.id}`}
           item={editingItem}
-          onSaved={() => loadDetail(detail.id)}
+          canSeeContacts={access.canSeeContacts}
+          onSaved={(signup) => {
+            if (signup) setDetail(signup);
+            else void loadDetail(detail.id);
+          }}
+          onConflict={(item, localPatch, currentItem) => setConflict({ item, localPatch, currentItem })}
         />
 
         <SignupReviewDialog
@@ -605,7 +1111,24 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
           onOpenChange={setReviewOpen}
           base={`${base}/${detail.id}`}
           item={reviewItem}
-          onSaved={() => loadDetail(detail.id)}
+          onSaved={() => void loadDetail(detail.id)}
+        />
+
+        <SignupTableImportDialog
+          open={importOpen}
+          onOpenChange={setImportOpen}
+          base={`${base}/${detail.id}`}
+          initialText={importInitialText}
+          onApplied={(signup) => setDetail(signup)}
+        />
+
+        <SignupBatchAccessDialog
+          open={accessOpen}
+          onOpenChange={setAccessOpen}
+          base={`${base}/${detail.id}`}
+          members={members}
+          assignments={detail.assignments}
+          onSaved={(signup) => setDetail(signup)}
         />
 
         <SignupFormDialog
@@ -615,10 +1138,61 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
           signup={editingSignup}
           onSaved={(sid) => {
             setEditingSignup(null);
-            loadDetail(sid);
-            loadList();
+            void loadDetail(sid);
+            void loadList();
           }}
         />
+
+        {/* 409 并发编辑冲突并列对比弹窗 */}
+        <FormOverlay
+          open={!!conflict}
+          onOpenChange={(o) => { if (!o) setConflict(null); }}
+          title="检测到并发修改冲突"
+          description="另一位负责人先一步保存了此节目，以下为「你的未提交修改」与「最新值」对照，不会静默覆盖。"
+        >
+          {conflict && (
+            <div className="space-y-4 text-sm">
+              <div className="overflow-auto rounded-md border">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-muted/40">
+                      <th className="border-b px-3 py-2 text-left font-medium">字段</th>
+                      <th className="border-b px-3 py-2 text-left font-medium">你的未提交修改</th>
+                      <th className="border-b px-3 py-2 text-left font-medium">服务端最新（rev {conflict.currentItem.rev}）</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Object.entries(conflict.localPatch)
+                      .filter(([k]) => k !== 'expectedItemRev')
+                      .map(([k, v]) => (
+                        <tr key={k}>
+                          <td className="border-b px-3 py-2 font-medium">{CONFLICT_FIELD_LABEL[k] ?? k}</td>
+                          <td className="border-b px-3 py-2 text-primary">{formatConflictVal(k, v)}</td>
+                          <td className="border-b px-3 py-2">
+                            {formatConflictVal(k, (conflict.currentItem as unknown as Record<string, unknown>)[k])}
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setConflict(null);
+                    void loadDetail(detail.id);
+                  }}
+                >
+                  放弃并刷新最新
+                </Button>
+                <Button disabled={resolvingConflict} onClick={() => void forceOverwriteConflict()}>
+                  {resolvingConflict ? '提交中…' : '基于最新修订号覆盖保存'}
+                </Button>
+              </div>
+            </div>
+          )}
+        </FormOverlay>
 
         <AlertDialog open={!!deleteSignup} onOpenChange={(o) => { if (!o) setDeleteSignup(null); }}>
           <AlertDialogContent>
@@ -630,7 +1204,7 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>取消</AlertDialogCancel>
-              <AlertDialogAction onClick={removeSignup}>删除</AlertDialogAction>
+              <AlertDialogAction onClick={() => void removeSignup()}>删除</AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
@@ -639,11 +1213,13 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>删除节目</AlertDialogTitle>
-              <AlertDialogDescription>确定删除「{deleteItem?.name}」？其投票记录将一并删除。</AlertDialogDescription>
+              <AlertDialogDescription>
+                确定删除「{deleteItem?.code ? `${deleteItem.code} ` : ''}{deleteItem?.name}」？编号不会回收，投票记录将一并删除。
+              </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>取消</AlertDialogCancel>
-              <AlertDialogAction onClick={removeItem}>删除</AlertDialogAction>
+              <AlertDialogAction onClick={() => void removeItem()}>删除</AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
@@ -653,12 +1229,12 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
             <AlertDialogHeader>
               <AlertDialogTitle>导入流程单</AlertDialogTitle>
               <AlertDialogDescription>
-                将把 {approvedCount} 个已通过节目追加到「{importTarget?.name}」。重复导入会重复追加，请确认。
+                将把 {approvedCount} 个已录用节目追加到「{importTarget?.name}」。重复导入会重复追加，请确认。
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>取消</AlertDialogCancel>
-              <AlertDialogAction onClick={doImport} disabled={importing}>
+              <AlertDialogAction onClick={() => void doImport()} disabled={importing}>
                 {importing ? '导入中…' : '导入'}
               </AlertDialogAction>
             </AlertDialogFooter>
@@ -672,7 +1248,7 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
   if (selected) {
     return (
       <div className="space-y-3">
-        <Button variant="ghost" size="sm" className="-ml-2" onClick={() => setSelected(null)}>
+        <Button variant="ghost" size="sm" className="-ml-2" onClick={() => updateQuery({ sid: null })}>
           <ArrowLeft className="size-4" /> 返回批次列表
         </Button>
         <Skeleton className="h-24 w-full" />
@@ -686,7 +1262,7 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <h3 className="text-balance text-xl font-semibold tracking-tight">舞台报名审核</h3>
-        {canManage && (
+        {isStageAdmin && (
           <Button
             size="sm"
             onClick={() => {
@@ -706,7 +1282,7 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
         </div>
       ) : signups.length === 0 ? (
         <div className="border-y py-10 text-center text-sm text-muted-foreground">
-          暂无报名批次{canManage ? '，点击「新建批次」开始收集报名' : ''}
+          暂无报名批次{isStageAdmin ? '，点击「新建批次」开始收集报名' : ''}
         </div>
       ) : (
         <div className="divide-y border-y">
@@ -716,21 +1292,29 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
               role="button"
               tabIndex={0}
               className="flex cursor-pointer items-center justify-between gap-3 rounded-md -mx-2 px-2 py-3.5 transition-colors hover:bg-muted/40"
-              onClick={() => setSelected(s.id)}
+              onClick={() => updateQuery({ sid: s.id })}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') setSelected(s.id);
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  updateQuery({ sid: s.id });
+                }
               }}
             >
               <div className="min-w-0 space-y-1">
-                <p className="text-balance font-medium">{s.name}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-balance font-medium">{s.name}</p>
+                  {s.missingAuditionCount > 0 && (
+                    <Badge variant="warning-soft">缺试演片 {s.missingAuditionCount}</Badge>
+                  )}
+                </div>
                 <p className="text-sm text-muted-foreground tabular-nums">
                   {fmtLocal(s.startAt, true)} – {endLabel(s.startAt, s.endAt)} ｜ 可用 {s.availableMin} 分钟
                 </p>
                 <p className="text-sm text-muted-foreground tabular-nums">
-                  {s.itemCount} 个节目 · 通过 {s.approvedCount} 个
+                  {s.itemCount} 个节目 · 录用 {s.approvedCount} 个
                 </p>
               </div>
-              {canManage && (
+              {s.myBatchAccess?.isStageAdmin && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button
@@ -776,8 +1360,8 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
         signup={editingSignup}
         onSaved={(sid) => {
           setEditingSignup(null);
-          loadList();
-          if (!signups?.some((s) => s.id === sid)) setSelected(sid);
+          void loadList();
+          if (!signups?.some((s) => s.id === sid)) updateQuery({ sid });
         }}
       />
 
@@ -791,7 +1375,7 @@ export default function StageSignupTool({ project, myPermissions }: Props) {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction onClick={removeSignup}>删除</AlertDialogAction>
+            <AlertDialogAction onClick={() => void removeSignup()}>删除</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

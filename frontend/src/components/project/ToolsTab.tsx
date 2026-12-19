@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
   ArrowLeft, CalendarClock, ClipboardCheck, ExternalLink, MoreHorizontal, PackageSearch, Pencil, Plus, Puzzle, Trash2,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { fetchLaunchToken, registerLaunchTarget, canDeliverViaOpener, appendLaunchTokenToUrl } from '../../lib/toolLaunch';
-import type { CustomTool, ProjectDetail } from '../../types';
+import type { CustomTool, Member, ProjectDetail } from '../../types';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import {
@@ -32,12 +33,36 @@ import LostFoundTool from './tools/LostFoundTool';
 
 interface Props {
   project: ProjectDetail;
+  members: Member[];
   myPermissions: string[];
 }
 
+type BuiltinToolKey = 'stage-rundown' | 'stage-signup' | 'lost-found';
+
+function parseBuiltinTool(raw: string | null): BuiltinToolKey | null {
+  if (raw === 'stage-rundown' || raw === 'stage-signup' || raw === 'lost-found') return raw;
+  return null;
+}
+
 /** 实用工具容器：内置工具卡片 + 项目自定义工具卡片 → 具体工具。 */
-export default function ToolsTab({ project, myPermissions }: Props) {
-  const [builtin, setBuiltin] = useState<'stage-rundown' | 'stage-signup' | 'lost-found' | null>(null);
+export default function ToolsTab({ project, members, myPermissions }: Props) {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const builtin = parseBuiltinTool(searchParams.get('tool'));
+  const setBuiltin = (next: BuiltinToolKey | null) => {
+    setSearchParams((prev) => {
+      const sp = new URLSearchParams(prev);
+      if (next) {
+        sp.set('tool', next);
+      } else {
+        sp.delete('tool');
+        sp.delete('sid');
+        sp.delete('filter');
+        sp.delete('q');
+        sp.delete('sort');
+      }
+      return sp;
+    });
+  };
   const [custom, setCustom] = useState<{ tool: CustomTool; launchToken: string | null } | null>(null);
   const [tools, setTools] = useState<CustomTool[]>([]);
   const [editing, setEditing] = useState<CustomTool | 'new' | null>(null);
@@ -138,7 +163,7 @@ export default function ToolsTab({ project, myPermissions }: Props) {
         <Button variant="ghost" size="sm" onClick={() => setBuiltin(null)}>
           <ArrowLeft className="size-4" /> 返回全部工具
         </Button>
-        <StageSignupTool project={project} myPermissions={myPermissions} />
+        <StageSignupTool project={project} members={members} myPermissions={myPermissions} />
       </div>
     );
   }
