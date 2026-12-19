@@ -3,11 +3,13 @@ import { useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Check,
+  ChevronRight,
   ExternalLink,
   FileSpreadsheet,
   Hash,
   Import,
   MoreHorizontal,
+  PanelRightOpen,
   Plus,
   Search,
   ShieldCheck,
@@ -63,18 +65,19 @@ interface Props {
   project: ProjectDetail;
   members: Member[];
   myPermissions: string[];
+  onBackToTools?: () => void;
 }
 
 type FilterKey = 'all' | 'missing_audition' | 'need_fix' | 'need_my_review' | 'waitlist' | 'approved' | 'duplicate' | 'withdrawn';
 
-const FILTER_OPTIONS: { key: FilterKey; label: string }[] = [
-  { key: 'all', label: '全部' },
-  { key: 'missing_audition', label: '缺试演片' },
+const FILTER_OPTIONS: { key: FilterKey; label: string; alwaysShow?: boolean }[] = [
+  { key: 'all', label: '全部', alwaysShow: true },
+  { key: 'missing_audition', label: '缺试演片', alwaysShow: true },
+  { key: 'need_my_review', label: '待我评', alwaysShow: true },
+  { key: 'approved', label: '已录用', alwaysShow: true },
+  { key: 'duplicate', label: '撞名', alwaysShow: true },
   { key: 'need_fix', label: '待补改' },
-  { key: 'need_my_review', label: '待我评' },
   { key: 'waitlist', label: '候补' },
-  { key: 'approved', label: '已录用' },
-  { key: 'duplicate', label: '撞名' },
   { key: 'withdrawn', label: '已退演' },
 ];
 
@@ -127,6 +130,26 @@ function itemDecisionVariant(it: StageSignupItem): 'default' | 'secondary' | 'de
   if (it.status === 'rejected') return 'destructive';
   if (it.isWaitlist) return 'warning-soft';
   return 'secondary';
+}
+
+function matchesFilter(
+  it: StageSignupItem,
+  key: FilterKey,
+  duplicateIds: Set<string>,
+  userId: string | undefined,
+): boolean {
+  if (key === 'all') return true;
+  if (key === 'missing_audition') return !it.auditionUrl.trim();
+  if (key === 'need_fix') return it.completeness === 'need_fix';
+  if (key === 'need_my_review') {
+    if (it.status !== 'pending' || it.withdrawnAt) return false;
+    return !userId || !it.reviews.some((r) => r.userId === userId);
+  }
+  if (key === 'waitlist') return it.isWaitlist;
+  if (key === 'approved') return it.status === 'approved' && !it.withdrawnAt;
+  if (key === 'duplicate') return duplicateIds.has(it.id);
+  if (key === 'withdrawn') return !!it.withdrawnAt;
+  return true;
 }
 
 /** 报名批次新建/编辑表单 */
@@ -256,7 +279,7 @@ const CONFLICT_FIELD_LABEL: Record<string, string> = {
   constraints: '限制条件',
 };
 
-export default function StageSignupTool({ project, members, myPermissions }: Props) {
+export default function StageSignupTool({ project, members, myPermissions, onBackToTools }: Props) {
   const isStageAdmin = myPermissions.includes('project:manage') || myPermissions.includes('tools:manage');
   const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -341,7 +364,6 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
     }
   }, [selected, loadDetail]);
 
-  // 恢复/保存勾选集合到 sessionStorage
   useEffect(() => {
     if (!checkedStorageKey) {
       setChecked(new Set());
@@ -365,7 +387,6 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
     }
   }, [checkedStorageKey, checked]);
 
-  // 恢复滚动位置（进详情返回或刷新不丢失上下文）
   useEffect(() => {
     if (!scrollStorageKey || !detail || scrollRestoredRef.current === scrollStorageKey) return;
     scrollRestoredRef.current = scrollStorageKey;
@@ -390,9 +411,16 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
     return () => window.removeEventListener('scroll', onScroll);
   }, [scrollStorageKey]);
 
-  const access = detail?.myBatchAccess ?? { ...DEFAULT_ACCESS, isStageAdmin, canManageBatch: isStageAdmin, canDecide: isStageAdmin, canReview: isStageAdmin, canSeeContacts: isStageAdmin, canSeeReviews: isStageAdmin };
+  const access = detail?.myBatchAccess ?? {
+    ...DEFAULT_ACCESS,
+    isStageAdmin,
+    canManageBatch: isStageAdmin,
+    canDecide: isStageAdmin,
+    canReview: isStageAdmin,
+    canSeeContacts: isStageAdmin,
+    canSeeReviews: isStageAdmin,
+  };
 
-  // 全局粘贴表格自动打开列映射导入向导
   useEffect(() => {
     if (!detail || !access.canManageBatch) return;
     const onPaste = (e: ClipboardEvent) => {
@@ -554,20 +582,35 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
     return ids;
   }, [detail]);
 
+  const filterCounts = useMemo(() => {
+    const map: Record<FilterKey, number> = {
+      all: 0,
+      missing_audition: 0,
+      need_fix: 0,
+      need_my_review: 0,
+      waitlist: 0,
+      approved: 0,
+      duplicate: 0,
+      withdrawn: 0,
+    };
+    for (const it of detail?.items ?? []) {
+      for (const opt of FILTER_OPTIONS) {
+        if (matchesFilter(it, opt.key, duplicateIds, user?.id)) map[opt.key]++;
+      }
+    }
+    return map;
+  }, [detail, duplicateIds, user?.id]);
+
+  const visibleFilterOptions = useMemo(
+    () => FILTER_OPTIONS.filter((opt) => opt.alwaysShow || filterCounts[opt.key] > 0 || filter === opt.key),
+    [filterCounts, filter],
+  );
+
   const filteredSortedItems = useMemo(() => {
     if (!detail) return [];
     const q = queryText.trim().toLowerCase();
     const list = detail.items.filter((it) => {
-      if (filter === 'missing_audition' && it.auditionUrl.trim()) return false;
-      if (filter === 'need_fix' && it.completeness !== 'need_fix') return false;
-      if (filter === 'need_my_review') {
-        if (it.status !== 'pending' || it.withdrawnAt) return false;
-        if (user && it.reviews.some((r) => r.userId === user.id)) return false;
-      }
-      if (filter === 'waitlist' && !it.isWaitlist) return false;
-      if (filter === 'approved' && (it.status !== 'approved' || !!it.withdrawnAt)) return false;
-      if (filter === 'duplicate' && !duplicateIds.has(it.id)) return false;
-      if (filter === 'withdrawn' && !it.withdrawnAt) return false;
+      if (!matchesFilter(it, filter, duplicateIds, user?.id)) return false;
       if (q) {
         const haystack = [
           it.code,
@@ -592,7 +635,7 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
       if (sortKey === 'status') return factor * COLLATOR.compare(itemDecisionLabel(a), itemDecisionLabel(b));
       return factor * COLLATOR.compare(a.name, b.name);
     });
-  }, [detail, filter, queryText, sortKey, sortDir, duplicateIds, user]);
+  }, [detail, filter, queryText, sortKey, sortDir, duplicateIds, user?.id]);
 
   const drawerItem = useMemo(
     () => (drawerItemId && detail ? detail.items.find((x) => x.id === drawerItemId) ?? null : null),
@@ -612,31 +655,47 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
       filteredSortedItems.length > 0 && filteredSortedItems.every((it) => checked.has(it.id));
 
     return (
-      <div className="space-y-3">
-        <Button variant="ghost" size="sm" className="-ml-2" onClick={() => updateQuery({ sid: null, filter: null, q: null, sort: null })}>
-          <ArrowLeft className="size-4" /> 返回批次列表
-        </Button>
+      <div className="space-y-4">
+        {/* 单行面包屑导航，消除双层返回 */}
+        <nav aria-label="返回导航" className="flex flex-wrap items-center gap-1 text-sm text-muted-foreground">
+          {onBackToTools && (
+            <>
+              <button
+                type="button"
+                onClick={onBackToTools}
+                className="rounded px-1 py-0.5 hover:bg-muted hover:text-foreground"
+              >
+                全部工具
+              </button>
+              <ChevronRight className="size-3.5 shrink-0 opacity-60" aria-hidden="true" />
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => updateQuery({ sid: null, filter: null, q: null, sort: null })}
+            className="rounded px-1 py-0.5 hover:bg-muted hover:text-foreground"
+          >
+            舞台报名审核
+          </button>
+          <ChevronRight className="size-3.5 shrink-0 opacity-60" aria-hidden="true" />
+          <span className="truncate font-medium text-foreground">{detail.name}</span>
+        </nav>
 
+        {/* 批次头部 */}
         <div className="space-y-3 border-b pb-4">
           <div className="flex items-start justify-between gap-2">
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-balance text-xl font-semibold tracking-tight">{detail.name}</h3>
-                <Badge variant="outline" className="font-mono text-xs">
-                  前缀 {detail.codePrefix} · rev {detail.rev}
-                </Badge>
                 {access.canManageBatch && !access.isStageAdmin && (
-                  <Badge variant="secondary">本批次负责人</Badge>
+                  <Badge variant="secondary" className="whitespace-nowrap">本批次负责人</Badge>
                 )}
                 {access.canReview && !access.canManageBatch && (
-                  <Badge variant="secondary">本批次评审</Badge>
+                  <Badge variant="secondary" className="whitespace-nowrap">本批次评审</Badge>
                 )}
               </div>
               <p className="text-sm text-muted-foreground tabular-nums">
-                {fmtLocal(detail.startAt, true)} – {endLabel(detail.startAt, detail.endAt)} ｜ 可用 {availableMin} 分钟
-              </p>
-              <p className="text-sm text-muted-foreground tabular-nums">
-                {detail.items.length} 个节目 · 录用 {approvedCount} 个 · 合计 {total} 分钟
+                {fmtLocal(detail.startAt, true)} – {endLabel(detail.startAt, detail.endAt)} · 可用 {availableMin} 分钟 · {detail.items.length} 个节目 · 录用 {approvedCount} 个 · 合计 {total} 分钟
               </p>
               {detail.note && <p className="text-pretty text-sm text-muted-foreground">{detail.note}</p>}
             </div>
@@ -766,9 +825,9 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
           </div>
         </div>
 
-        {/* 搜索 + 快捷筛选栏 */}
-        <div className="space-y-2">
-          <div className="relative max-w-md">
+        {/* 搜索 + 单行可滚动筛选栏 */}
+        <div className="space-y-2.5">
+          <div className="relative w-full md:max-w-sm">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               aria-label="搜索报名节目"
@@ -778,16 +837,20 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
               onChange={(e) => updateQuery({ q: e.target.value })}
             />
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            {FILTER_OPTIONS.map((opt) => (
+          <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-1 md:flex-wrap md:overflow-visible md:pb-0">
+            {visibleFilterOptions.map((opt) => (
               <Button
                 key={opt.key}
                 type="button"
                 size="sm"
+                className="shrink-0 whitespace-nowrap"
                 variant={filter === opt.key ? 'default' : 'outline'}
                 onClick={() => updateQuery({ filter: opt.key === 'all' ? null : opt.key })}
               >
                 {opt.label}
+                <span className={`ml-1 tabular-nums text-xs ${filter === opt.key ? 'opacity-90' : 'text-muted-foreground'}`}>
+                  {filterCounts[opt.key]}
+                </span>
               </Button>
             ))}
           </div>
@@ -795,7 +858,7 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
 
         {/* 勾选试算条 */}
         {checkedItems.length > 0 && (
-          <div className="space-y-2 rounded-lg border bg-muted/30 px-4 py-3">
+          <div className="space-y-2 border-y bg-muted/40 px-4 py-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm tabular-nums">
               <p>
                 选中 {checkedItems.length} 个 · 合计 {selectedTotal} / 可用 {availableMin} 分钟
@@ -811,7 +874,7 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
             </div>
             <div className="flex flex-wrap gap-2">
               {computeSchedule(detail.startAt, checkedItems).map((it) => (
-                <Badge key={it.id} variant="secondary" className="font-mono tabular-nums">
+                <Badge key={it.id} variant="secondary" className="whitespace-nowrap font-mono tabular-nums">
                   {hhmm(it.start)}–{hhmm(it.end)} {it.name}
                 </Badge>
               ))}
@@ -819,9 +882,9 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
           </div>
         )}
 
-        {/* 数据展示：桌面总表 + 移动卡片 */}
+        {/* 数据展示：桌面总表 + 移动细线卡片 */}
         {filteredSortedItems.length === 0 ? (
-          <div className="rounded-lg border py-10 text-center text-sm text-muted-foreground">
+          <div className="border-y py-10 text-center text-sm text-muted-foreground">
             {detail.items.length === 0
               ? `暂无报名节目${access.canManageBatch ? '，可点击「添加节目」或「表格导入」' : ''}`
               : '没有符合当前筛选条件的节目'}
@@ -859,8 +922,8 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
               />
             </div>
 
-            <div className="divide-y rounded-lg border md:hidden">
-              <div className="flex items-center justify-between px-3 py-2 text-xs text-muted-foreground">
+            <div className="divide-y border-y md:hidden">
+              <div className="flex items-center justify-between py-2 text-xs text-muted-foreground">
                 <Label className="flex items-center gap-2 font-normal">
                   <Checkbox
                     checked={allFilteredChecked}
@@ -878,42 +941,49 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
               </div>
               {filteredSortedItems.map((it) => {
                 const isDup = duplicateIds.has(it.id);
+                const myVoted = !!user && it.reviews.some((r) => r.userId === user.id);
                 return (
-                  <div key={it.id} className="space-y-2 p-3">
-                    <div className="flex items-start gap-2.5">
-                      <Checkbox
-                        className="mt-1 shrink-0"
-                        checked={checked.has(it.id)}
-                        onCheckedChange={(v) => toggleChecked(it.id, v === true)}
-                        aria-label={`选择 ${it.code || ''} ${it.name}`}
-                      />
-                      <button
-                        type="button"
-                        className="min-w-0 flex-1 space-y-1 text-left"
-                        onClick={() => setDrawerItemId(it.id)}
-                      >
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono text-xs text-muted-foreground">{it.code || '待编'}</span>
-                          <span className="font-medium">{it.name}</span>
-                          {isDup && <Badge variant="warning-soft">撞名</Badge>}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                          <Badge variant={it.completeness === 'complete' ? 'outline' : it.completeness === 'need_fix' ? 'destructive' : 'warning-soft'}>
-                            {COMPLETENESS_LABEL[it.completeness]}
-                          </Badge>
-                          <Badge variant={itemDecisionVariant(it)}>{itemDecisionLabel(it)}</Badge>
-                          <span className="tabular-nums text-muted-foreground">{it.durationMin} 分钟</span>
-                          {it.programType && <span className="text-muted-foreground">· {it.programType}</span>}
-                        </div>
-                        <p className="text-xs text-muted-foreground">
-                          {it.primaryContact.name ? `对接：${it.primaryContact.name}` : '未填对接人'}
-                          {access.canSeeContacts && it.primaryContact.contact ? `（${it.primaryContact.contact}）` : ''}
-                        </p>
-                      </button>
+                  <div key={it.id} className="flex items-start gap-2.5 py-3">
+                    <Checkbox
+                      className="mt-1 shrink-0"
+                      checked={checked.has(it.id)}
+                      onCheckedChange={(v) => toggleChecked(it.id, v === true)}
+                      aria-label={`选择 ${it.code || ''} ${it.name}`}
+                    />
+                    <button
+                      type="button"
+                      className="min-w-0 flex-1 space-y-1 text-left"
+                      onClick={() => setDrawerItemId(it.id)}
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="shrink-0 font-mono text-xs text-muted-foreground">{it.code || '待编'}</span>
+                        <span className="truncate font-medium">{it.name}</span>
+                        {isDup && <Badge variant="warning-soft" className="shrink-0 whitespace-nowrap">撞名</Badge>}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <Badge variant={itemDecisionVariant(it)} className="shrink-0 whitespace-nowrap">
+                          {itemDecisionLabel(it)}
+                        </Badge>
+                        <Badge
+                          variant={it.completeness === 'complete' ? 'outline' : it.completeness === 'need_fix' ? 'destructive' : 'warning-soft'}
+                          className="shrink-0 whitespace-nowrap"
+                        >
+                          {COMPLETENESS_LABEL[it.completeness]}
+                        </Badge>
+                        <span className="whitespace-nowrap tabular-nums text-muted-foreground">{it.durationMin} 分钟</span>
+                        {it.programType && <span className="whitespace-nowrap text-muted-foreground">· {it.programType}</span>}
+                      </div>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {it.primaryContact.name ? `对接：${it.primaryContact.name}` : '未填对接人'}
+                        {access.canSeeContacts && it.primaryContact.contact ? `（${it.primaryContact.contact}）` : ''}
+                      </p>
+                    </button>
+                    <div className="flex shrink-0 flex-col items-end gap-1">
                       {(access.canReview || access.canManageBatch) && (
                         <Button
                           variant="outline"
-                          size="sm"
+                          size="icon"
+                          aria-label={`${myVoted ? '改投' : '投票'} ${it.name}`}
                           onClick={() => {
                             setReviewItem(it);
                             setReviewOpen(true);
@@ -922,6 +992,14 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
                           <Vote className="size-4" />
                         </Button>
                       )}
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`查看详情 ${it.name}`}
+                        onClick={() => setDrawerItemId(it.id)}
+                      >
+                        <PanelRightOpen className="size-4" />
+                      </Button>
                     </div>
                   </div>
                 );
@@ -930,115 +1008,130 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
           </>
         )}
 
-        {/* 右侧纯只读详情抽屉（无任何输入框，编辑统一走 FormOverlay） */}
+        {/* 右侧纯只读详情抽屉：显式分区与充足内边距（无输入框，编辑统一走 FormOverlay） */}
         <Sheet open={!!drawerItem} onOpenChange={(o) => { if (!o) setDrawerItemId(null); }}>
-          <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-md">
+          <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-md">
             {drawerItem && (
-              <div className="space-y-5 pb-6">
-                <SheetHeader>
-                  <SheetTitle className="flex flex-wrap items-center gap-2 pr-6">
-                    <span className="font-mono text-sm text-muted-foreground">{drawerItem.code || '待编'}</span>
+              <>
+                <SheetHeader className="shrink-0 border-b px-5 py-4 pr-12 text-left">
+                  <SheetTitle className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-sm font-normal text-muted-foreground">{drawerItem.code || '待编'}</span>
                     <span>{drawerItem.name}</span>
                   </SheetTitle>
                 </SheetHeader>
 
-                <div className="flex flex-wrap gap-1.5">
-                  <Badge variant={drawerItem.completeness === 'complete' ? 'outline' : drawerItem.completeness === 'need_fix' ? 'destructive' : 'warning-soft'}>
-                    {COMPLETENESS_LABEL[drawerItem.completeness]}
-                  </Badge>
-                  <Badge variant={itemDecisionVariant(drawerItem)}>{itemDecisionLabel(drawerItem)}</Badge>
-                  <Badge variant="outline" className="tabular-nums">rev {drawerItem.rev}</Badge>
-                  <Badge variant="outline">{drawerItem.durationMin} 分钟</Badge>
-                  {drawerItem.programType && <Badge variant="secondary">{drawerItem.programType}</Badge>}
-                </div>
+                <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+                  <div className="flex flex-wrap gap-1.5">
+                    <Badge variant={itemDecisionVariant(drawerItem)} className="whitespace-nowrap">
+                      {itemDecisionLabel(drawerItem)}
+                    </Badge>
+                    <Badge
+                      variant={drawerItem.completeness === 'complete' ? 'outline' : drawerItem.completeness === 'need_fix' ? 'destructive' : 'warning-soft'}
+                      className="whitespace-nowrap"
+                    >
+                      {COMPLETENESS_LABEL[drawerItem.completeness]}
+                    </Badge>
+                    <Badge variant="outline" className="whitespace-nowrap">{drawerItem.durationMin} 分钟</Badge>
+                    {drawerItem.programType && <Badge variant="secondary" className="whitespace-nowrap">{drawerItem.programType}</Badge>}
+                    {duplicateIds.has(drawerItem.id) && <Badge variant="warning-soft" className="whitespace-nowrap">撞名</Badge>}
+                  </div>
 
-                <div className="space-y-3 text-sm">
-                  <div>
-                    <p className="text-xs text-muted-foreground">主要对接人</p>
-                    <p>
-                      {drawerItem.primaryContact.name || '未填'}
-                      {access.canSeeContacts && drawerItem.primaryContact.contact ? ` · ${drawerItem.primaryContact.contact}` : ''}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground">演员 / 参与者</p>
-                    <p>
-                      {drawerItem.participants.length > 0
-                        ? drawerItem.participants
-                            .map((p) => (access.canSeeContacts && p.contact ? `${p.cn}（${p.contact}）` : p.cn))
-                            .join('、')
-                        : '未填'}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground">审核视频链接</p>
-                    {drawerItem.auditionUrl ? (
-                      <a
-                        href={drawerItem.auditionUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 break-all text-primary hover:underline"
-                      >
-                        <ExternalLink className="size-3.5 shrink-0" /> {drawerItem.auditionUrl}
-                      </a>
-                    ) : (
-                      <p className="text-muted-foreground">暂未提交试演视频</p>
-                    )}
-                  </div>
-                  {(drawerItem.constraints.unavailableSlots.length > 0 ||
-                    drawerItem.constraints.minChangeoverMin !== null ||
-                    drawerItem.constraints.propsNote ||
-                    drawerItem.constraints.venueNote) && (
-                    <div className="space-y-1 rounded-md border p-3">
-                      <p className="text-xs font-medium text-muted-foreground">限制与场地条件</p>
-                      {drawerItem.constraints.unavailableSlots.length > 0 && (
-                        <p>不可上场：{drawerItem.constraints.unavailableSlots.join('、')}</p>
-                      )}
-                      {drawerItem.constraints.minChangeoverMin !== null && (
-                        <p>最短换装：{drawerItem.constraints.minChangeoverMin} 分钟</p>
-                      )}
-                      {drawerItem.constraints.propsNote && <p>道具：{drawerItem.constraints.propsNote}</p>}
-                      {drawerItem.constraints.venueNote && <p>场地：{drawerItem.constraints.venueNote}</p>}
+                  <dl className="space-y-3 text-sm">
+                    <div>
+                      <dt className="text-xs text-muted-foreground">正式件 / 排期</dt>
+                      <dd className="mt-0.5">
+                        {drawerItem.status === 'approved' && !drawerItem.withdrawnAt ? '正式件待收' : '未开放'} · 未排期
+                      </dd>
                     </div>
-                  )}
-                  <div>
-                    <p className="text-xs text-muted-foreground">备注</p>
-                    <p className="text-pretty">{drawerItem.note || '无'}</p>
-                  </div>
-                </div>
-
-                {access.canSeeReviews && (
-                  <div className="space-y-2 border-t pt-4">
-                    <p className="text-sm font-medium">评议记录（{drawerItem.reviews.length}）</p>
-                    {drawerItem.reviews.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">暂无投票意见</p>
-                    ) : (
-                      <div className="space-y-2">
-                        {drawerItem.reviews.map((r) => (
-                          <div key={r.userId} className="rounded-md border p-2.5 text-xs space-y-1">
-                            <div className="flex items-center gap-2">
-                              <Badge
-                                variant="outline"
-                                className={
-                                  r.decision === 'approve'
-                                    ? 'border-success/40 text-success'
-                                    : 'border-destructive/40 text-destructive'
-                                }
-                              >
-                                {r.decision === 'approve' ? '赞成' : '反对'}
-                              </Badge>
-                              <span className="font-medium">{r.userName}</span>
-                              <span className="ml-auto tabular-nums text-muted-foreground">{fmtLocal(r.updatedAt)}</span>
-                            </div>
-                            {r.comment && <p className="text-pretty text-muted-foreground">{r.comment}</p>}
-                          </div>
-                        ))}
+                    <div>
+                      <dt className="text-xs text-muted-foreground">主要对接人</dt>
+                      <dd className="mt-0.5">
+                        {drawerItem.primaryContact.name || '未填'}
+                        {access.canSeeContacts && drawerItem.primaryContact.contact ? ` · ${drawerItem.primaryContact.contact}` : ''}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-muted-foreground">演员 / 参与者</dt>
+                      <dd className="mt-0.5">
+                        {drawerItem.participants.length > 0
+                          ? drawerItem.participants
+                              .map((p) => (access.canSeeContacts && p.contact ? `${p.cn}（${p.contact}）` : p.cn))
+                              .join('、')
+                          : '未填'}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-muted-foreground">审核视频链接</dt>
+                      <dd className="mt-0.5">
+                        {drawerItem.auditionUrl ? (
+                          <a
+                            href={drawerItem.auditionUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 break-all text-primary hover:underline"
+                          >
+                            <ExternalLink className="size-3.5 shrink-0" /> {drawerItem.auditionUrl}
+                          </a>
+                        ) : (
+                          <span className="text-muted-foreground">暂未提交试演视频</span>
+                        )}
+                      </dd>
+                    </div>
+                    {(drawerItem.constraints.unavailableSlots.length > 0 ||
+                      drawerItem.constraints.minChangeoverMin !== null ||
+                      drawerItem.constraints.propsNote ||
+                      drawerItem.constraints.venueNote) && (
+                      <div className="space-y-1.5 rounded-md border bg-muted/20 p-3">
+                        <p className="text-xs font-medium text-muted-foreground">限制与场地条件</p>
+                        {drawerItem.constraints.unavailableSlots.length > 0 && (
+                          <p>不可上场：{drawerItem.constraints.unavailableSlots.join('、')}</p>
+                        )}
+                        {drawerItem.constraints.minChangeoverMin !== null && (
+                          <p>最短换装：{drawerItem.constraints.minChangeoverMin} 分钟</p>
+                        )}
+                        {drawerItem.constraints.propsNote && <p>道具：{drawerItem.constraints.propsNote}</p>}
+                        {drawerItem.constraints.venueNote && <p>场地：{drawerItem.constraints.venueNote}</p>}
                       </div>
                     )}
-                  </div>
-                )}
+                    <div>
+                      <dt className="text-xs text-muted-foreground">备注</dt>
+                      <dd className="mt-0.5 text-pretty">{drawerItem.note || '无'}</dd>
+                    </div>
+                  </dl>
 
-                <div className="flex flex-wrap gap-2 border-t pt-4">
+                  {access.canSeeReviews && (
+                    <div className="space-y-2.5 border-t pt-4">
+                      <p className="text-sm font-medium">评议记录（{drawerItem.reviews.length}）</p>
+                      {drawerItem.reviews.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">暂无投票意见</p>
+                      ) : (
+                        <div className="space-y-2">
+                          {drawerItem.reviews.map((r) => (
+                            <div key={r.userId} className="space-y-1 rounded-md border p-3 text-xs">
+                              <div className="flex items-center gap-2">
+                                <Badge
+                                  variant="outline"
+                                  className={
+                                    r.decision === 'approve'
+                                      ? 'whitespace-nowrap border-success/40 text-success'
+                                      : 'whitespace-nowrap border-destructive/40 text-destructive'
+                                  }
+                                >
+                                  {r.decision === 'approve' ? '赞成' : '反对'}
+                                </Badge>
+                                <span className="font-medium">{r.userName}</span>
+                                <span className="ml-auto tabular-nums text-muted-foreground">{fmtLocal(r.updatedAt)}</span>
+                              </div>
+                              {r.comment && <p className="text-pretty text-muted-foreground">{r.comment}</p>}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 flex-wrap gap-2 border-t bg-background px-5 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
                   {(access.canReview || access.canManageBatch) && (
                     <Button
                       size="sm"
@@ -1087,7 +1180,7 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
                     </>
                   )}
                 </div>
-              </div>
+              </>
             )}
           </SheetContent>
         </Sheet>
@@ -1143,7 +1236,7 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
           }}
         />
 
-        {/* 409 并发编辑冲突并列对比弹窗 */}
+        {/* 409 并发编辑冲突并列对比弹窗（仅此处保留修订号对照） */}
         <FormOverlay
           open={!!conflict}
           onOpenChange={(o) => { if (!o) setConflict(null); }}
@@ -1260,6 +1353,11 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
   // ---------- 列表视图 ----------
   return (
     <div className="space-y-4">
+      {onBackToTools && (
+        <Button variant="ghost" size="sm" className="-ml-2" onClick={onBackToTools}>
+          <ArrowLeft className="size-4" /> 返回全部工具
+        </Button>
+      )}
       <div className="flex items-center justify-between">
         <h3 className="text-balance text-xl font-semibold tracking-tight">舞台报名审核</h3>
         {isStageAdmin && (
@@ -1291,7 +1389,7 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
               key={s.id}
               role="button"
               tabIndex={0}
-              className="flex cursor-pointer items-center justify-between gap-3 rounded-md -mx-2 px-2 py-3.5 transition-colors hover:bg-muted/40"
+              className="flex cursor-pointer items-center justify-between gap-3 py-3.5 transition-colors hover:bg-muted/40"
               onClick={() => updateQuery({ sid: s.id })}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -1304,14 +1402,11 @@ export default function StageSignupTool({ project, members, myPermissions }: Pro
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="text-balance font-medium">{s.name}</p>
                   {s.missingAuditionCount > 0 && (
-                    <Badge variant="warning-soft">缺试演片 {s.missingAuditionCount}</Badge>
+                    <Badge variant="warning-soft" className="whitespace-nowrap">缺试演片 {s.missingAuditionCount}</Badge>
                   )}
                 </div>
                 <p className="text-sm text-muted-foreground tabular-nums">
-                  {fmtLocal(s.startAt, true)} – {endLabel(s.startAt, s.endAt)} ｜ 可用 {s.availableMin} 分钟
-                </p>
-                <p className="text-sm text-muted-foreground tabular-nums">
-                  {s.itemCount} 个节目 · 录用 {s.approvedCount} 个
+                  {fmtLocal(s.startAt, true)} – {endLabel(s.startAt, s.endAt)} · 可用 {s.availableMin} 分钟 · {s.itemCount} 个节目 · 录用 {s.approvedCount} 个
                 </p>
               </div>
               {s.myBatchAccess?.isStageAdmin && (

@@ -291,11 +291,34 @@ export default function SignupTableImportDialog({ open, onOpenChange, base, init
     }
   };
 
+  const sortedPreviewRows = useMemo(() => {
+    if (!preview) return [];
+    const rank: Record<StageSignupImportRow['classification'], number> = {
+      invalid: 0,
+      duplicate_suspect: 1,
+      update: 2,
+      create: 3,
+    };
+    return [...preview.rows].sort((a, b) => rank[a.classification] - rank[b.classification] || a.rowNo - b.rowNo);
+  }, [preview]);
+
+  const selectedCounts = useMemo(() => {
+    if (!preview) return { create: 0, update: 0 };
+    let create = 0;
+    let update = 0;
+    for (const r of preview.rows) {
+      const a = decisions[r.rowNo]?.action;
+      if (a === 'create') create++;
+      else if (a === 'update') update++;
+    }
+    return { create, update };
+  }, [preview, decisions]);
+
   const renderBadge = (r: StageSignupImportRow) => {
-    if (r.classification === 'create') return <Badge variant="default">新增</Badge>;
-    if (r.classification === 'update') return <Badge variant="secondary">更新 {r.matchedCode}</Badge>;
-    if (r.classification === 'duplicate_suspect') return <Badge variant="warning-soft">疑似重复</Badge>;
-    return <Badge variant="destructive">错误</Badge>;
+    if (r.classification === 'create') return <Badge variant="default" className="whitespace-nowrap">新增</Badge>;
+    if (r.classification === 'update') return <Badge variant="secondary" className="whitespace-nowrap">更新 {r.matchedCode}</Badge>;
+    if (r.classification === 'duplicate_suspect') return <Badge variant="warning-soft" className="whitespace-nowrap">疑似重复</Badge>;
+    return <Badge variant="destructive" className="whitespace-nowrap">错误</Badge>;
   };
 
   return (
@@ -306,7 +329,7 @@ export default function SignupTableImportDialog({ open, onOpenChange, base, init
       title="表格粘贴导入与列映射"
       description="从 Excel / WPS / 腾讯文档复制粘贴多行内容，预览分类后再入库。空单元格默认保留原值，且不会覆盖已有票数与录用结论。"
     >
-      <div className="space-y-4">
+      <div className="space-y-3">
         {!preview ? (
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -338,7 +361,7 @@ export default function SignupTableImportDialog({ open, onOpenChange, base, init
             </div>
             <Textarea
               id="import-tsv"
-              rows={7}
+              rows={5}
               placeholder="在此 Ctrl/Cmd+V 粘贴表格…"
               className="font-mono text-xs"
               value={rawText}
@@ -349,16 +372,16 @@ export default function SignupTableImportDialog({ open, onOpenChange, base, init
             />
 
             {maxCols > 0 && (
-              <div className="space-y-2">
-                <p className="text-sm font-medium">
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-muted-foreground">
                   列映射（已识别 {parsedRows.length} 行 / {maxCols} 列）
                 </p>
-                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
                   {Array.from({ length: maxCols }, (_, colIdx) => {
                     const sampleHeader = hasHeader ? (parsedRows[0]?.[colIdx] ?? `第 ${colIdx + 1} 列`) : `第 ${colIdx + 1} 列`;
                     const sampleValue = (hasHeader ? parsedRows[1]?.[colIdx] : parsedRows[0]?.[colIdx]) ?? '';
                     return (
-                      <div key={colIdx} className="space-y-1 rounded-md border p-2">
+                      <div key={colIdx} className="space-y-1 rounded-md border px-2 py-1.5">
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span className="truncate font-medium">{sampleHeader}</span>
                           <span className="truncate text-muted-foreground">{sampleValue}</span>
@@ -369,7 +392,7 @@ export default function SignupTableImportDialog({ open, onOpenChange, base, init
                             setColumnMap((prev) => ({ ...prev, [String(colIdx)]: v as StageSignupImportColumnKey }))
                           }
                         >
-                          <SelectTrigger className="h-8 text-xs">
+                          <SelectTrigger className="h-7 text-xs">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -387,7 +410,7 @@ export default function SignupTableImportDialog({ open, onOpenChange, base, init
               </div>
             )}
 
-            <div className="flex justify-end gap-2">
+            <div className="sticky -bottom-6 -mx-6 flex justify-end gap-2 border-t bg-card/95 px-6 py-3 backdrop-blur-sm">
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
                 取消
               </Button>
@@ -399,11 +422,11 @@ export default function SignupTableImportDialog({ open, onOpenChange, base, init
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 text-sm">
-              <span>共 {preview.summary.total} 行：</span>
-              <Badge variant="default">新增 {preview.summary.create}</Badge>
-              <Badge variant="secondary">更新 {preview.summary.update}</Badge>
-              <Badge variant="warning-soft">疑似重复 {preview.summary.duplicateSuspect}</Badge>
-              <Badge variant="destructive">错误 {preview.summary.invalid}</Badge>
+              <span>共 {preview.summary.total} 行（问题行已置顶）：</span>
+              {preview.summary.invalid > 0 && <Badge variant="destructive" className="whitespace-nowrap">错误 {preview.summary.invalid}</Badge>}
+              {preview.summary.duplicateSuspect > 0 && <Badge variant="warning-soft" className="whitespace-nowrap">疑似重复 {preview.summary.duplicateSuspect}</Badge>}
+              <Badge variant="secondary" className="whitespace-nowrap">更新 {preview.summary.update}</Badge>
+              <Badge variant="default" className="whitespace-nowrap">新增 {preview.summary.create}</Badge>
               {preview.summary.invalid > 0 && (
                 <Button type="button" variant="outline" size="sm" className="ml-auto" onClick={downloadErrorRows}>
                   <Download className="size-3.5" /> 导出错误行 CSV
@@ -411,29 +434,35 @@ export default function SignupTableImportDialog({ open, onOpenChange, base, init
               )}
             </div>
 
-            <div className="max-h-96 overflow-auto rounded-md border">
-              <table className="w-full min-w-[640px] border-separate border-spacing-0 text-xs">
+            <div className="max-h-[22rem] overflow-auto rounded-md border">
+              <table className="w-full min-w-[680px] border-separate border-spacing-0 text-xs">
                 <thead className="sticky top-0 z-10 bg-background">
                   <tr>
-                    <th className="border-b px-2 py-2 text-left font-medium text-muted-foreground">行</th>
-                    <th className="border-b px-2 py-2 text-left font-medium text-muted-foreground">分类</th>
-                    <th className="border-b px-2 py-2 text-left font-medium text-muted-foreground">节目与摘要</th>
-                    <th className="border-b px-2 py-2 text-left font-medium text-muted-foreground">处理方式</th>
+                    <th className="w-10 border-b px-2 py-2 text-left font-medium text-muted-foreground">行</th>
+                    <th className="w-24 min-w-[88px] border-b px-2 py-2 text-left font-medium text-muted-foreground whitespace-nowrap">分类</th>
+                    <th className="border-b px-2 py-2 text-left font-medium text-muted-foreground">节目、对接人与视频</th>
+                    <th className="w-44 border-b px-2 py-2 text-left font-medium text-muted-foreground">处理方式</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {preview.rows.map((r) => {
+                  {sortedPreviewRows.map((r) => {
                     const dec = decisions[r.rowNo] ?? { action: 'skip', clearEmptyFields: [] };
+                    const contactSummary = [r.primaryContact.name, r.primaryContact.contact].filter(Boolean).join(' · ');
                     return (
                       <tr key={r.rowNo} className="align-top">
                         <td className="border-b px-2 py-2 tabular-nums text-muted-foreground">{r.rowNo}</td>
-                        <td className="border-b px-2 py-2 whitespace-nowrap">{renderBadge(r)}</td>
+                        <td className="min-w-[88px] border-b px-2 py-2 whitespace-nowrap">{renderBadge(r)}</td>
                         <td className="border-b px-2 py-2 space-y-1">
                           <p className="font-medium">
                             {r.code ? `[${r.code}] ` : ''}
                             {r.name || '(未填节目名)'}
                             {r.durationMin !== null ? ` · ${r.durationMin} 分` : ''}
                             {r.programType ? ` · ${r.programType}` : ''}
+                          </p>
+                          <p className="text-muted-foreground">
+                            {contactSummary || '未填对接人'}
+                            {' · '}
+                            {r.auditionUrl ? '已填试演链接' : '无试演链接'}
                           </p>
                           {r.errors.length > 0 && (
                             <p className="text-destructive">{r.errors.map((e) => e.message).join('；')}</p>
@@ -472,7 +501,7 @@ export default function SignupTableImportDialog({ open, onOpenChange, base, init
                                 }
                               }}
                             >
-                              <SelectTrigger className="h-8 w-44 text-xs">
+                              <SelectTrigger className="h-7 w-40 text-xs">
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>
@@ -501,7 +530,7 @@ export default function SignupTableImportDialog({ open, onOpenChange, base, init
               </table>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="sticky -bottom-6 -mx-6 flex flex-wrap items-center justify-between gap-2 border-t bg-card/95 px-6 py-3 backdrop-blur-sm">
               <Button type="button" variant="outline" onClick={resetPreview} disabled={applying}>
                 返回修改映射
               </Button>
@@ -509,8 +538,10 @@ export default function SignupTableImportDialog({ open, onOpenChange, base, init
                 <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={applying}>
                   关闭
                 </Button>
-                <Button type="button" disabled={applying} onClick={() => void applyImport()}>
-                  {applying ? '导入中…' : '确认导入所选行'}
+                <Button type="button" disabled={applying || (selectedCounts.create + selectedCounts.update === 0)} onClick={() => void applyImport()}>
+                  {applying
+                    ? '导入中…'
+                    : `确认导入（新增 ${selectedCounts.create} · 更新 ${selectedCounts.update}）`}
                 </Button>
               </div>
             </div>

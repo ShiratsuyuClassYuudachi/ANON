@@ -159,12 +159,12 @@ export default function ToolsTab({ project, members, myPermissions }: Props) {
 
   if (builtin === 'stage-signup') {
     return (
-      <div className="space-y-3">
-        <Button variant="ghost" size="sm" onClick={() => setBuiltin(null)}>
-          <ArrowLeft className="size-4" /> 返回全部工具
-        </Button>
-        <StageSignupTool project={project} members={members} myPermissions={myPermissions} />
-      </div>
+      <StageSignupTool
+        project={project}
+        members={members}
+        myPermissions={myPermissions}
+        onBackToTools={() => setBuiltin(null)}
+      />
     );
   }
 

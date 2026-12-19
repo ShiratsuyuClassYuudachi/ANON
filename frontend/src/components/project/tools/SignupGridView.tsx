@@ -44,16 +44,6 @@ function decisionLabel(it: StageSignupItem) {
   return { label: '待审', variant: 'secondary' as const };
 }
 
-function nextActionLabel(it: StageSignupItem) {
-  if (it.withdrawnAt) return '已撤回';
-  if (it.completeness === 'need_fix') return '催补审核片';
-  if (it.completeness === 'draft_incomplete') return '补试演片';
-  if (it.status === 'approved') return '待排期/收件';
-  if (it.isWaitlist) return '等待空位';
-  if (it.status === 'rejected') return '已归档';
-  return '待审片拍板';
-}
-
 export default function SignupGridView({
   items,
   duplicateIds,
@@ -90,25 +80,31 @@ export default function SignupGridView({
     setSortStatusText(`已按${label}${nextDir === 'asc' ? '升序' : '降序'}排列，共 ${items.length} 条`);
   };
 
-  const renderSortHeader = (key: GridSortKey, label: string, className = '') => {
+  const renderSortButton = (key: GridSortKey, label: string, compact = false) => {
     const active = sortKey === key;
-    const ariaSort = active ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined;
     const Icon = active ? (sortDir === 'asc' ? ArrowUp : ArrowDown) : ArrowUpDown;
+    return (
+      <button
+        type="button"
+        aria-description="可排序"
+        onClick={() => triggerSort(key, label)}
+        className={`flex min-h-9 items-center gap-1 text-left text-xs font-medium outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${compact ? 'rounded px-1.5 py-1 hover:bg-muted' : 'w-full px-3 py-2 hover:bg-muted'} ${active ? 'text-foreground' : 'text-muted-foreground'}`}
+      >
+        <span className="whitespace-nowrap">{label}</span>
+        <Icon className="size-3.5 shrink-0 opacity-70" aria-hidden="true" />
+      </button>
+    );
+  };
+
+  const renderSortHeader = (key: GridSortKey, label: string, className = '') => {
+    const ariaSort = sortKey === key ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined;
     return (
       <th
         scope="col"
         aria-sort={ariaSort}
-        className={`whitespace-nowrap border-b bg-background p-0 text-left font-medium text-muted-foreground ${className}`}
+        className={`sticky top-0 z-20 whitespace-nowrap border-b bg-background p-0 text-left font-medium ${className}`}
       >
-        <button
-          type="button"
-          aria-description="可排序"
-          onClick={() => triggerSort(key, label)}
-          className="flex min-h-10 w-full items-center gap-1 px-3 py-2 text-left text-xs font-medium outline-none hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          <span>{label}</span>
-          <Icon className="size-3.5 shrink-0 opacity-70" aria-hidden="true" />
-        </button>
+        {renderSortButton(key, label)}
       </th>
     );
   };
@@ -199,28 +195,26 @@ export default function SignupGridView({
     const isEditing = editing?.itemId === item.id && editing?.field === field;
     if (isEditing) {
       return (
-        <div className="min-w-28">
-          <Input
-            autoFocus
-            type={field === 'durationMin' ? 'number' : 'text'}
-            min={field === 'durationMin' ? 1 : undefined}
-            max={field === 'durationMin' ? 1440 : undefined}
-            className="h-8 text-sm"
-            value={editing.value}
-            disabled={saving}
-            onChange={(e) => setEditing({ ...editing, value: e.target.value })}
-            onBlur={() => void commitEdit(item)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                void commitEdit(item);
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                setEditing(null);
-              }
-            }}
-          />
-        </div>
+        <Input
+          autoFocus
+          type={field === 'durationMin' ? 'number' : 'text'}
+          min={field === 'durationMin' ? 1 : undefined}
+          max={field === 'durationMin' ? 1440 : undefined}
+          className="h-7 w-full scroll-mt-12 scroll-ml-[300px] scroll-mr-[140px] text-sm"
+          value={editing.value}
+          disabled={saving}
+          onChange={(e) => setEditing({ ...editing, value: e.target.value })}
+          onBlur={() => void commitEdit(item)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void commitEdit(item);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              setEditing(null);
+            }
+          }}
+        />
       );
     }
     return (
@@ -229,15 +223,20 @@ export default function SignupGridView({
         tabIndex={0}
         data-grid-row={rowIdx}
         data-grid-col={colIdx}
-        title={canManageBatch ? '双击或按 Enter 编辑，方向键切换单元格' : undefined}
+        title={canManageBatch ? `${display || ''}（双击或按 Enter 编辑）`.trim() : display || undefined}
         onDoubleClick={() => startEdit(item, field)}
         onKeyDown={(e) => handleCellKeyDown(e, rowIdx, colIdx, item, field)}
-        className={`min-h-7 rounded px-1 py-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring ${canManageBatch ? 'cursor-text hover:bg-muted/60' : ''} ${extraClass}`}
+        className={`min-h-6 scroll-mt-12 scroll-ml-[300px] scroll-mr-[140px] rounded px-1 py-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring ${canManageBatch ? 'cursor-text hover:bg-muted' : ''} ${extraClass}`}
       >
         {display || <span className="text-muted-foreground/60">—</span>}
       </div>
     );
   };
+
+  const nameOrCodeAriaSort =
+    sortKey === 'code' || sortKey === 'name' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined;
+
+  const minWidth = canSeeReviews ? 1188 : 1116;
 
   return (
     <div className="space-y-1.5">
@@ -248,17 +247,33 @@ export default function SignupGridView({
         tabIndex={0}
         role="region"
         aria-labelledby={captionId}
-        className="max-h-[70vh] overflow-auto rounded-lg border outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="max-h-[70vh] overflow-auto border-y outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <table ref={tableRef} className="w-full min-w-[1040px] border-separate border-spacing-0 text-sm">
+        <table
+          ref={tableRef}
+          style={{ width: '100%', minWidth: `${minWidth}px` }}
+          className="table-fixed border-separate border-spacing-0 text-sm"
+        >
           <caption id={captionId} className="sr-only">
             舞台报名总表，支持按列排序、方向键导航与单元格内联编辑
           </caption>
+          <colgroup>
+            <col style={{ width: '44px' }} />
+            <col style={{ width: '248px' }} />
+            <col style={{ width: '80px' }} />
+            <col style={{ width: '76px' }} />
+            <col style={{ width: '158px' }} />
+            <col style={{ width: '76px' }} />
+            <col style={{ width: '156px' }} />
+            {canSeeReviews && <col style={{ width: '72px' }} />}
+            <col />
+            <col style={{ width: '160px' }} />
+          </colgroup>
           <thead className="sticky top-0 z-20 bg-background">
             <tr>
               <th
                 scope="col"
-                className="sticky left-0 z-30 w-10 border-b bg-background px-2 py-2 text-center"
+                className="sticky top-0 left-0 z-30 border-b bg-background px-2 py-2 text-center"
               >
                 <Checkbox
                   checked={allChecked}
@@ -266,37 +281,38 @@ export default function SignupGridView({
                   aria-label="全选当前列表节目"
                 />
               </th>
-              {renderSortHeader('code', '编号', 'sticky left-10 z-30 w-20 bg-background')}
-              {renderSortHeader('name', '节目名', 'sticky left-[120px] z-30 min-w-44 bg-background border-r')}
-              {renderSortHeader('programType', '类型', 'w-20')}
-              {renderSortHeader('durationMin', '时长', 'w-20')}
-              <th scope="col" className="whitespace-nowrap border-b bg-background px-3 py-2 text-left text-xs font-medium text-muted-foreground">
-                报名完整度
+              <th
+                scope="col"
+                aria-sort={nameOrCodeAriaSort}
+                className="sticky top-0 left-[44px] z-30 border-r border-b bg-background px-2 py-0.5 text-left font-medium shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)]"
+              >
+                <div className="flex items-center gap-1">
+                  {renderSortButton('code', '编号', true)}
+                  <span className="text-xs text-muted-foreground/50">/</span>
+                  {renderSortButton('name', '节目名', true)}
+                </div>
               </th>
-              {renderSortHeader('status', '录用状态', 'w-24')}
-              <th scope="col" className="whitespace-nowrap border-b bg-background px-3 py-2 text-left text-xs font-medium text-muted-foreground">
-                正式件 / 排期
-              </th>
-              <th scope="col" className="whitespace-nowrap border-b bg-background px-3 py-2 text-left text-xs font-medium text-muted-foreground">
-                主要对接人
-              </th>
-              {canSeeContacts && (
-                <th scope="col" className="whitespace-nowrap border-b bg-background px-3 py-2 text-left text-xs font-medium text-muted-foreground">
-                  联系方式
-                </th>
-              )}
-              <th scope="col" className="whitespace-nowrap border-b bg-background px-3 py-2 text-left text-xs font-medium text-muted-foreground">
+              {renderSortHeader('programType', '类型')}
+              {renderSortHeader('durationMin', '时长')}
+              {renderSortHeader('status', '状态')}
+              <th scope="col" className="sticky top-0 z-20 whitespace-nowrap border-b bg-background px-3 py-2 text-left text-xs font-medium text-muted-foreground">
                 试演片
               </th>
+              <th scope="col" className="sticky top-0 z-20 whitespace-nowrap border-b bg-background px-3 py-2 text-left text-xs font-medium text-muted-foreground">
+                主要对接人
+              </th>
               {canSeeReviews && (
-                <th scope="col" className="whitespace-nowrap border-b bg-background px-3 py-2 text-left text-xs font-medium text-muted-foreground">
-                  评议票数
+                <th scope="col" className="sticky top-0 z-20 whitespace-nowrap border-b bg-background px-2 py-2 text-left text-xs font-medium text-muted-foreground">
+                  票数
                 </th>
               )}
-              <th scope="col" className="whitespace-nowrap border-b bg-background px-3 py-2 text-left text-xs font-medium text-muted-foreground">
-                备注 / 下一步
+              <th scope="col" className="sticky top-0 z-20 whitespace-nowrap border-b bg-background px-3 py-2 text-left text-xs font-medium text-muted-foreground">
+                备注
               </th>
-              <th scope="col" className="whitespace-nowrap border-b bg-background px-3 py-2 text-right text-xs font-medium text-muted-foreground">
+              <th
+                scope="col"
+                className="sticky top-0 right-0 z-30 whitespace-nowrap border-l border-b bg-background px-3 py-2 text-right text-xs font-medium text-muted-foreground shadow-[-2px_0_6px_-2px_rgba(0,0,0,0.08)]"
+              >
                 操作
               </th>
             </tr>
@@ -311,8 +327,8 @@ export default function SignupGridView({
               const isDup = duplicateIds.has(it.id);
 
               return (
-                <tr key={it.id} className="group hover:bg-muted/30">
-                  <td className="sticky left-0 z-10 border-b bg-background px-2 py-2.5 text-center group-hover:bg-muted/30">
+                <tr key={it.id} className="group bg-background hover:bg-muted">
+                  <td className="sticky left-0 z-10 border-b bg-background px-2 py-2.5 text-center group-hover:bg-muted">
                     <Checkbox
                       checked={checked.has(it.id)}
                       onCheckedChange={(v) => onToggleChecked(it.id, v === true)}
@@ -321,63 +337,62 @@ export default function SignupGridView({
                   </td>
                   <th
                     scope="row"
-                    className="sticky left-10 z-10 whitespace-nowrap border-b bg-background px-3 py-2.5 text-left font-mono text-xs font-medium text-muted-foreground group-hover:bg-muted/30"
+                    className="sticky left-[44px] z-10 border-r border-b bg-background px-2 py-2 text-left font-normal shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] group-hover:bg-muted"
                   >
-                    {it.code || '待编'}
-                  </th>
-                  <td className="sticky left-[120px] z-10 min-w-44 max-w-60 border-r border-b bg-background px-2 py-2 font-medium group-hover:bg-muted/30">
-                    <div className="flex items-center gap-1.5">
-                      <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                        {it.code || '待编'}
+                      </span>
+                      <div className="min-w-0 flex-1 font-medium">
                         {renderEditableCell(it, rowIdx, 'name', it.name, 'truncate')}
                       </div>
                       {isDup && (
-                        <Badge variant="warning-soft" className="shrink-0">
+                        <Badge variant="warning-soft" className="shrink-0 whitespace-nowrap">
                           撞名
                         </Badge>
                       )}
                     </div>
+                  </th>
+                  <td className="border-b px-2 py-2">
+                    {renderEditableCell(it, rowIdx, 'programType', it.programType, 'truncate')}
                   </td>
-                  <td className="whitespace-nowrap border-b px-2 py-2">
-                    {renderEditableCell(it, rowIdx, 'programType', it.programType)}
+                  <td className="border-b px-2 py-2 tabular-nums">
+                    {renderEditableCell(it, rowIdx, 'durationMin', `${it.durationMin} 分`, 'whitespace-nowrap')}
                   </td>
-                  <td className="whitespace-nowrap border-b px-2 py-2 tabular-nums">
-                    {renderEditableCell(it, rowIdx, 'durationMin', `${it.durationMin} 分`)}
+                  <td className="border-b px-3 py-2">
+                    <div className="flex flex-nowrap items-center gap-1.5">
+                      <Badge variant={dec.variant} className="shrink-0 whitespace-nowrap">
+                        {dec.label}
+                      </Badge>
+                      <Badge variant={comp.variant} className="shrink-0 whitespace-nowrap">
+                        {comp.label}
+                      </Badge>
+                    </div>
                   </td>
-                  <td className="whitespace-nowrap border-b px-3 py-2.5">
-                    <Badge variant={comp.variant}>{comp.label}</Badge>
-                  </td>
-                  <td className="whitespace-nowrap border-b px-3 py-2.5">
-                    <Badge variant={dec.variant}>{dec.label}</Badge>
-                  </td>
-                  <td className="whitespace-nowrap border-b px-3 py-2.5 text-xs text-muted-foreground">
-                    <span>{it.status === 'approved' && !it.withdrawnAt ? '待收' : '未开放'}</span>
-                    <span className="mx-1">·</span>
-                    <span>未排</span>
-                  </td>
-                  <td className="whitespace-nowrap border-b px-2 py-2">
-                    {renderEditableCell(it, rowIdx, 'primaryContactName', it.primaryContact.name)}
-                  </td>
-                  {canSeeContacts && (
-                    <td className="whitespace-nowrap border-b px-2 py-2">
-                      {renderEditableCell(it, rowIdx, 'primaryContact', it.primaryContact.contact, 'font-mono text-xs')}
-                    </td>
-                  )}
-                  <td className="whitespace-nowrap border-b px-3 py-2.5 text-xs">
+                  <td className="whitespace-nowrap border-b px-3 py-2 text-xs">
                     {it.auditionUrl ? (
                       <a
                         href={it.auditionUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-primary hover:underline"
+                        className="inline-flex items-center gap-1 whitespace-nowrap text-primary hover:underline"
                       >
-                        <ExternalLink className="size-3" /> 查看
+                        <ExternalLink className="size-3 shrink-0" /> 查看
                       </a>
                     ) : (
                       <span className="text-muted-foreground">未提交</span>
                     )}
                   </td>
+                  <td className="border-b px-2 py-1.5">
+                    <div className="min-w-0 space-y-0.5">
+                      {renderEditableCell(it, rowIdx, 'primaryContactName', it.primaryContact.name, 'truncate text-sm')}
+                      {canSeeContacts && (
+                        renderEditableCell(it, rowIdx, 'primaryContact', it.primaryContact.contact, 'truncate font-mono text-[11px] text-muted-foreground')
+                      )}
+                    </div>
+                  </td>
                   {canSeeReviews && (
-                    <td className="whitespace-nowrap border-b px-3 py-2.5 text-xs tabular-nums">
+                    <td className="whitespace-nowrap border-b px-2 py-2 text-xs tabular-nums">
                       {it.reviews.length > 0 ? (
                         <span>
                           <span className="text-success">+{approveVotes}</span>
@@ -389,18 +404,27 @@ export default function SignupGridView({
                       )}
                     </td>
                   )}
-                  <td className="max-w-52 border-b px-2 py-2 text-xs">
+                  <td className="border-b px-2 py-2 text-xs text-muted-foreground">
                     {renderEditableCell(it, rowIdx, 'note', it.note, 'truncate')}
-                    <p className="px-1 text-[11px] text-muted-foreground">{nextActionLabel(it)}</p>
                   </td>
-                  <td className="whitespace-nowrap border-b px-3 py-2 text-right">
+                  <td className="sticky right-0 z-10 whitespace-nowrap border-l border-b bg-background px-2 py-2 text-right shadow-[-2px_0_6px_-2px_rgba(0,0,0,0.08)] group-hover:bg-muted">
                     <div className="inline-flex items-center gap-1">
                       {canReview && (
-                        <Button variant="outline" size="sm" onClick={() => onOpenReview(it)}>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2 text-xs"
+                          onClick={() => onOpenReview(it)}
+                        >
                           <Vote className="size-3.5" /> {myVoted ? '改投' : '投票'}
                         </Button>
                       )}
-                      <Button variant="ghost" size="sm" onClick={() => onOpenDetail(it)}>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        onClick={() => onOpenDetail(it)}
+                      >
                         <PanelRightOpen className="size-3.5" /> 详情
                       </Button>
                     </div>
@@ -413,7 +437,7 @@ export default function SignupGridView({
       </div>
       {canManageBatch && (
         <p className="text-xs text-muted-foreground">
-          提示：方向键可在单元格间移动，双击或按 Enter 直接内联编辑；在页面空白处粘贴 Excel/WPS 表格可直达导入预览。
+          提示：方向键在单元格间移动，双击或按 Enter 直接内联编辑；在页面空白处粘贴 Excel/WPS 表格可直达导入预览。
         </p>
       )}
     </div>

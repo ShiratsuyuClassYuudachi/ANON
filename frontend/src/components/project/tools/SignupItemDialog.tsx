@@ -197,28 +197,43 @@ export default function SignupItemDialog({
           </Button>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <Label htmlFor="signup-item-slots">不可上场时段</Label>
-            <Input id="signup-item-slots" placeholder="如 10:00-10:30" value={unavailableSlots} onChange={(e) => setUnavailableSlots(e.target.value)} />
+        <details
+          key={`${item?.id ?? 'new'}-${open}`}
+          open={Boolean(
+            item &&
+              (item.constraints.unavailableSlots.length > 0 ||
+                item.constraints.minChangeoverMin !== null ||
+                item.constraints.propsNote ||
+                item.constraints.venueNote),
+          )}
+          className="rounded-md border px-3 py-2"
+        >
+          <summary className="cursor-pointer select-none text-sm font-medium text-muted-foreground hover:text-foreground">
+            时间与场地限制（选填）
+          </summary>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="signup-item-slots">不可上场时段</Label>
+              <Input id="signup-item-slots" placeholder="如 10:00-10:30" value={unavailableSlots} onChange={(e) => setUnavailableSlots(e.target.value)} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="signup-item-changeover">最短换装间隔（分钟）</Label>
+              <Input id="signup-item-changeover" type="number" min={0} max={1440} value={minChangeoverMin} onChange={(e) => setMinChangeoverMin(e.target.value)} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="signup-item-props">道具说明</Label>
+              <Input id="signup-item-props" value={propsNote} onChange={(e) => setPropsNote(e.target.value)} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="signup-item-venue">场地需求</Label>
+              <Input id="signup-item-venue" value={venueNote} onChange={(e) => setVenueNote(e.target.value)} />
+            </div>
           </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="signup-item-changeover">最短换装间隔（分钟）</Label>
-            <Input id="signup-item-changeover" type="number" min={0} max={1440} value={minChangeoverMin} onChange={(e) => setMinChangeoverMin(e.target.value)} />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="signup-item-props">道具说明</Label>
-            <Input id="signup-item-props" value={propsNote} onChange={(e) => setPropsNote(e.target.value)} />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="signup-item-venue">场地需求</Label>
-            <Input id="signup-item-venue" value={venueNote} onChange={(e) => setVenueNote(e.target.value)} />
-          </div>
-        </div>
+        </details>
 
         <div className="space-y-1.5">
           <Label htmlFor="signup-item-note">备注</Label>
-          <Textarea id="signup-item-note" value={note} onChange={(e) => setNote(e.target.value)} />
+          <Textarea id="signup-item-note" rows={2} value={note} onChange={(e) => setNote(e.target.value)} />
         </div>
 
         <Button type="submit" className="w-full" disabled={submitting}>
