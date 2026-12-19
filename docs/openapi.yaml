@@ -3234,7 +3234,7 @@ paths:
     post:
       tags: [财务]
       summary: 新建账目
-      description: 需 finance:manage 或 finance:add 权限。金额以元提交（最多两位小数），服务端转换为整数分。付款人支持账号或未归档人员档案。支出可计入公款池或指定人员均摊。
+      description: 需 finance:manage 或 finance:add，登录用户也可凭 project:manage 操作。金额以元提交（最多两位小数），服务端转换为整数分。付款人支持账号或未归档人员档案。须提供 payer 或 payerUserId。支出支持公款池、指定均摊、按权重或按具体金额分摊。
       parameters:
         - name: id
           in: path
@@ -3247,11 +3247,16 @@ paths:
             schema:
               type: object
               required: [type, amount]
+              anyOf:
+                - required: [payer]
+                - required: [payerUserId]
               properties:
                 type: { type: string, enum: [income, expense] }
                 amount:
-                  type: number
-                  description: 金额（元，必须为正，最多两位小数；也接受数字字符串）
+                  oneOf:
+                    - { type: number }
+                    - { type: string }
+                  description: 金额（元，必须为正，最多两位小数）
                 note: { type: string }
                 payer: { $ref: '#/components/schemas/PersonRef' }
                 allocation: { $ref: '#/components/schemas/TransactionAllocation' }
@@ -3261,11 +3266,14 @@ paths:
                 splitAmong:
                   type: array
                   items: { type: string }
-                  description: 参与平摊人 userId 列表；缺省或空数组表示全体成员
+                  description: 兼容字段，按账号列表均摊。未传 allocation 时，缺省或空数组表示公款池
           multipart/form-data:
             schema:
               type: object
               required: [type, amount]
+              anyOf:
+                - required: [payer]
+                - required: [payerUserId]
               properties:
                 type: { type: string, enum: [income, expense] }
                 amount: { type: string, description: 金额（元，必须为正，最多两位小数） }
@@ -3552,7 +3560,7 @@ paths:
     get:
       tags: [财务]
       summary: 导出账目 CSV
-      description: transactions（默认）导出 7 列收支明细，含分摊方式与指定分摊的本人承担额。settlement 导出 12 列逐人结算拆解及公款汇总。按人员筛选或导出结算需严格 finance:manage。未参与公款池的人员仅匹配其实际收付款及指定分摊。
+      description: transactions（默认）导出 7 列收支明细，含分摊方式与指定分摊的本人承担额。settlement 导出 12 列逐人结算拆解及公款汇总。仅有 project:manage 的登录用户可导出全部收支明细。按人员筛选或导出结算需严格 finance:manage。筛选后的结算表仍包含项目公款汇总。未参与公款池的人员仅匹配其实际收付款及指定分摊。
       parameters:
         - name: id
           in: path
@@ -3601,7 +3609,7 @@ paths:
     patch:
       tags: [财务]
       summary: 编辑账目
-      description: 需 finance:manage 或 finance:add 权限。财务管理者可改任意账目；finance:add 记账者仅能改自己添加的账目，改他人账目返回 403。未提交字段保持原值，附件继续保留。指定金额分摊改总额时须同步给出与新总额相等的 allocation。支出转收入清除分摊，收入转支出默认计入公款池。payer 与 payerUserId 须一致，allocation 与 splitAmong 互斥。
+      description: 需 finance:manage 或 finance:add，登录用户也可凭 project:manage 操作。财务管理者可改任意账目；finance:add 记账者仅能改自己添加的账目，改他人账目返回 403。未提交字段保持原值，附件继续保留。指定金额分摊改总额时须同步给出与新总额相等的 allocation。支出转收入清除分摊，收入转支出默认计入公款池。payer 与 payerUserId 须一致，allocation 与 splitAmong 互斥。
       parameters:
         - name: id
           in: path
@@ -3670,7 +3678,7 @@ paths:
     delete:
       tags: [财务]
       summary: 删除账目
-      description: 需 finance:manage 或 finance:add 权限。财务管理者可删任意账目；finance:add 记账者仅能删自己添加的账目，删他人账目返回 403。
+      description: 需 finance:manage 或 finance:add，登录用户也可凭 project:manage 操作。财务管理者可删任意账目；finance:add 记账者仅能删自己添加的账目，删他人账目返回 403。
       parameters:
         - name: id
           in: path
@@ -8418,7 +8426,7 @@ paths:
     post:
       tags: [ 项目成员 ]
       summary: 将成员档案关联已入项账号
-      description: 需 member:manage 或 project:manage。目标账号必须已加入本项目；保留岗位、联系方式、任务和现场状态。存在财务历史时须提交 confirmFinanceMerge=true。重复关联同一账号幂等，改绑其他账号返回 409。原任务保留档案引用，实时解析到账号；重复指派按同一人合并。
+      description: 需 member:manage 或 project:manage。目标账号必须已加入本项目；保留岗位、联系方式、任务和现场状态。档案存在历史交易或显式分账规则时首次关联须提交 confirmFinanceMerge=true。重复关联同一账号幂等，改绑其他账号返回 409。原任务保留档案引用，实时解析到账号；重复指派按同一人合并。
       parameters:
         - name: id
           in: path
@@ -9292,7 +9300,7 @@ components:
             finance:
               type: object
               nullable: true
-              description: 无财务权限点（finance:manage/finance:add）时为 null
+              description: 缺少 project:manage、finance:manage 和 finance:add 时为 null
               required: [ticketIncomeCents, incomeCents, expenseCents, profitCents]
               properties:
                 ticketIncomeCents: { type: integer, description: 金额单位分 }

@@ -220,13 +220,13 @@ interface FileMeta { id: string; filename: string; mime: string; size: number }
 - **DELETE /api/projects/:id/external-members/:memberId/invitation**（member:manage + `rejectApiKey`）
   撤销当前有效专属邀请。
 - **GET /api/projects/:id/external-members/:memberId/link-check**（member:manage）
-  手动关联前检查该档案是否存在历史财务交易（仅返布尔与笔数，不泄露金额与分账明细），供前端二次确认。
+  返回 `{ hasFinanceHistory, txCount, hasExplicitFinanceRule }`。档案有历史交易或显式规则时，首次手动关联必须传 `confirmFinanceMerge: true`。
 - **POST /api/projects/:id/external-members/:memberId/link**（member:manage）
   请求 `{ userId: string, confirmFinanceMerge?: boolean }` → 200 `{ externalMember: ExternalMember }`；目标账号必须已加入本项目，复用统一单文档 CAS 绑定状态机；重复关联同账号幂等，改绑他人返回 409。
 - **GET /api/projects/:id/work-sheet/external/:memberId**（`work:manage` 或 `project:manage`）
   返回该档案的任务单（已关联档案返回目标账号合并后的任务单）。
 
-混合指派与覆盖：待办 `assigneeIds` / `externalAssigneeIds`、现场模块同名字段、实物 `responsibleExternalMemberId`（与 `responsibleId` 互斥，列表 `GET /api/projects/:id/physical/items` 支持按负责人归并筛选）及财务付款人 `payerExternalMemberId` / `allocation`（`pool` / `equal` + `schemaVersion: 2`）均支持混合身份；账号绑定后历史份额先按原明细算分再归并，离项保留债权债务。
+混合指派与覆盖：待办 `assigneeIds` / `externalAssigneeIds`、现场模块同名字段、实物 `responsibleExternalMemberId`（与 `responsibleId` 互斥，列表 `GET /api/projects/:id/physical/items` 支持按负责人归并筛选）及财务付款人 `payer` 与分摊 `allocation`（公款池、均摊、权重或具体金额）均支持混合身份；账号绑定后历史份额先按原明细算分再归并，离项保留债权债务。
 
 ### 邀请
 
@@ -458,7 +458,7 @@ interface AnnouncementItem {
 
 ## 工作台仪表盘
 
-挂载于 `/api/projects/:id/dashboard`，需项目成员身份。汇总按权限裁剪：无财务权限点（`finance:manage`/`finance:add`）时 `summary.modules.finance` 为 `null`。
+挂载于 `/api/projects/:id/dashboard`，需项目成员身份。汇总按权限裁剪：缺少 `project:manage`、`finance:manage` 和 `finance:add` 三项权限时 `summary.modules.finance` 为 `null`。
 
 ```ts
 interface DashboardSummary {
@@ -644,63 +644,47 @@ QQ 开放平台事件回调入口。管理端配置回调地址 `https://<域名
 均挂载在 `/api/projects/:id/finance`，需项目成员身份（超管不受限）。
 金额在接口内部一律为**整数分**（`amountCents` / `ticketPriceCents`）；创建/编辑时以元（最多两位小数）提交，服务端转换为分。
 
-权限分两级：
+### 权限与数据类型
 
-- **财务管理者**（`finance:manage` 或 `project:manage`）：可查看/导出/修改全部账目与项目级汇总（盈亏、按人净额、建议转账），可设置门票。
-- **记账者**（`finance:add`）：仅可添加账目，且只能看到、修改、删除**自己添加**的账目（`createdBy` = 本人）；看不到项目级汇总（`summary` 为 `null`）；无导出权限。
+- `finance:manage` 可管理全部账目与门票、配置规则、试算及导出结算。API 密钥须同时具有对应 scope 和持有者的实时权限。
+- 仅有 `project:manage` 的登录用户可管理全部账目和门票，导出未筛选的收支明细。该放行范围不适用于 API 密钥。
+- `finance:add` 可记账和管理本人创建的账目。凭证仅向持有财务管理权限的登录用户或账目创建者展示。
 
-### 数据类型
+完整响应字段见 [OpenAPI](openapi.yaml) 的 `TransactionItem`、`FinanceSummaryV2` 与 `FinanceRuleSetView`。
 
-```ts
-interface TxUser { userId: string; name: string }
-interface TransactionItem {
-  id: string; type: 'income' | 'expense'; amountCents: number; note: string;
-  payer: TxUser;                 // 支出=付款人；收入=收款人
-  splitAmong: TxUser[];          // 参与平摊人，空数组 = 全体成员
-  createdBy: string; createdByName: string; createdAt: string;
-  attachments: { id: string; filename: string }[];
-}
-interface FinanceSummary {
-  ticketPriceCents: number; ticketCount: number;   // 旧单票字段（多票种保存时清零）
-  ticketTypes: { name: string; priceCents: number; count: number }[];
-  ticketIncomeCents: number;     // = Σ(票种 priceCents × count) + ticketPriceCents × ticketCount
-  incomeCents: number;           // 记账收入（不含门票）
-  expenseCents: number;          // 全部记账支出
-  profitCents: number;           // = ticketIncomeCents + incomeCents − expenseCents
-  perUser: { userId: string; name: string; netCents: number }[];   // 覆盖全体项目成员
-  settlement: { from: TxUser; to: TxUser; amountCents: number }[];
-}
-```
+- `schemaVersion: 2` 账目使用 `payer` 表示付款人或收款人。人员引用为 `{ kind: 'user' | 'external', id }`，响应另含显示名和人员状态。
+- 收入的 `allocation` 为 `null`。支出使用 `{ mode, entries }`。公款池 `pool` 的明细为空。指定均摊 `equal` 每项提供 `person`，按权重 `weighted` 加传 `weightUnits`（10000 表示 1 份），按金额 `amount` 加传 `amountCents`（每人至少 1 分，合计必须等于总金额）。
+- 旧响应字段 `splitAmong` 在纯账号均摊时为账号数组，收入和公款池为 `[]`，其余情况为 `null`。新客户端应读取 `allocation`。
 
 ### 净额与建议转账口径
 
 - 门票收入视为项目公款，不挂在任何成员名下
-- expense 由付款人垫付（净额 +金额）；`splitAmong` 非空时仅在平摊人之间均摊（净额 −份额）
+- expense 由付款人垫付（净额 +金额）；指定分摊的支出按各自份额扣减净额，不再计入公款支出
 - income 视为付款人代收款（净额 −金额）
 - 公款池扣除刚性固定补贴后的可分配盈亏 `R = 门票 + 记账收入 − 公款支出 − 总固定补贴`
 - 盈利按参与分账成员的 4 位小数定点权重经对称最大余数法精确到分分配；亏损先排除「不承担亏损」成员，再对「亏损上限」成员执行精确整数交叉乘水填充分配，超出全部担亏能力的亏损按原始参与权重回退分摊并标记预警
-- 严守资金守恒 `Σ N_i + unallocatedCents = T`，并分离输出成员间最简转账、当前可执行公款拨付、待筹资应付（资金缺口）与需缴回项目公款
+- 严守资金守恒 `Σ N_i + unallocatedCents = T`，并分离输出成员间转账、当前可执行公款拨付、待筹资应付（资金缺口）与需缴回项目公款
 
 ### GET /api/projects/:id/finance
 
 账目列表 + 汇总（任一项目成员）。
 - 严格 `finance:manage`（超管与显式含该权限/scope 者）：返回全部账目及完整结算（含 `perPerson`/`perUser` 拆解、转账、公款拨付、待筹资应付、超限预警与规则冲突提示）；
-- 仅 `project:manage`（无 `finance:manage`）：返回全部账目与基础经营指标（门票/收入/支出/经营结余），不返回逐人净额与转账/拨付；
+- 仅 `project:manage` 的登录用户（无 `finance:manage`）：返回全部账目与基础经营指标（门票/收入/支出/经营结余），不返回逐人净额与转账/拨付；
 - 仅 `finance:add`：仅见自己添加的账目，`summary` 为 `null`。
 
-### POST /api/projects/:id/finance（finance:manage 或 finance:add）
+### POST /api/projects/:id/finance（需要记账或管理权限）
 
-新建账目（支持 JSON 与 `multipart/form-data` + 最多 10 个凭证附件）。支持付款人双身份（`payerUserId` / `payerExternalMemberId`）及结构化分摊 `allocation: { mode: 'pool'|'equal'|'weighted'|'amount', entries }`（兼容旧 `splitAmong`）；响应带 `schemaVersion: 2`。
+新建账目（支持 JSON 与 `multipart/form-data` + 最多 10 个凭证附件）。必须提供 `payer` 或兼容字段 `payerUserId`，表单上传时将 `payer` 和 `allocation` 编码为 JSON 字符串。支持账号与档案混合选择及结构化分摊 `allocation: { mode: 'pool'|'equal'|'weighted'|'amount', entries }`（兼容旧 `splitAmong`）；响应带 `schemaVersion: 2`。
 
-### PATCH /api/projects/:id/finance/:txId（finance:manage 或 finance:add）
+### PATCH /api/projects/:id/finance/:txId（需要记账或管理权限）
 
-编辑账目（JSON，字段均可选，支持修改金额、备注、付款人及 `allocation`）。旧 `splitAmong` 遇非均摊 `allocation` 返回 409 `legacy_split_conflict`；新 `allocation.entries` 重复身份返回 400 `duplicate_split_person`；指定金额模式修改总金额须同步校验明细之和等于总额；应用层对合并后完整交易执行跨字段校验。
+编辑账目（JSON，字段均可选，支持修改金额、备注、付款人及 `allocation`）。旧 `splitAmong` 编辑权重或具体金额分摊返回 409 `legacy_split_conflict`，编辑含档案的均摊返回 409 `legacy_allocation_incompatible`；新 `allocation.entries` 重复身份返回 400 `duplicate_split_person`；指定金额模式修改总金额须同步校验明细之和等于总额；应用层对合并后完整交易执行跨字段校验。
 
-### DELETE /api/projects/:id/finance/:txId（finance:manage 或 finance:add）
+### DELETE /api/projects/:id/finance/:txId（需要记账或管理权限）
 
 删除账目并同步清理关联的 `finance_attachment` 凭证文件与对象存储（失败进入可重试清理队列）。
 
-### PATCH /api/projects/:id/finance/ticket（finance:manage）
+### PATCH /api/projects/:id/finance/ticket（需要管理权限）
 
 设置多票种（0~20 个）或兼容旧单票格式，实时计入汇总。
 
@@ -710,7 +694,7 @@ interface FinanceSummary {
 
 ### PUT /api/projects/:id/finance/rules（严格 `finance:manage`）
 
-带 `expectedRevision` 单文档 CAS 保存全员分账规则（并发冲突返回 409 `rule_revision_conflict`）；服务端与旧规则逐项对比，仅实质变更或显式标记的条目置 `source: 'explicit'`。
+带 `expectedRevision` 保存提交的规则，未提交的人员保持原配置（并发冲突返回 409 `rule_revision_conflict`）；服务端与旧规则逐项对比，仅实质变更或显式标记的条目置 `source: 'explicit'`。
 
 ### POST /api/projects/:id/finance/preview（严格 `finance:manage`）
 
@@ -720,9 +704,9 @@ interface FinanceSummary {
 
 带 `expectedRevision` 单文档 CAS 逐项解决账号绑定产生的显式规则冲突（选择保留账号规则或档案规则）。
 
-### GET /api/projects/:id/finance/export（严格 `finance:manage`）
+### GET /api/projects/:id/finance/export
 
-支持 `scope=transactions`（默认，按 `userId` 或 `externalMemberId` 导出相关账目与分摊明细，排除不参与公款池者的无关公款交易）与 `scope=settlement`（导出全员结算拆解表）。响应为 UTF-8 带 BOM 的 CSV，内置表格公式注入防护。
+`scope=transactions`（默认）导出收支明细，`scope=settlement` 导出结算拆解表。按人员筛选用 `personKind=user|external` 和 `personId`，兼容 `userId`。人员筛选及结算导出均需严格 `finance:manage`。结算表过滤后仍含项目公款汇总。响应为 UTF-8 带 BOM 的 CSV，内置表格公式注入防护。
 
 ---
 

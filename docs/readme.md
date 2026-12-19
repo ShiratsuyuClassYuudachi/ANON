@@ -75,6 +75,10 @@ docker compose -f docker-compose.prod.yml up -d --build
 | `ferretdb` + `postgres` | **默认内嵌数据库**：FerretDB v2 提供 MongoDB 协议，PostgreSQL 17（DocumentDB 扩展）落盘，不暴露宿主机端口 | 数据卷 `pg-data`；在根 `.env` 设置 `MONGO_URI` 即优先连接外接 MongoDB，此时可注释或不启动这两个服务 |
 | `minio` | **默认内嵌对象存储**：S3 兼容 API（编排内 `:9000`），上传文件与 WebP 预览图默认存入此处（桶不存在自动创建） | 数据卷 `minio-data`；根 `.env` 覆盖 `S3_*` 可改连阿里云 OSS / AWS S3 / R2；设 `S3_ENDPOINT=` 为空则回退本地磁盘 `uploads-data`（历史本地文件与 S3 对象支持混合读取） |
 
+### 财务分账版本升级
+
+前后端一起重建，无需添加环境变量。旧账的 `splitAmong` 仍可读取，空名单计入公款池。项目规则保存在 `FinanceRuleSet`，备份时与账目、人员档案一并保留。上线后用有 `finance:manage` 的账号打开「财务 → 分账规则」，点「试算对比」检查净额，再核对结算 CSV。仅有项目管理权限的账号看不到规则入口。
+
 ### 常用运维命令
 
 ```bash
