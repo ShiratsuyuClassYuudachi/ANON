@@ -1,8 +1,9 @@
+import { defaultRule } from './financeRuleLogic';
 import { encryptWithPassphrase } from '../crypto';
 import type { Db, DbProject, DbStage, DbUser } from './types';
 
 /** 种子结构版本：变更时递增，旧会话数据自动作废重种，防 schema 漂移 */
-export const DB_VERSION = 10;
+export const DB_VERSION = 11;
 
 // 种子数据：全部日期相对构建时刻（new Date()）计算，保证演示站任何时候打开都「正在进行中」。
 
@@ -264,6 +265,17 @@ export async function buildSeed(): Promise<Db> {
     { id: 'tx-09', projectId: 'p-demo', type: 'expense', amountCents: 8000, note: 'POS 机租赁', payerUserId: 'u-04', splitAmong: [], createdBy: 'u-04', createdAt: rel(-2), attachments: [] },
   ];
 
+  transactions[5].allocation = { mode: 'weighted', entries: [
+    { person: { kind: 'user', id: 'u-01' }, weightUnits: 10_000 },
+    { person: { kind: 'user', id: 'u-04' }, weightUnits: 20_000 },
+  ] };
+  transactions[5].splitAmong = [];
+  transactions[7].allocation = { mode: 'amount', entries: [
+    { person: { kind: 'user', id: 'u-03' }, amountCents: 21_000 },
+    { person: { kind: 'user', id: 'u-demo' }, amountCents: 15_000 },
+  ] };
+  transactions[7].splitAmong = [];
+
   const resourceTypes: Db['resourceTypes'] = [
     { id: 'rt-1', projectId: 'p-demo', name: '视觉设计', parentId: null, visibility: { userIds: [], roleNames: [] }, createdAt: rel(-16) },
     { id: 'rt-2', projectId: 'p-demo', name: '场地资料', parentId: null, visibility: { userIds: [], roleNames: [] }, createdAt: rel(-16) },
@@ -519,6 +531,17 @@ export async function buildSeed(): Promise<Db> {
     version: DB_VERSION,
     currentUserId: 'u-demo',
     batchReceipts: {},
+    financeRules: { 'p-demo': {
+      revision: 1, mergedExternalIds: [], conflicts: [], rules: [
+        ...memberships.filter((m) => m.projectId === 'p-demo').map((m) => ({
+          ...defaultRule(true), person: { kind: 'user' as const, id: m.userId }, source: 'explicit' as const, updatedAt: rel(-1),
+          ...(m.userId === 'u-demo' ? { lossMode: 'exempt' as const } :
+            { lossMode: 'capped' as const, lossCapCents: 5_000, weightUnits: 20_000 }),
+        })),
+        { ...defaultRule(false), person: { kind: 'external', id: 'ext-01' }, source: 'explicit',
+          updatedAt: rel(-1), subsidyCents: 1_200_000 },
+      ],
+    } },
     users,
     projects: [p1, p2],
     memberships,

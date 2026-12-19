@@ -147,6 +147,12 @@ if (process.argv.includes('--list')) {
 const here = dirname(fileURLToPath(import.meta.url));
 const yamlPath = resolve(here, '../../docs/openapi.yaml');
 const specOps = specOperations(yamlPath);
+// 新增财务操作沿已有挂载表自动发现，重复路径声明也应使校验失败。
+const duplicate = specOps.filter((operation, index) => specOps.indexOf(operation) !== index);
+if (duplicate.length) {
+  console.error(`duplicate spec operations: ${[...new Set(duplicate)].join(', ')}`);
+  process.exit(1);
+}
 const specSet = new Set(specOps);
 const appSet = new Set(appOps);
 

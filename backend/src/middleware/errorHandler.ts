@@ -1,9 +1,14 @@
+import { FinanceOverflowError } from '../services/financeKernel';
 import type { NextFunction, Request, Response } from 'express';
 import { Error as MongooseError } from 'mongoose';
 import { MulterError } from 'multer';
 import { AppError } from '../utils/errors';
 
 export function errorHandler(err: unknown, req: Request, res: Response, _next: NextFunction) {
+  if (err instanceof FinanceOverflowError) {
+    res.status(422).json({ error: { code: 'finance_amount_overflow', message: err.message } });
+    return;
+  }
   if (err instanceof AppError) {
     res.status(err.status).json({ error: { code: err.code, message: err.message } });
     return;

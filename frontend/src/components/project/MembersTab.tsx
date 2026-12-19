@@ -22,6 +22,7 @@ interface Props {
 
 type Profile = { name: string; roleName: string; duty: string; contacts: User['contacts'] };
 type BatchRow = Profile & { row: number; error?: string };
+const financeLabel = { pool: '参与公款池', excluded: '不参与公款池', subsidy_only: '仅领补贴', conflict: '分账规则待核对' };
 const statusLabel: Record<PersonStatus, string> = {
   bound: '已绑定', unbound: '未绑定', pending: '待加入', archived: '已归档', left: '已离项',
 };
@@ -55,6 +56,7 @@ export default function MembersTab({ project, people, grantableRoles, myPermissi
   const [hours, setHours] = useState('72');
   const [url, setUrl] = useState('');
   const [txCount, setTxCount] = useState(0);
+  const [explicitRule, setExplicitRule] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [remove, setRemove] = useState<PersonRosterItem | null>(null);
   const [busy, setBusy] = useState(false);
@@ -66,7 +68,7 @@ export default function MembersTab({ project, people, grantableRoles, myPermissi
     finally { setBusy(false); }
   };
   const open = (type: Panel, item: PersonRosterItem | null = null) => {
-    setPanel(type); setPerson(item); setTarget(''); setUrl(''); setConfirm(false); setTxCount(0);
+    setPanel(type); setPerson(item); setTarget(''); setUrl(''); setConfirm(false); setTxCount(0); setExplicitRule(false);
     setProfile(item ? { name: item.name, duty: item.duty, roleName: item.roleName, contacts: item.contacts } : emptyProfile(defaultRole()));
   };
   const close = () => { setPanel(null); setUrl(''); };
@@ -152,7 +154,9 @@ export default function MembersTab({ project, people, grantableRoles, myPermissi
         {!visible.length && <p className="py-8 text-center text-sm text-muted-foreground">没有符合条件的人员</p>}
         {visible.map((p) => <article className="editorial-row grid gap-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_auto] sm:items-center" key={p.personKey}>
           <div className="min-w-0">
-            <p className="wrap-anywhere font-medium">{p.name} <Badge variant="outline">{statusLabel[p.status]}</Badge></p>
+            <p className="wrap-anywhere font-medium">{p.name} <Badge variant="outline">{statusLabel[p.status]}</Badge>{p.financeBadge && <Badge variant="outline" className={p.inactiveFinanceRule || p.financeBadge === 'conflict' ? 'ml-1 bg-warning-soft text-warning-soft-foreground' : 'ml-1'}>
+              {p.inactiveFinanceRule && p.financeBadge !== 'conflict' ? '规则仍生效' : financeLabel[p.financeBadge]}
+            </Badge>}</p>
             {p.email && <p className="wrap-anywhere text-sm text-muted-foreground">{p.email}</p>}
             {p.contacts.map((c, i) => <p className="wrap-anywhere text-sm text-muted-foreground" key={i}>{c.platform} · {c.value}</p>)}
           </div>
@@ -171,8 +175,8 @@ export default function MembersTab({ project, people, grantableRoles, myPermissi
                     {p.status === 'pending' && <DropdownMenuItem onSelect={() => void run(() => change(external + '/' + p.id + '/invitation', 'DELETE'))}>撤销邀请</DropdownMenuItem>}
                     {p.kind === 'external' && <>
                       <DropdownMenuItem onSelect={() => void run(async () => {
-                        const history = await api<{ txCount: number }>(external + '/' + p.id + '/link-check');
-                        open('link', p); setTxCount(history.txCount);
+                        const history = await api<{ txCount: number; hasExplicitFinanceRule: boolean }>(external + '/' + p.id + '/link-check');
+                        open('link', p); setTxCount(history.txCount); setExplicitRule(history.hasExplicitFinanceRule);
                       })}>手动关联账号</DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => setRemove(p)}>归档</DropdownMenuItem>
                     </>}
@@ -281,11 +285,11 @@ export default function MembersTab({ project, people, grantableRoles, myPermissi
           <option value="">选择活动账号</option>
           {people.filter((p) => p.status === 'bound' && grantableRoles.includes(p.roleName)).map((p) => <option value={p.id} key={p.id}>{p.name} · {p.email}</option>)}
         </select>
-        {!!txCount && <label className="flex min-h-11 items-start gap-2 rounded bg-warning-soft p-3 text-sm text-warning-soft-foreground">
+        {(txCount > 0 || explicitRule) && <label className="flex min-h-11 items-start gap-2 rounded bg-warning-soft p-3 text-sm text-warning-soft-foreground">
           <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />
-          我已知晓：该档案名下有 {txCount} 笔历史收支，关联后将永久归并至目标账号。
+          我已知晓：该档案有 {txCount} 笔历史收支{explicitRule ? '，且有显式分账规则' : ''}，关联后将永久归并至目标账号。
         </label>}
-        <Button className="min-h-11" disabled={!target || busy || (!!txCount && !confirm)} onClick={() => void run(async () => {
+        <Button className="min-h-11" disabled={!target || busy || ((txCount > 0 || explicitRule) && !confirm)} onClick={() => void run(async () => {
           await change(external + '/' + person?.id + '/link', 'POST', { userId: target, confirmFinanceMerge: confirm }); close();
         })}>确认关联</Button>
       </FormOverlay>

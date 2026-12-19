@@ -1,4 +1,5 @@
-import { workAssignments, todoUsers, financePayer, financeEntries, keyOf, resolveFinancePerson, viewPerson } from './people';
+import { operatingTotals, ticketIncome } from './financeKernel';
+import { workAssignments, todoUsers } from './people';
 import type {
   DashboardData,
   DashboardActionItem,
@@ -116,20 +117,9 @@ export function buildSummary(db: Db, p: DbProject) {
     completionRate: total > 0 ? Math.round((done / total) * 100) : 0,
   };
 
-  const ticketIncomeCents =
-    p.ticketTypes.reduce((s, t) => s + t.priceCents * t.count, 0) + p.ticketPriceCents * p.ticketCount;
-  let incomeCents = 0;
-  let expenseCents = 0;
-  for (const t of txs) {
-    if (t.type === 'income') incomeCents += t.amountCents;
-    else expenseCents += t.amountCents;
-  }
-  const financeSummary = {
-    ticketIncomeCents,
-    incomeCents,
-    expenseCents,
-    profitCents: ticketIncomeCents + incomeCents - expenseCents,
-  };
+  const { ticketIncomeCents } = ticketIncome(p);
+  const { incomeCents, expenseCents, profitCents } = operatingTotals(ticketIncomeCents, txs);
+  const financeSummary = { ticketIncomeCents, incomeCents, expenseCents, profitCents };
 
   const versionCount = new Map<string, number>();
   for (const v of db.versions) {
@@ -351,81 +341,6 @@ export function buildDashboard(db: Db, p: DbProject, membershipRole: string | nu
     announcements: { items: buildAnnouncements(db, p, membershipRole) },
     activities: { items: buildActivities(db, p, permissions) },
     preferences: prefs,
-  };
-}
-
-/** R5 财务汇总（services/finance.ts buildSummary） */
-export function buildFinanceSummary(db: Db, p: DbProject) {
-  const members = db.memberships.filter((m) => m.projectId === p.id).sort((a, b) => a.userId.localeCompare(b.userId));
-  const txs = db.transactions.filter((t) => t.projectId === p.id);
-  const key = (person: import('../types').PersonRef) => keyOf(resolveFinancePerson(db, p.id, person));
-  const people = new Map(members.map((m) => {
-    const view = viewPerson(db, p.id, { kind: 'user', id: m.userId });
-    return [keyOf(view), view];
-  }));
-  const participants = members.filter((m) => m.defaultPoolParticipant !== false).map((m) => 'u:' + m.userId);
-  const net = new Map<string, bigint>();
-  const add = (id: string, amount: bigint) => net.set(id, (net.get(id) ?? 0n) + amount);
-  const register = (person: import('../types').PersonRef) => people.set(key(person), viewPerson(db, p.id, person));
-  const shares = (amount: bigint, count: number) => {
-    if (!count) return [];
-    const base = amount / BigInt(count);
-    const remainder = amount % BigInt(count);
-    const sign = remainder < 0n ? -1n : 1n;
-    return Array.from({ length: count }, (_, i) => base + (BigInt(i) < remainder * sign ? sign : 0n));
-  };
-  const ticketTotal = p.ticketTypes.reduce((sum, t) => sum + BigInt(t.priceCents) * BigInt(t.count), BigInt(p.ticketPriceCents) * BigInt(p.ticketCount));
-  let income = 0n;
-  let expense = 0n;
-  let commonExpense = 0n;
-  for (const tx of txs) {
-    const payer = financePayer(tx);
-    const entries = financeEntries(tx);
-    register(payer);
-    entries.forEach(register);
-    const amount = BigInt(tx.amountCents);
-    if (tx.type === 'income') { income += amount; add(key(payer), -amount); }
-    else {
-      expense += amount; add(key(payer), amount);
-      if (entries.length) {
-        const amounts = shares(amount, entries.length);
-        entries.forEach((ref, i) => add(key(ref), -amounts[i]));
-      } else commonExpense += amount;
-    }
-  }
-  const pool = ticketTotal + income - commonExpense;
-  const amounts = shares(pool, participants.length);
-  participants.forEach((person, i) => add(person, amounts[i]));
-  const asNumber = (value: bigint) => {
-    const converted = Number(value);
-    if (!Number.isSafeInteger(converted)) throw err(422, 'finance_amount_overflow', '财务金额超出可计算范围');
-    return converted;
-  };
-  const perPerson = [...people].map(([personKey, person]) => ({ ...person, personKey, netCents: asNumber(net.get(personKey) ?? 0n) }));
-  const unsettled = (sign: number) => perPerson.filter((m) => m.netCents * sign > 0)
-    .sort((a, b) => sign * (b.netCents - a.netCents) || a.personKey.localeCompare(b.personKey))
-    .map(({ netCents, ...person }) => ({ person, amount: BigInt(netCents) * BigInt(sign) }));
-  const debtors = unsettled(-1);
-  const creditors = unsettled(1);
-  const settlement = [];
-  let i = 0;
-  let j = 0;
-  while (i < debtors.length && j < creditors.length) {
-    const from = debtors[i];
-    const to = creditors[j];
-    const amount = from.amount < to.amount ? from.amount : to.amount;
-    settlement.push({ from: from.person, to: to.person, amountCents: asNumber(amount) });
-    from.amount -= amount;
-    to.amount -= amount;
-    if (from.amount === 0n) i++;
-    if (to.amount === 0n) j++;
-  }
-  return {
-    ticketPriceCents: p.ticketPriceCents, ticketCount: p.ticketCount, ticketTypes: p.ticketTypes,
-    ticketIncomeCents: asNumber(ticketTotal), incomeCents: asNumber(income), expenseCents: asNumber(expense),
-    profitCents: asNumber(ticketTotal + income - expense),
-    perUser: perPerson.filter((person) => person.kind === 'user'), perPerson, settlement,
-    unallocatedCents: participants.length ? 0 : asNumber(pool),
   };
 }
 

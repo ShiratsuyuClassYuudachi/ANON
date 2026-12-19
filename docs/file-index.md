@@ -18,7 +18,7 @@
 | 认证/注册/会话 | routes/auth.ts、middleware/auth.ts、services/session.ts、utils/jwt.ts、models/{User,RefreshToken,InviteCode}.ts | pages/{Login,Register}.tsx、auth.tsx、api/client.ts | tests/auth.test.ts |
 | 项目/成员/角色/邀请 | routes/{projects,invites,personalInvites,externalMembers}.ts、models/{Project,Membership,ProjectInvite,ExternalMember,ExternalMemberBatchReceipt}.ts、services/{permissions,projectPeople,personBinding,roleDelegation}.ts | pages/{Projects,ProjectHome,InviteAccept,PersonalInvite}.tsx、project/{MembersTab,TaskAssigneePicker,RolesTab,SettingsTab}.tsx | tests/{projects,invites,external-members,personal-invites}.test.ts |
 | 待办（含模板/进度） | routes/todos.ts、models/{Todo,ReminderLog}.ts、services/{template,todos}.ts | project/{TodosTab,TodoFormDialog,TodoActionSheet}.tsx | tests/{todos,todo-complete,todo-updates,template}.test.ts |
-| 财务 | routes/finance.ts、models/Transaction.ts、services/{finance,financeEntries}.ts | project/FinanceTab.tsx（记账/修改金额/汇总）、demo/handlers/finance.ts（演示站同契约） | tests/finance.test.ts（含金额修改、权限、凭证保留及汇总结算/导出） |
+| 财务 | routes/finance.ts、models/{Transaction,FinanceRuleSet}.ts、services/{finance,financeEntries,financeRules,financeRuleLogic,financeKernel,financeCsv}.ts | project/FinanceTab.tsx、project/finance/（规则、结算、分摊、凭证和导出）、demo/handlers/finance.ts（同契约） | tests/{finance,finance-rules,finance-kernel,finance-demo}.test.ts |
 | 物料/资料库/文件 | routes/{materials,files}.ts、models/{Resource,ResourceType,ResourceVersion,File}.ts、services/{materialVisibility,materialUploads,preview,storage}.ts、middleware/upload.ts | project/MaterialsTab.tsx（两层类别/联动筛选/类别管理/上传进度/小图与大图预览）、components/{AuthImg,AuthMedia}.tsx | tests/{materials,material-uploads,files}.test.ts |
 | 实物/物资台账 | routes/physical.ts、models/Physical{Category,Item,ItemLog}.ts | project/PhysicalTab.tsx | tests/physical.test.ts |
 | 平台账号（加密） | routes/accounts.ts、models/PlatformAccount.ts、services/platformCrypto.ts | project/AccountsTab.tsx、crypto.ts（浏览器端加密） | tests/accounts.test.ts |
@@ -59,7 +59,7 @@
 - `src/utils/jwt.ts` — signToken/verifyToken（15 分钟，kind:'user'）；signToolLaunchToken/verifyToolLaunchToken（5 分钟 kind:'tool-launch'，仅可兑换 API 密钥）
 - `vitest.config.ts` — Vitest 4，maxWorkers:1 + fileParallelism:false 保持串行、注入测试 JWT_SECRET
 - `scripts/seed-demo.ts` — CLI 种子：5 用户 + 示例项目 + 邀请码 DEMO-2026
-- `scripts/check-openapi-coverage.ts` — OpenAPI 覆盖率校验：双向比对 app.ts 挂载表与 `docs/openapi.yaml`（`--list` 打印全部操作清单；新增 app.use 时同步脚本内挂载表）
+- `scripts/check-openapi-coverage.ts` — OpenAPI 覆盖率校验：检查重复操作并双向比对 app.ts 挂载表与 `docs/openapi.yaml`（`--list` 打印全部操作清单；新增 app.use 时同步脚本内挂载表）
 
 ### 路由挂载（app.ts）
 - 顶级：`/api/qq`(webhook 回调，全局 json() 前挂载取原始 body)、`/api/auth`(限流 50/15min)、`/api/admin`、`/api/me`、`/api/open`、`/api/push`、`/api/invites`、`/api/files`、`/api/cron`、`/api/projects`、`/api/public/lostfound` 与 `/api/public/rundown-screen`(免登录,限流 300/min)
@@ -74,7 +74,7 @@
 - `externalMembers.ts` — 未注册成员建档/查询/编辑/归档恢复、手动关联已入项账号；member:manage 管理，项目内成员可读
 - `invites.ts` — GET /:token 查询、POST /:token/accept
 - `todos.ts` — 待办 CRUD、模板 import/export、POST /:todoId/complete|updates
-- `finance.ts` — 账目 CRUD、PATCH /ticket、GET /export(CSV)
+- `finance.ts` — 账目 CRUD、PATCH /ticket、GET /export（收支或结算 CSV），严格财务权限下的 /rules、/preview 与冲突裁决
 - `materials.ts` — 资料类型/资源/版本 CRUD、preview/download、内联预览白名单（位图+PDF/Markdown/音视频）
 - `files.ts` — 双路由：项目内 POST 上传；/api/files GET /:id 下载
 - `physical.ts` — 实物分类/条目 CRUD、POST /items/:itemId/log、GET /summary
@@ -107,7 +107,8 @@
 - `Todo.ts` — 待办：title/assigneeIds/dueAt/status/qqSourceGroupOpenId（QQ 群@录单来源群，节点/到期提醒只回该群）
 - `ReminderLog.ts` — 提醒去重：todoId+kind+targetId（唯一；targetId 必填写入——FerretDB sparse 索引将缺失字段按 null 索引）
 - `QQBindCode.ts` — QQ 绑定码：code 唯一/kind(user|project)/userId|projectId/expiresAt（TTL 自动清理）
-- `Transaction.ts` — 财务：type/amountCents/payerUserId/splitAmong
+- `Transaction.ts` — 财务：混合付款身份、四种支出分摊与旧 splitAmong 兼容
+- `FinanceRuleSet.ts` — 公款池规则、逐项绑定冲突与项目单文档版本锁
 - `Resource.ts` / `ResourceType.ts` / `ResourceVersion.ts` / `File.ts` — 资料库：两层类别（parentId）→资源→版本→文件；ResourceType 导出共用 visibilitySchema
 - `PhysicalCategory.ts` / `PhysicalItem.ts` / `PhysicalItemLog.ts` — 实物台账：分类(含默认常量)/条目(状态枚举+中文标签)/操作日志
 - `PlatformAccount.ts` — 平台账号：platform/mode/passwordCipher/visibility
@@ -138,7 +139,10 @@
 - `stageSignups.ts` — 网页与 QQ 共用节目校验、待审核建档与序列化
 - `qqMaterials.ts` — QQ 物料会话：项目/可见分类选择、附件暂存、结束保存资源与首版、取消/到期清理及实时权限复核
 - `qqAttachments.ts` — QQ 附件下载：来源与重定向校验、大小限制、文件名处理
-- `finance.ts` — 结算汇总 + 贪心转账方案（splitEvenly 精确分摊）
+- `finance.ts` — 将混合身份交易转换为结算输入并汇总门票
+- `financeKernel.ts` — 整数分摊、经营指标、亏损上限与超限回退、净额与资金缺口计算
+- `financeRuleLogic.ts` / `financeRules.ts` — 规则投影、绑定冲突处理、单文档版本校验与保存
+- `financeCsv.ts` — 收支与个人结算导出
 - `mailer.ts` — nodemailer 发信，未配 SMTP 降级 console
 - `notifications.ts` — notify 统一多渠道通知（email+webpush），排除触发者
 - `permissions.ts` — ALL_PERMISSIONS(15 项) + PRESET_ROLES(4 预设角色) + grantPermissionToAllRoles（新权限点启动迁移，默认授予所有角色）
@@ -164,13 +168,14 @@
 - `qqIntake.ts` — QQ 录入会话与意图分流：节目选择项目/批次、预览确认、待审核建档；内存会话按群和稳定发送者隔离，个人权限或仅限舞台的群授权复核；控制回复不重新调用 AI
 - `qqHelp.ts` — QQ 纯文本帮助：帮助/菜单/help 总菜单、绑定/待办/报名/记账/物料/导出六类主题、AI 可用状态与欢迎消息；不消费草稿、转发或附件说明
 - `qqContext.ts` — QQ 稳定个人身份、项目实时写权限、会话键/消息串行与机器人提及归一化（qqMessageText 复用于帮助与控制回复）；@成员身份对照共用于待办与记账
-- `qqFinance.ts` — QQ 单笔记账会话：真实提及转换引用，付款/收款与平摊身份映射，多项目选择、预览确认、绑定/角色复核；平摊对象不明确时默认全员
+- `qqFinance.ts` — QQ 单笔记账会话：真实提及转换引用，付款/收款与平摊身份映射，多项目选择、预览确认、绑定/角色复核；未指定人员时计入公款池，指定对象无法识别或需不等额分摊时引导至网页
 - `todos.ts` — 待办建单共用逻辑：createTodo（成员校验+落库+动态+指派通知）、assertAssigneesAreMembers/todoAssignBody/todoLink（HTTP 路由与 QQ 录单共用）
 - `workModules.ts` — buildSheet 任务单生成、moduleJson 序列化
 
 ### 测试 `tests/`（vitest + supertest + mongodb-memory-server，打真实路由）
 - `security.test.ts` — API 禁止缓存、无效和超限 JSON 安全错误响应
 - `setup.ts` / `helpers.ts` — 内存 Mongo 基建 / 造号工具（createSuperAdmin/registerUser）
+- `finance-rules.test.ts` 验证规则接口。`finance-kernel.test.ts`、`finance-demo.test.ts` 在无数据库测试项目中运行，算例见 `fixtures/finance-golden.json`
 - 每域一个 `*.test.ts`：auth/admin/me/projects/invites/todos/todo-complete/todo-updates/template/finance/materials/files/physical/accounts/announcements/dashboard/onsite/workModules/stageRundowns/stageExecution/stageSignups/customTools/open/lostFound/notifications/push/cron/trial/onboarding/qq/qq-help/qq-todo/qq-stage-signup/qq-materials-finance/qq-attachments/ai-intake/qq-webhook/qqExport/qqExportFailure/qqCollect/health
 
 ## 前端 `frontend/`
@@ -228,11 +233,13 @@
 ### 活动板块 `src/components/project/`（挂在 ProjectHome，直调对应后端域）
 - `DashboardTab.tsx` — 活动看板聚合、个人视角/活动全貌切换、指标带与待处理风险分栏、持久化顺序/折叠/隐藏（内嵌公告/里程碑/阶段步进）
 - `TodosTab.tsx` + `TodoFormDialog.tsx` + `TodoActionSheet.tsx` — 待办列表无框筛选与细横线分组、错误/加载/空态、报进度与表单（日期支持开展倒排）
-- `FinanceTab.tsx` — 细线统计带、结算与事由前置/去红标收支明细、记账/修改金额/门票/CSV 导出
+- `FinanceTab.tsx` — 账目与结算、分账规则切换及门票设置，金额格式化见 `src/lib/financeMoney.ts`
+- `finance/{FinanceOverview,FinanceSettlement,FinanceTransactionList}.tsx` — 经营汇总、净额拆解与资金流、收支明细
+- `finance/{FinanceEntryOverlay,ExpenseAllocationEditor,FinanceRulesPanel,FinanceExportDialog}.tsx` — 编辑账目、分摊校验、规则试算与冲突处理、CSV 导出。配图见 `public/help/{tab-finance,finance-edit-amount,finance-rules}.png`
 - `MaterialsTab.tsx` — 两层分类联动筛选（「本分类及子分类 / 仅本分类」）、搜索排序、分类管理、资料编辑上传与预览；文件资料卡片、版本切换与可见范围弹窗；实物入口及帮助截图 public/help/materials-*.png
 - `PhysicalTab.tsx` — 实物分类/台账/状态/日志
 - `AccountsTab.tsx` — 平台账号细线分栏增删/密码揭示
-- `MembersTab.tsx` — 人员花名册、单人和批量录入、邀请、归档、手动关联；`RolesTab.tsx` — 角色权限；`TaskAssigneePicker.tsx` — 待办与现场共用的混合人员选择器
+- `MembersTab.tsx` — 人员花名册、单人和批量录入、邀请、归档、分账状态与手动关联复核；`RolesTab.tsx` — 角色权限；`TaskAssigneePicker.tsx` — 待办与现场共用的混合人员选择器
 - `SettingsTab.tsx` — 活动基本信息 + 阶段管理（StageManager）+ QQ 群通知卡（QqGroupCard：多群列表、逐群 7 类订阅与全员舞台报名授权即时保存、绑定码生成）
 - `WorkTab.tsx` — 现场岗位管理/我的排班确认/打印排班单
 - `AnnouncementManager.tsx` — 公告发布/置顶/确认名单
@@ -248,11 +255,11 @@
 ### 演示站 `src/demo/`（`npm run build:demo`，浏览器内 mock 全部 /api）
 - `install.ts` — installDemo：包装 window.fetch 拦截 /api/*；恢复 sessionStorage 内存库并清理会话遗留文件；resetDemo 等待在途请求及文件回收后清除会话
 - `router.ts` — def/route：`:param` 模板路由 + 80ms 延迟；Ctx 透传 Authorization 头（open/me 识别 anonk_demo_*）
-- `seed.ts` — buildSeed（DB_VERSION=10）：相对当前时刻生成演示数据（含两层物料类别、未注册成员档案、两条自定义工具种子）
+- `seed.ts` — buildSeed（DB_VERSION=11）：相对当前时刻生成演示数据（含两层物料类别、未注册成员档案、两条自定义工具种子）
 - `types.ts` / `helpers.ts` — Db/Ctx/Handler 类型 / 错误信封·权限·文件存取；大文件 IndexedDB 持久化、共享锁保护活跃标签页、删除与孤立文件回收
 - `aggregate.ts` — R1–R7 聚合（注释标注移植自后端哪个服务）
 - `handlers/*.ts`（16 个）— 按域复刻后端路由：auth/projects/externalMembers/todos/finance/materials/physical/accounts/dashboard/work/stageRundowns/stageSignups/customTools/open/lostFound + index.ts 合并路由表
-- `handlers/finance.ts` — 演示记账/门票/CSV；账目 PATCH 按角色与创建者鉴权，十进制金额精确转分，校验通过再写回
+- `handlers/finance.ts` — 演示记账、门票、规则、试算及 CSV。`financeKernel.ts`、`financeRuleLogic.ts` 与 `financeCsv.ts` 对齐后端，`people.ts` 解析混合身份
 - `pwa-register-stub.ts` — 禁 SW 防缓存干扰 mock
 
 ### 构建与脚本
@@ -273,7 +280,7 @@
 - `.github/workflows/dependency-scan.yml` — osv-scanner 依赖漏洞周扫
 - `backend/.env.example` — 环境变量样例（数据库/认证/SMTP/VAPID/S3/加密密钥）
 - `docs/tutorial.md` — 从零筹备到现场执行的全流程实战使用教程（与按模块拆分的 `docs/features.md` 互补）
-- `docs/openapi.yaml` — OpenAPI 3.0 机器可读规范（181 操作；与 app.ts 挂载表经 `check-openapi-coverage.ts` 双向比对，接口语义以 docs/api.md 为准）
+- `docs/openapi.yaml` — OpenAPI 3.0 机器可读规范（197 操作；与 app.ts 挂载表经 `check-openapi-coverage.ts` 双向比对，接口语义以 docs/api.md 为准）
 
 ## 走查脚本 `.walkthrough/`（不入库的 Playwright 工具集）
 - 截图生成：`help-screenshot*.mjs`（帮助中心 tab-*.png）、`stage-signup-shots.mjs` 等

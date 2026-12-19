@@ -11,6 +11,7 @@ import { Transaction } from '../models/Transaction';
 import { assertGrantableRole } from '../services/roleDelegation';
 import { bindingBusy, invitationView, issuePersonalInvite, useInviteQuota } from '../services/personalInvites';
 import { bindPerson } from '../services/personBinding';
+import { hasExplicitFinanceRule } from '../services/financeRules';
 import { financeHistoryFilter } from '../services/personRefs';
 import { assertSameTrialEnvironment } from '../services/trialIdentity';
 import { externalMemberJson } from '../services/projectPeople';
@@ -194,8 +195,12 @@ externalMembersRouter.delete('/:memberId/invitation', rejectApiKey, ...requirePe
 }));
 
 async function checkFinance(profile: Awaited<ReturnType<typeof loadProfile>>) {
-  const txCount = await Transaction.countDocuments(financeHistoryFilter(profile.projectId, { kind: 'external', id: profile._id }));
-  return { txCount, hasFinanceHistory: txCount > 0, hasExplicitFinanceRule: false };
+  const person = { kind: 'external' as const, id: profile._id };
+  const [txCount, explicit] = await Promise.all([
+    Transaction.countDocuments(financeHistoryFilter(profile.projectId, person)),
+    hasExplicitFinanceRule(profile.projectId, person),
+  ]);
+  return { txCount, hasFinanceHistory: txCount > 0, hasExplicitFinanceRule: !!explicit };
 }
 
 externalMembersRouter.get('/:memberId/link-check', ...requirePermission('member:manage'), ah(async (req, res) => {
@@ -214,13 +219,13 @@ externalMembersRouter.post('/:memberId/link', ...requirePermission('member:manag
   await assertGrantableRole(req, membership.roleName);
   await assertSameTrialEnvironment(user, req.project!);
   const history = await checkFinance(profile);
-  if (!profile.linkedUserId && history.hasFinanceHistory && req.body.confirmFinanceMerge !== true) {
+  if (!profile.linkedUserId && (history.hasFinanceHistory || history.hasExplicitFinanceRule) && req.body.confirmFinanceMerge !== true) {
     throw new AppError(409, 'finance_merge_confirmation_required', '该档案有财务记录，请二次确认关联');
   }
   const member = await bindPerson({ profile, target: user._id, actor: req.user!._id, kind: 'manual_link' });
   if (!profile.linkedUserId) logActivity({
     projectId: profile.projectId, actorId: req.userId!, type: 'member:external_link',
-    message: `${req.user!.name}关联了人员档案「${member.name}」${history.hasFinanceHistory ? `（确认归并 ${history.txCount} 笔历史收支）` : ''}`,
+    message: `${req.user!.name}关联了人员档案「${member.name}」${history.hasFinanceHistory || history.hasExplicitFinanceRule ? `（已复核财务记录，共 ${history.txCount} 笔历史收支）` : ''}`,
     sourceType: 'member', sourceId: member._id,
   });
   res.json({ externalMember: externalMemberJson(member) });

@@ -1,3 +1,4 @@
+import { formatCents } from '@/lib/financeMoney';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -656,9 +657,9 @@ export default function DashboardTab({ project, members, myRole, myPermissions, 
 
         {summary.modules.finance && (
           <ModuleCard title="财务" icon={Wallet} onClick={() => onNavigate('finance')}>
-            <Stat label="总收入" value={`¥${((summary.modules.finance.ticketIncomeCents + summary.modules.finance.incomeCents) / 100).toFixed(2)}`} />
-            <Stat label="总支出" value={`¥${(summary.modules.finance.expenseCents / 100).toFixed(2)}`} />
-            <Stat label="当前结余" value={`¥${(summary.modules.finance.profitCents / 100).toFixed(2)}`} alert={summary.modules.finance.profitCents < 0} />
+            <Stat label="总收入" value={`¥${formatCents(BigInt(summary.modules.finance.ticketIncomeCents) + BigInt(summary.modules.finance.incomeCents))}`} />
+            <Stat label="总支出" value={`¥${formatCents(summary.modules.finance.expenseCents)}`} />
+            <Stat label="当前结余" value={`¥${formatCents(summary.modules.finance.profitCents, '−')}`} alert={summary.modules.finance.profitCents < 0} />
           </ModuleCard>
         )}
 

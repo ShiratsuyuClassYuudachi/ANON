@@ -45,7 +45,9 @@ function create(ctx: Ctx, body = bodyObj(ctx)) {
 function history(ctx: Ctx, id: string) {
   const txCount = ctx.db.transactions.filter((t) => t.projectId === ctx.params.pid &&
     [financePayer(t), ...financeEntries(t)].some((p) => p.kind === 'external' && p.id === id)).length;
-  return { hasFinanceHistory: txCount > 0, txCount, hasExplicitFinanceRule: false };
+  const hasExplicitFinanceRule = ctx.db.financeRules[ctx.params.pid]?.rules.some((rule) =>
+    rule.person.kind === 'external' && rule.person.id === id && rule.source === 'explicit') ?? false;
+  return { hasFinanceHistory: txCount > 0, txCount, hasExplicitFinanceRule };
 }
 
 export const externalMemberRoutes: Route[] = [
@@ -139,7 +141,8 @@ export const externalMemberRoutes: Route[] = [
     const userId = bodyObj(ctx).userId;
     if (typeof userId !== 'string' || !ctx.db.memberships.some((x) => x.projectId === ctx.params.pid && x.userId === userId)) return badRequest('只能关联本活动已加入的账号');
     if (m.linkedUserId && m.linkedUserId !== userId) return err(409, 'member_already_linked', '成员已关联其他账号');
-    if (!m.linkedUserId && history(ctx, m.id).hasFinanceHistory && bodyObj(ctx).confirmFinanceMerge !== true) {
+    const finance = history(ctx, m.id);
+    if (!m.linkedUserId && (finance.hasFinanceHistory || finance.hasExplicitFinanceRule) && bodyObj(ctx).confirmFinanceMerge !== true) {
       return err(409, 'finance_merge_confirmation_required', '该档案有财务记录，请二次确认关联');
     }
     if (m.roleName) assertGrantable(ctx, m.roleName);

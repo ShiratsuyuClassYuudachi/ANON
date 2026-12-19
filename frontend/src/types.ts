@@ -1,3 +1,5 @@
+import type { AllocationMode, SplitAmounts, computeFinanceSummary } from './demo/financeKernel';
+import type { FinanceBadge, projectRules } from './demo/financeRuleLogic';
 export interface User {
   isTrial?: boolean;
   canIssueDirectRegisterInvite?: boolean;
@@ -67,7 +69,7 @@ export interface PersonRefView extends PersonRef { name: string; userId?: string
 export interface PersonRosterItem extends PersonRefView {
   personKey: string; userId: string | null; externalMemberId: string | null;
   email: string | null; roleName: string; duty: string; contacts: User['contacts']; status: PersonStatus;
-  linkedExternalCount: number;
+  linkedExternalCount: number; financeBadge?: FinanceBadge; inactiveFinanceRule?: boolean;
   invitation: { generation: number; issuedAt: string; expiresAt: string; allowDirectRegister: boolean } | null;
 }
 export interface PersonalInvitePreview {
@@ -78,19 +80,22 @@ export interface TxUser { userId: string; name: string; }
 export interface TransactionItem {
   id: string; type: 'income' | 'expense'; amountCents: number; note: string;
   payer: PersonRefView; splitAmong: TxUser[] | null;
-  allocation?: { mode: 'pool' | 'equal'; entries: { person: PersonRefView }[] } | null;
+  allocation?: { mode: AllocationMode; entries: ({ person: PersonRefView } & SplitAmounts)[] } | null;
   createdBy: string; createdByName: string; createdAt: string;
   attachments: { id: string; filename: string }[];
 }
 export interface TicketType { name: string; priceCents: number; count: number; }
-export interface FinanceSummary {
-  ticketPriceCents: number; ticketCount: number; ticketIncomeCents: number;
-  ticketTypes: TicketType[];
-  incomeCents: number; expenseCents: number; profitCents: number;
-  perPerson?: (PersonRefView & { personKey: string; netCents: number; status: PersonStatus })[];
-  unallocatedCents?: number;
-  perUser?: { userId: string; name: string; netCents: number }[];
-  settlement?: { from: PersonRefView; to: PersonRefView; amountCents: number }[];
+type SettlementResult = ReturnType<typeof computeFinanceSummary>;
+export type FinanceSummary = Partial<SettlementResult> & Pick<SettlementResult, 'incomeCents' | 'expenseCents' | 'profitCents'> & {
+  ticketPriceCents: number; ticketCount: number; ticketIncomeCents: number; ticketTypes: TicketType[];
+  conflictCount?: number; inactiveActiveCount?: number;
+};
+export type FinanceRuleSetView = ReturnType<typeof projectRules>;
+export type FinanceRuleView = FinanceRuleSetView['rules'][number];
+export interface FinancePreview {
+  current: FinanceSummary;
+  preview: FinanceSummary;
+  diffs: { personKey: string; currentNetCents: number; previewNetCents: number }[];
 }
 export interface Visibility { userIds: string[]; roleNames: string[]; }
 export interface ResourceTypeItem { id: string; name: string; parentId: string | null; visibility: Visibility; }

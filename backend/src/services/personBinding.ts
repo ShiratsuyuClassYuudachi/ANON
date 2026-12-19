@@ -8,6 +8,7 @@ import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
 import { Project } from '../models/Project';
 import { User } from '../models/User';
 import { AppError } from '../utils/errors';
+import { mergeFinanceRules } from './financeRules';
 import { bindingBusy, canDirectRegister, inviteGone } from './personalInvites';
 
 type Profile = IExternalMember & { _id: Types.ObjectId };
@@ -62,6 +63,7 @@ async function finalize(profile: Profile, target: Types.ObjectId, opId: string) 
     if (!done) throw bindingBusy();
     return;
   }
+  await mergeFinanceRules(committed, target, opId);
   await User.updateOne({ _id: target, accountStatus: 'pending_invite', pendingBindingOpId: opId },
     { $set: { accountStatus: 'active', pendingBindingOpId: null, pendingInviteExternalId: null } });
   await Membership.updateOne({ projectId: profile.projectId, userId: target, status: 'pending_bind', bindingOpId: opId },

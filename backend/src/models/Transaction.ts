@@ -1,3 +1,4 @@
+import type { AllocationMode, SplitAmounts } from '../services/financeKernel';
 import { Schema, model, models, type HydratedDocument, type Model, type Types } from 'mongoose';
 
 export interface PersonRef<T = Types.ObjectId> {
@@ -6,8 +7,8 @@ export interface PersonRef<T = Types.ObjectId> {
 }
 
 export interface TransactionAllocation<T = Types.ObjectId> {
-  mode: 'pool' | 'equal';
-  entries: { person: PersonRef<T> }[];
+  mode: AllocationMode;
+  entries: ({ person: PersonRef<T> } & SplitAmounts)[];
 }
 
 export interface ITransaction {
@@ -31,8 +32,8 @@ const personSchema = new Schema<PersonRef>({
 }, { _id: false });
 
 const allocationSchema = new Schema<TransactionAllocation>({
-  mode: { type: String, enum: ['pool', 'equal'], required: true },
-  entries: { type: [{ person: { type: personSchema, required: true }, _id: false }], default: [] },
+  mode: { type: String, enum: ['pool', 'equal', 'weighted', 'amount'], required: true },
+  entries: { type: [{ person: { type: personSchema, required: true }, weightUnits: Number, amountCents: Number, _id: false }], default: [] },
 }, { _id: false });
 
 const schema = new Schema<ITransaction>(
@@ -48,7 +49,7 @@ const schema = new Schema<ITransaction>(
     splitAmong: [{ type: Schema.Types.ObjectId, ref: 'User' }],
     attachments: [{ type: Schema.Types.ObjectId, ref: 'File' }],
   },
-  { timestamps: true },
+  { timestamps: true, optimisticConcurrency: true },
 );
 schema.index({ projectId: 1, createdAt: -1 });
 

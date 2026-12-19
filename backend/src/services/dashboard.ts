@@ -1,3 +1,4 @@
+import { operatingTotals, ticketIncome } from './financeKernel';
 import { Types } from 'mongoose';
 import { loadProjectPeople } from './projectPeople';
 import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
@@ -129,22 +130,8 @@ export async function buildSummary(
     permissions.has('project:manage') || permissions.has('finance:manage') || permissions.has('finance:add');
   let financeSummary: FinanceDashboardSummary | null = null;
   if (canViewFinance) {
-    const ticketTypes = project.ticketTypes ?? [];
-    const ticketIncomeCents =
-      ticketTypes.reduce((sum, t) => sum + t.priceCents * t.count, 0) +
-      (project.ticketPriceCents ?? 0) * (project.ticketCount ?? 0);
-    let incomeCents = 0;
-    let expenseCents = 0;
-    for (const t of transactions) {
-      if (t.type === 'income') incomeCents += t.amountCents;
-      else expenseCents += t.amountCents;
-    }
-    financeSummary = {
-      ticketIncomeCents,
-      incomeCents,
-      expenseCents,
-      profitCents: ticketIncomeCents + incomeCents - expenseCents,
-    };
+    const { ticketIncomeCents } = ticketIncome(project);
+    financeSummary = { ticketIncomeCents, ...operatingTotals(ticketIncomeCents, transactions) };
   }
 
   // Material summary (permission-gated: all members can see materials in this app)
