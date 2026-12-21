@@ -1,5 +1,7 @@
 import { createHash } from 'crypto';
 import { Types } from 'mongoose';
+import { StageAuditionMedia } from '../models/StageAuditionMedia';
+import { StagePublicToken } from '../models/StagePublicToken';
 import {
   StageSignup,
   type IStageSignupConstraints,
@@ -9,6 +11,7 @@ import {
   type StageSignupDoc,
   type StageSignupSource,
 } from '../models/StageSignup';
+import { normalizeFormConfig, serializeAuditionMediaList, type SerializedAuditionMedia } from './stagePublic';
 import { StageSignupImportPreview } from '../models/StageSignupImportPreview';
 import { StageSignupImportReceipt } from '../models/StageSignupImportReceipt';
 import type { IStageParticipant } from '../models/StageRundown';
@@ -36,6 +39,7 @@ export const IMPORT_COLUMN_KEYS = [
 export type ImportColumnKey = (typeof IMPORT_COLUMN_KEYS)[number];
 
 export interface SignupItemInput {
+  itemId?: Types.ObjectId;
   name: string;
   durationMin: number;
   participants: IStageParticipant[];
@@ -228,11 +232,17 @@ export async function buildReviewUserMap(items: IStageSignupItem[]): Promise<Map
   return new Map(users.map((u) => [u._id.toString(), u.name]));
 }
 
-export function serializeSignupItem(it: IStageSignupItem, userMap: Map<string, string>, access: StageSignupAccess) {
+export function serializeSignupItem(
+  it: IStageSignupItem,
+  userMap: Map<string, string>,
+  access: StageSignupAccess,
+  auditionInfo?: { latest: SerializedAuditionMedia | null; count: number },
+) {
   const primaryContact = it.primaryContact ?? { name: '', contact: '' };
   const constraints = it.constraints ?? { unavailableSlots: [], minChangeoverMin: null, propsNote: '', venueNote: '' };
   const auditionUrl = it.auditionUrl ?? '';
-  const completeness = defaultCompleteness({ auditionUrl, completeness: it.completeness });
+  const hasAudition = Boolean(auditionUrl.trim()) || Boolean(auditionInfo?.latest);
+  const completeness = it.completeness ?? (hasAudition ? 'complete' : 'draft_incomplete');
   return {
     id: it._id.toString(),
     code: it.code ?? '',
@@ -249,6 +259,8 @@ export function serializeSignupItem(it: IStageSignupItem, userMap: Map<string, s
       contact: access.canSeeContacts ? (primaryContact.contact ?? '') : '',
     },
     auditionUrl,
+    latestAudition: auditionInfo?.latest ?? null,
+    auditionMediaCount: auditionInfo?.count ?? 0,
     constraints: {
       unavailableSlots: Array.isArray(constraints.unavailableSlots) ? constraints.unavailableSlots : [],
       minChangeoverMin: constraints.minChangeoverMin ?? null,
@@ -259,6 +271,7 @@ export function serializeSignupItem(it: IStageSignupItem, userMap: Map<string, s
     isWaitlist: Boolean(it.isWaitlist && it.status === 'pending'),
     withdrawnAt: it.withdrawnAt ?? null,
     withdrawnReason: it.withdrawnReason ?? '',
+    reopenUntil: it.reopenUntil ?? null,
     source: it.source ?? 'manual',
     note: it.note ?? '',
     status: it.status,
@@ -275,8 +288,23 @@ export function serializeSignupItem(it: IStageSignupItem, userMap: Map<string, s
 }
 
 export async function serializeSignupDetail(doc: StageSignupDoc, access: StageSignupAccess) {
-  const userMap = access.canSeeReviews ? await buildReviewUserMap(doc.items) : new Map<string, string>();
+  const [userMap, mediaRows, activeFormToken] = await Promise.all([
+    access.canSeeReviews ? buildReviewUserMap(doc.items) : Promise.resolve(new Map<string, string>()),
+    StageAuditionMedia.find({ signupId: doc._id }).sort({ version: -1 }).lean(),
+    StagePublicToken.findOne({ signupId: doc._id, kind: 'batch_form', revokedAt: null }).sort({ createdAt: -1 }).lean(),
+  ]);
+  const serializedMedia = mediaRows.length ? await serializeAuditionMediaList(mediaRows) : [];
+  const auditionMap = new Map<string, { latest: SerializedAuditionMedia | null; count: number }>();
+  for (let i = 0; i < mediaRows.length; i++) {
+    const key = mediaRows[i].itemId.toString();
+    const sm = serializedMedia[i];
+    const prev = auditionMap.get(key) ?? { latest: null, count: 0 };
+    prev.count += 1;
+    if (!prev.latest && sm.status !== 'superseded') prev.latest = sm;
+    auditionMap.set(key, prev);
+  }
   const a = doc.assignments ?? { managerUserIds: [], reviewerUserIds: [], deciderUserIds: [] };
+  const formConfig = normalizeFormConfig(doc.formConfig);
   return {
     id: doc._id.toString(),
     name: doc.name,
@@ -286,6 +314,9 @@ export async function serializeSignupDetail(doc: StageSignupDoc, access: StageSi
     rev: doc.rev ?? 1,
     codePrefix: doc.codePrefix || 'S',
     nextItemSeq: doc.nextItemSeq ?? 1,
+    formConfig,
+    formLinkActive: Boolean(formConfig.enabled && activeFormToken),
+    formLinkUpdatedAt: activeFormToken?.createdAt ?? null,
     assignments: access.isStageAdmin || access.canManageBatch
       ? {
           managerUserIds: (a.managerUserIds ?? []).map((id) => id.toString()),
@@ -294,14 +325,18 @@ export async function serializeSignupDetail(doc: StageSignupDoc, access: StageSi
         }
       : { managerUserIds: [], reviewerUserIds: [], deciderUserIds: [] },
     myBatchAccess: access,
-    items: doc.items.map((it) => serializeSignupItem(it, userMap, access)),
+    items: doc.items.map((it) => serializeSignupItem(it, userMap, access, auditionMap.get(it._id.toString()))),
     createdBy: doc.createdBy.toString(),
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
   };
 }
 
-export function serializeSignupSummary(doc: StageSignupDoc, access: StageSignupAccess) {
+export function serializeSignupSummary(
+  doc: StageSignupDoc,
+  access: StageSignupAccess,
+  itemsWithAudition?: Set<string>,
+) {
   return {
     id: doc._id.toString(),
     name: doc.name,
@@ -312,9 +347,12 @@ export function serializeSignupSummary(doc: StageSignupDoc, access: StageSignupA
     codePrefix: doc.codePrefix || 'S',
     itemCount: doc.items.length,
     approvedCount: doc.items.filter((it) => it.status === 'approved' && !it.withdrawnAt).length,
-    missingAuditionCount: doc.items.filter((it) => !it.auditionUrl?.trim() && defaultCompleteness(it) !== 'complete').length,
+    missingAuditionCount: doc.items.filter(
+      (it) => !it.auditionUrl?.trim() && !itemsWithAudition?.has(it._id.toString()) && defaultCompleteness(it) !== 'complete',
+    ).length,
     totalDurationMin: doc.items.reduce((sum, it) => sum + it.durationMin, 0),
     availableMin: Math.round((doc.endAt.getTime() - doc.startAt.getTime()) / 60000),
+    formEnabled: Boolean(doc.formConfig?.enabled),
     myBatchAccess: access,
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
@@ -332,7 +370,7 @@ export async function addSignupItem(projectId: Types.ObjectId, signupId: string,
   const [code] = await allocateItemCodes(projectId, signupId, 1);
   const completeness: StageSignupCompleteness = input.completeness ?? (auditionUrl ? 'complete' : 'draft_incomplete');
   const item = {
-    _id: new Types.ObjectId(),
+    _id: input.itemId ?? new Types.ObjectId(),
     code,
     rev: 1,
     name,
@@ -346,6 +384,7 @@ export async function addSignupItem(projectId: Types.ObjectId, signupId: string,
     isWaitlist: false,
     withdrawnAt: null,
     withdrawnReason: '',
+    reopenUntil: null,
     source: input.source ?? 'manual',
     createdByUserId: input.createdByUserId ? new Types.ObjectId(String(input.createdByUserId)) : null,
     formVersion: input.formVersion ?? 0,

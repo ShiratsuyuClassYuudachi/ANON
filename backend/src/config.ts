@@ -23,6 +23,8 @@ export const config = {
   superAdminEmail: (process.env.SUPER_ADMIN_EMAIL ?? '').toLowerCase(),
   // 试用模式账号邮箱：该邮箱 + 任意 ≥8 位密码登录进入独立演示环境；置空禁用
   trialEmail: (process.env.TRIAL_EMAIL ?? 'admin@test.com').toLowerCase(),
+  // 舞台报名试演音视频单文件上限（MB），默认 200
+  stageAuditionMaxMb: Math.max(10, Number(process.env.STAGE_AUDITION_MAX_MB ?? 200) || 200),
   smtp: {
     host: process.env.SMTP_HOST ?? '',
     port: Number(process.env.SMTP_PORT ?? 587),

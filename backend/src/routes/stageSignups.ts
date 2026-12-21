@@ -4,9 +4,21 @@ import { authRequired, rejectApiKey } from '../middleware/auth';
 import { loadMembership } from '../middleware/projectAccess';
 import { File } from '../models/File';
 import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
+import { StageAuditionMedia } from '../models/StageAuditionMedia';
+import { StagePublicToken } from '../models/StagePublicToken';
 import { StageRundown } from '../models/StageRundown';
 import { StageSignup, type StageSignupDoc } from '../models/StageSignup';
+import { StageSubmissionReceipt } from '../models/StageSubmissionReceipt';
 import { ACTIVE_USER_FILTER, User } from '../models/User';
+import { abortUploadsByToken } from '../services/chunkUploads';
+import { deleteStored } from '../services/storage';
+import {
+  createOrRotateBatchFormToken,
+  issueItemReceiptToken,
+  listItemAuditions,
+  normalizeFormConfig,
+  revokeBatchFormTokens,
+} from '../services/stagePublic';
 import { ah } from '../utils/async';
 import { AppError } from '../utils/errors';
 import {
@@ -124,7 +136,17 @@ stageSignupsRouter.get(
   '/',
   ah(async (req, res) => {
     const docs = await StageSignup.find({ projectId: req.project!._id }).sort({ startAt: 1, createdAt: 1 });
-    res.json({ signups: docs.map((d) => serializeSignupSummary(d, resolveSignupAccess(req, d))) });
+    const signupIds = docs.map((d) => d._id);
+    const activeMedia = signupIds.length
+      ? await StageAuditionMedia.find(
+          { signupId: { $in: signupIds }, status: { $ne: 'superseded' } },
+          { itemId: 1 },
+        ).lean()
+      : [];
+    const itemsWithAudition = new Set(activeMedia.map((m) => m.itemId.toString()));
+    res.json({
+      signups: docs.map((d) => serializeSignupSummary(d, resolveSignupAccess(req, d), itemsWithAudition)),
+    });
   }),
 );
 
@@ -194,8 +216,142 @@ stageSignupsRouter.delete(
   ah(async (req, res) => {
     const doc = await loadSignup(req.params.sid, req.project!._id);
     assertStageAdmin(resolveSignupAccess(req, doc));
+    const tokens = await StagePublicToken.find({ signupId: doc._id }, { _id: 1 }).lean();
+    for (const t of tokens) await abortUploadsByToken(t._id.toString());
+    const mediaRows = await StageAuditionMedia.find({ signupId: doc._id }).lean();
+    const fileIds = mediaRows.filter((m) => m.fileId).map((m) => m.fileId!);
+    const files = fileIds.length ? await File.find({ _id: { $in: fileIds } }).lean() : [];
+    for (const f of files) await deleteStored(f.path).catch(() => {});
+    if (fileIds.length) await File.deleteMany({ _id: { $in: fileIds } });
+    await Promise.all([
+      StageAuditionMedia.deleteMany({ signupId: doc._id }),
+      StagePublicToken.deleteMany({ signupId: doc._id }),
+      StageSubmissionReceipt.deleteMany({ signupId: doc._id }),
+    ]);
     await doc.deleteOne();
     res.json({ ok: true });
+  }),
+);
+
+// ---------- 自助报名表单配置与公开链接 ----------
+
+stageSignupsRouter.put(
+  '/:sid/form-config',
+  rejectApiKey,
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, doc);
+    assertBatchManager(access);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const current = normalizeFormConfig(doc.formConfig);
+    const nextEnabled = b.enabled !== undefined ? b.enabled === true : current.enabled;
+    let submitDeadlineAt: Date | null = current.submitDeadlineAt;
+    if (b.submitDeadlineAt !== undefined) {
+      if (b.submitDeadlineAt === null || b.submitDeadlineAt === '') submitDeadlineAt = null;
+      else submitDeadlineAt = parseTime(b.submitDeadlineAt, '截止时间');
+    }
+    const auditionMode =
+      b.auditionMode === 'upload' || b.auditionMode === 'external_link' || b.auditionMode === 'both'
+        ? b.auditionMode
+        : current.auditionMode;
+    let allowedProgramTypes = current.allowedProgramTypes;
+    if (Array.isArray(b.allowedProgramTypes)) {
+      const cleaned = [...new Set(b.allowedProgramTypes.map((s) => String(s ?? '').trim()).filter(Boolean))].slice(0, 20);
+      if (cleaned.length === 0) throw new AppError(400, 'bad_request', '至少保留一种节目类型');
+      allowedProgramTypes = cleaned;
+    }
+    const fvInput = (b.fieldVisibility ?? {}) as Record<string, unknown>;
+    const fieldVisibility = {
+      showUnavailableSlots:
+        fvInput.showUnavailableSlots !== undefined ? fvInput.showUnavailableSlots !== false : current.fieldVisibility.showUnavailableSlots,
+      showMinChangeover:
+        fvInput.showMinChangeover !== undefined ? fvInput.showMinChangeover !== false : current.fieldVisibility.showMinChangeover,
+      showPropsNote:
+        fvInput.showPropsNote !== undefined ? fvInput.showPropsNote !== false : current.fieldVisibility.showPropsNote,
+      showVenueNote:
+        fvInput.showVenueNote !== undefined ? fvInput.showVenueNote !== false : current.fieldVisibility.showVenueNote,
+      showNote: fvInput.showNote !== undefined ? fvInput.showNote !== false : current.fieldVisibility.showNote,
+    };
+    const privacyNotice =
+      typeof b.privacyNotice === 'string' && b.privacyNotice.trim()
+        ? b.privacyNotice.trim().slice(0, 2000)
+        : current.privacyNotice;
+    const retentionDays =
+      b.retentionDays !== undefined ? Math.min(365, Math.max(1, Math.round(Number(b.retentionDays) || current.retentionDays))) : current.retentionDays;
+    const maxBatchStorageMb =
+      b.maxBatchStorageMb !== undefined
+        ? Math.min(51200, Math.max(50, Math.round(Number(b.maxBatchStorageMb) || current.maxBatchStorageMb)))
+        : current.maxBatchStorageMb;
+
+    doc.formConfig = {
+      enabled: nextEnabled,
+      version: current.version + 1,
+      submitDeadlineAt,
+      allowedProgramTypes,
+      fieldVisibility,
+      auditionMode,
+      privacyNotice,
+      retentionDays,
+      maxBatchStorageMb,
+    };
+    doc.rev = (doc.rev ?? 1) + 1;
+    await doc.save();
+
+    let formToken: string | null = null;
+    if (nextEnabled) {
+      const rotate = b.rotateToken === true;
+      const { rawToken } = await createOrRotateBatchFormToken(doc, req.userId ?? null, rotate);
+      formToken = rawToken;
+    } else {
+      const revokedIds = await revokeBatchFormTokens(doc._id);
+      for (const tid of revokedIds) await abortUploadsByToken(tid);
+    }
+    res.json({ formToken, signup: await serializeSignupDetail(doc, access) });
+  }),
+);
+
+stageSignupsRouter.post(
+  '/:sid/items/:itemId/receipt/reissue',
+  rejectApiKey,
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, doc);
+    assertBatchManager(access);
+    const item = loadItem(doc, req.params.itemId);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    if (b.reopenUntil !== undefined) {
+      if (b.reopenUntil === null || b.reopenUntil === '') {
+        item.reopenUntil = null;
+      } else {
+        const dt = parseTime(b.reopenUntil, '重开截止时间');
+        if (dt.getTime() <= Date.now()) throw new AppError(400, 'bad_request', '重开截止时间须晚于当前时间');
+        item.reopenUntil = dt;
+      }
+      item.rev = (item.rev ?? 1) + 1;
+      doc.rev = (doc.rev ?? 1) + 1;
+      await doc.save();
+    }
+    const { rawToken, revokedTokenIds } = await issueItemReceiptToken(doc, item._id, req.userId ?? null);
+    for (const tid of revokedTokenIds) await abortUploadsByToken(tid);
+    res.json({
+      receiptToken: rawToken,
+      reopenUntil: item.reopenUntil ?? null,
+      signup: await serializeSignupDetail(doc, access),
+    });
+  }),
+);
+
+stageSignupsRouter.get(
+  '/:sid/items/:itemId/auditions',
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, doc);
+    if (!access.canManageBatch && !access.canReview && !access.canDecide) {
+      throw new AppError(403, 'forbidden', '仅本批次负责人、评审或舞台管理者可查看试演视频');
+    }
+    const item = loadItem(doc, req.params.itemId);
+    const auditions = await listItemAuditions(doc._id, item._id);
+    res.json({ auditions });
   }),
 );
 
@@ -319,6 +475,17 @@ stageSignupsRouter.delete(
     const access = resolveSignupAccess(req, doc);
     assertBatchManager(access);
     const item = loadItem(doc, req.params.itemId);
+    const itemTokens = await StagePublicToken.find({ signupId: doc._id, itemId: item._id }, { _id: 1 }).lean();
+    for (const t of itemTokens) await abortUploadsByToken(t._id.toString());
+    const mediaRows = await StageAuditionMedia.find({ signupId: doc._id, itemId: item._id }).lean();
+    const fileIds = mediaRows.filter((m) => m.fileId).map((m) => m.fileId!);
+    const files = fileIds.length ? await File.find({ _id: { $in: fileIds } }).lean() : [];
+    for (const f of files) await deleteStored(f.path).catch(() => {});
+    if (fileIds.length) await File.deleteMany({ _id: { $in: fileIds } });
+    await Promise.all([
+      StageAuditionMedia.deleteMany({ signupId: doc._id, itemId: item._id }),
+      StagePublicToken.deleteMany({ signupId: doc._id, itemId: item._id }),
+    ]);
     doc.items.pull({ _id: item._id });
     doc.rev = (doc.rev ?? 1) + 1;
     await doc.save();

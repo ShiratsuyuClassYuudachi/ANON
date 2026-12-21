@@ -1315,6 +1315,37 @@ interface StageSignupSummary {
 响应 200：`{ rundown: StageRundown }`（与舞台 Rundown 详情同形，附件已解析）
 错误：400 `bad_request`；403 `forbidden`；404 `not_found`
 
+### PUT /api/projects/:id/stage-signups/:sid/form-config（批次管理权，禁 API 密钥）
+
+配置手机自助报名表并管理公开链接。请求字段：`enabled`、`submitDeadlineAt`、`auditionMode`（`upload` | `external_link` | `both`）、`allowedProgramTypes`、`fieldVisibility`（`showUnavailableSlots`/`showMinChangeover`/`showPropsNote`/`showVenueNote`/`showNote`）、`privacyNotice`、`retentionDays`、`maxBatchStorageMb`、`rotateToken?: boolean`。
+开启且无活跃链接（或 `rotateToken: true`）时签发 192-bit 随机令牌并**仅返回一次**明文 `formToken`；关闭或重置时立即吊销旧令牌并终止关联未完成分片上传。
+响应 200：`{ formToken: string | null, signup: StageSignup }`
+错误：400 `bad_request`；403 `forbidden` / `api_key_forbidden`；404 `not_found`
+
+### POST /api/projects/:id/stage-signups/:sid/items/:itemId/receipt/reissue（批次管理权，禁 API 密钥）
+
+重发单条节目私人回执链接并吊销旧回执（关联未完成上传同步终止）。可选传 `{ reopenUntil?: string | null }` 单独限时重开该条目的修改窗口。
+响应 200：`{ receiptToken: string, reopenUntil: string | null, signup: StageSignup }`
+错误：400 `bad_request`；403 `forbidden` / `api_key_forbidden`；404 `not_found`
+
+### GET /api/projects/:id/stage-signups/:sid/items/:itemId/auditions（舞台管理者 / 批次委派成员）
+
+返回指定节目的全部试演媒体版本记录（`StageAuditionMedia[]`，按 `version` 倒序，含文件元数据与 `sha256`）。
+响应 200：`{ auditions: StageAuditionMedia[] }`；未授权普通项目成员返回 403 `forbidden`。
+
+> **试演视频隔离鉴权与流播放**：经 `GET /api/files/:id` 访问 `purpose: 'stage_audition'` 的文件时，仅超管、舞台管理者（`project:manage`/`tools:manage`）或对应批次 `managerUserIds`/`reviewerUserIds`/`deciderUserIds` 允许访问，普通成员猜 ID 返回 `403`；附加 `?inline=1` 时透传 `Range` 请求头，支持本地与 S3/MinIO 返回 `206 Partial Content` 分段播放。
+
+### 公开手机自助报名与私人回执（免登录，独立限流）
+
+挂载于 `/api/public`，不携带登录态 Bearer；独立限流（读取 120 次/5 分钟/IP，提交/修改 20 次/15 分钟/IP，分片上传 180 次/5 分钟/IP）。
+
+- `GET /api/public/stage-forms/:token` — 返回表单元信息、截止时间、隐私说明及格式/大小限制（不含任何已提交记录）；链接关闭或作废返 `410`。
+- `POST /api/public/stage-forms/:token` — 提交报名（支持 `clientSubmissionId` 并发幂等占位防连点重复建档，撞重返 `200 { deduplicated: true, code, item, receiptToken: null }`）；首次成功返 `201 { code, item, receiptToken }`（回执明文仅此一次返回）。
+- `POST /api/public/stage-uploads`、`GET /api/public/stage-uploads/:uploadId`、`PUT /api/public/stage-uploads/:uploadId`、`DELETE /api/public/stage-uploads/:uploadId` — 经 `X-Stage-Token` 请求头鉴权（支持 `batch_form` / `item_receipt`）。单文件上限由 `STAGE_AUDITION_MAX_MB` 控制（默认 `200` MB），按 `8 MB` 分片顺序上传；`GET` 返回 `received` 偏移供断网续传；偏移不匹配返 `409` 及 `received`；严格音视频 MIME/扩展名白名单与批次容量/并发上限校验；令牌中途作废立即终止并返回 `410`。
+- `GET /api/public/stage-submissions/:receiptToken` — 仅返回绑定单条目的白名单字段、可编辑状态与试演媒体版本（**不含** `reviews`/`isWaitlist` 或其他条目）；旧回执返 `410 token_revoked`。
+- `PATCH /api/public/stage-submissions/:receiptToken` — 在截止时间或单条 `reopenUntil` 窗口内修改白名单字段及更换试演视频（旧媒体置 `superseded`）；传他人 `itemId` 返 `403 forbidden`；超期返 `403 edit_closed`。
+- `GET /api/public/stage-submissions/:receiptToken/media/:mediaId` — 校验回执与媒体同属该节目，支持 HTTP `Range`（`206 Partial Content`）流式播放。
+
 ---
 
 ## 失物招领（实用工具）

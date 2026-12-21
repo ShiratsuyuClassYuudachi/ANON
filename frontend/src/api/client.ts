@@ -42,7 +42,7 @@ function handleUnauthorized(sessionId: string | null) {
   assertSession(sessionId);
   setTokens(null, null);
   const p = location.pathname;
-  if (!PUBLIC_PATHS.includes(p) && !p.startsWith('/invite/') && !p.startsWith('/lf/') && !p.startsWith('/screen/')) location.href = '/login';
+  if (!PUBLIC_PATHS.includes(p) && !p.startsWith('/invite/') && !p.startsWith('/lf/') && !p.startsWith('/screen/') && !p.startsWith('/s/')) location.href = '/login';
 }
 
 let refreshFlight: { sessionId: string; token: string; promise: Promise<boolean> } | null = null;
@@ -289,4 +289,189 @@ export async function downloadUrl(url: string, filename: string) {
   a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+}
+
+/** 公开免登录 API 请求（绝不携带登录态 Bearer，支持 X-Stage-Token） */
+export async function publicApi<T = unknown>(
+  input: string,
+  opts: {
+    method?: string;
+    body?: unknown;
+    token?: string;
+    formData?: FormData;
+    signal?: AbortSignal;
+    onUploadProgress?: UploadProgress;
+  } = {},
+): Promise<T> {
+  const path = apiPath(input);
+  const headers: Record<string, string> = {};
+  if (opts.token) headers['X-Stage-Token'] = opts.token;
+  let body: BodyInit | undefined;
+  if (opts.formData) body = opts.formData;
+  else if (opts.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(opts.body);
+  }
+  const method = opts.method ?? (body ? 'POST' : 'GET');
+  let res: Response;
+  if (opts.formData && opts.onUploadProgress && import.meta.env.MODE !== 'demo') {
+    res = await new Promise<Response>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open(method, path);
+      xhr.timeout = 10 * 60 * 1000;
+      if (opts.token) xhr.setRequestHeader('X-Stage-Token', opts.token);
+      opts.onUploadProgress?.(0);
+      if (opts.signal) {
+        if (opts.signal.aborted) {
+          reject(new DOMException('上传已取消', 'AbortError'));
+          return;
+        }
+        opts.signal.addEventListener('abort', () => xhr.abort(), { once: true });
+      }
+      xhr.upload.onprogress = (ev) => {
+        opts.onUploadProgress?.(ev.lengthComputable && ev.total > 0 ? Math.floor((ev.loaded * 100) / ev.total) : null);
+      };
+      xhr.upload.onload = () => opts.onUploadProgress?.(100);
+      xhr.onload = () => {
+        if (!xhr.status) { reject(new Error('网络连接中断，请检查网络后重试')); return; }
+        resolve(new Response(xhr.responseText || null, { status: xhr.status }));
+      };
+      xhr.onerror = () => reject(new Error('网络连接失败，请稍后重试续传'));
+      xhr.ontimeout = () => reject(new Error('分片上传超时，请点击继续续传'));
+      xhr.onabort = () => reject(new DOMException('上传已暂停', 'AbortError'));
+      xhr.send(opts.formData);
+    });
+  } else {
+    res = await fetch(path, { method, headers, body, cache: 'no-store', redirect: 'error', signal: opts.signal });
+  }
+  const data = (await res.json().catch(() => ({}))) as { error?: { code?: string; message?: string }; [key: string]: unknown };
+  if (!res.ok) {
+    throw new ApiError(
+      data.error?.message ?? (res.status === 413 ? '文件超出大小上限' : `请求失败 (${res.status})`),
+      res.status,
+      data.error?.code,
+      data,
+    );
+  }
+  return data as T;
+}
+
+interface CachedStageUpload {
+  uploadId: string;
+  name: string;
+  size: number;
+  lastModified: number;
+}
+
+function readCachedUpload(key: string): CachedStageUpload | null {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedStageUpload;
+    if (typeof parsed.uploadId === 'string' && typeof parsed.size === 'number') return parsed;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedUpload(key: string, val: CachedStageUpload | null) {
+  try {
+    if (val) sessionStorage.setItem(key, JSON.stringify(val));
+    else sessionStorage.removeItem(key);
+  } catch {
+    /* sessionStorage 不可用时不阻塞上传 */
+  }
+}
+
+/** 公开试演音视频 8 MB 断点续传上传器 */
+export async function uploadPublicStageMedia(opts: {
+  token: string;
+  file: File;
+  storageKey: string;
+  onProgress: (percent: number, uploadedBytes: number) => void;
+  signal?: AbortSignal;
+}): Promise<{ uploadId: string }> {
+  const { token, file, storageKey, onProgress, signal } = opts;
+  const cached = readCachedUpload(storageKey);
+  let uploadId = '';
+  let chunkSize = 8 * 1024 * 1024;
+  let offset = 0;
+
+  if (cached && cached.name === file.name && cached.size === file.size && cached.lastModified === file.lastModified) {
+    try {
+      const st = await publicApi<{ uploadId: string; received: number; chunkSize: number; completed: boolean }>(
+        `/api/public/stage-uploads/${cached.uploadId}`,
+        { token, signal },
+      );
+      uploadId = st.uploadId;
+      offset = st.received;
+      chunkSize = st.chunkSize || chunkSize;
+      if (st.completed) {
+        onProgress(100, file.size);
+        return { uploadId };
+      }
+    } catch {
+      writeCachedUpload(storageKey, null);
+    }
+  }
+
+  if (!uploadId) {
+    const started = await publicApi<{ uploadId: string; chunkSize: number; received: number }>(
+      '/api/public/stage-uploads',
+      {
+        method: 'POST',
+        token,
+        signal,
+        body: { filename: file.name, mime: file.type, size: file.size },
+      },
+    );
+    uploadId = started.uploadId;
+    chunkSize = started.chunkSize || chunkSize;
+    offset = started.received || 0;
+    writeCachedUpload(storageKey, { uploadId, name: file.name, size: file.size, lastModified: file.lastModified });
+  }
+
+  onProgress(file.size > 0 ? Math.floor((offset * 100) / file.size) : 0, offset);
+
+  while (offset < file.size) {
+    if (signal?.aborted) throw new DOMException('上传已暂停', 'AbortError');
+    const chunk = file.slice(offset, offset + chunkSize);
+    const fd = new FormData();
+    fd.set('offset', String(offset));
+    fd.set('file', chunk, 'chunk');
+    try {
+      const res = await publicApi<{ received: number; completed: boolean }>(
+        `/api/public/stage-uploads/${uploadId}`,
+        {
+          method: 'PUT',
+          token,
+          formData: fd,
+          signal,
+          onUploadProgress: (pct) => {
+            if (pct === null) return;
+            const bytes = Math.min(file.size, offset + Math.round((chunk.size * pct) / 100));
+            onProgress(Math.floor((bytes * 100) / file.size), bytes);
+          },
+        },
+      );
+      offset = res.received;
+      onProgress(Math.floor((offset * 100) / file.size), offset);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && typeof err.data?.received === 'number') {
+        offset = err.data.received;
+        continue;
+      }
+      if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+        writeCachedUpload(storageKey, null);
+      }
+      throw err;
+    }
+  }
+  onProgress(100, file.size);
+  return { uploadId };
+}
+
+export function clearPublicStageUploadCache(storageKey: string) {
+  writeCachedUpload(storageKey, null);
 }

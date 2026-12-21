@@ -36,6 +36,7 @@ import { physicalRouter } from '../src/routes/physical';
 import { risksRouter } from '../src/routes/risks';
 import { stagesRouter } from '../src/routes/stages';
 import { stageRundownsRouter, publicRundownScreenRouter } from '../src/routes/stageRundowns';
+import { publicStageRouter } from '../src/routes/publicStage';
 import { stageSignupsRouter } from '../src/routes/stageSignups';
 import { todosRouter } from '../src/routes/todos';
 import { workModulesRouter } from '../src/routes/workModules';
@@ -74,6 +75,7 @@ const mounts: Array<[string, unknown]> = [
   ['/api/public/invites', publicInvitesRouter],
   ['/api/public/lostfound', publicLostFoundRouter],
   ['/api/public/rundown-screen', publicRundownScreenRouter],
+  ['/api/public', publicStageRouter],
   ['/api/files', filesRouter],
   ['/api/cron', cronRouter],
 ];

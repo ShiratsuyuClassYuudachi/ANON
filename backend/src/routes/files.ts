@@ -9,6 +9,8 @@ import { Transaction } from '../models/Transaction';
 import { Resource } from '../models/Resource';
 import { ResourceType } from '../models/ResourceType';
 import { ResourceVersion } from '../models/ResourceVersion';
+import { StageAuditionMedia } from '../models/StageAuditionMedia';
+import { StageSignup } from '../models/StageSignup';
 import { canSeeMaterialResource, indexMaterialCategories } from '../services/materialVisibility';
 import { persistUploads, sendStoredFile } from '../services/storage';
 import { ah } from '../utils/async';
@@ -52,10 +54,39 @@ filesRouter.get(
       await sendStoredFile(res, doc.path, doc.filename);
       return;
     }
+    if (doc.purpose === 'stage_audition') {
+      if (!req.user!.isSuperAdmin) {
+        const member = doc.projectId
+          ? await Membership.findOne({ projectId: doc.projectId, userId: req.userId, ...ACTIVE_MEMBERSHIP_FILTER }).lean()
+          : null;
+        if (!member) throw new AppError(403, 'forbidden', '没有权限访问该试演视频');
+        const project = await Project.findById(doc.projectId).lean();
+        const rolePerms = new Set(project?.roles.find((r) => r.name === member.roleName)?.permissions ?? []);
+        const isStageAdmin = rolePerms.has('project:manage') || rolePerms.has('tools:manage');
+        if (!isStageAdmin) {
+          const media = await StageAuditionMedia.findOne({ fileId: doc._id }).lean();
+          const signupId = media?.signupId ?? doc.ownerEntityId;
+          const signup = signupId ? await StageSignup.findById(signupId, { assignments: 1 }).lean() : null;
+          const a = signup?.assignments ?? { managerUserIds: [], reviewerUserIds: [], deciderUserIds: [] };
+          const allowed = [...(a.managerUserIds ?? []), ...(a.reviewerUserIds ?? []), ...(a.deciderUserIds ?? [])].some(
+            (id) => String(id) === req.userId,
+          );
+          if (!allowed) throw new AppError(403, 'forbidden', '没有权限访问该试演视频');
+        }
+      }
+      const inline = req.query.inline === '1';
+      await sendStoredFile(
+        res,
+        doc.path,
+        inline ? undefined : doc.filename,
+        inline ? { rangeHeader: req.headers.range, mime: doc.mime } : undefined,
+      );
+      return;
+    }
     if (!req.user!.isSuperAdmin) {
       // 个人文件（无项目归属，如 QQ 单聊导出）：仅上传者本人可下载
       if (!doc.projectId) {
-        if (doc.uploadedBy.toString() !== req.userId) throw new AppError(403, 'forbidden', '没有权限访问该文件');
+        if (doc.uploadedBy?.toString() !== req.userId) throw new AppError(403, 'forbidden', '没有权限访问该文件');
         await sendStoredFile(res, doc.path, doc.filename);
         return;
       }

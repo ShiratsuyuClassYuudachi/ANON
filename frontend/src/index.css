@@ -414,3 +414,56 @@
 html:has([data-demo-banner]) [data-demo-badge] {
   display: none;
 }
+
+/* 公开自助报名试演文件上传原生进度条（遵循跨浏览器规范：分开写 -webkit-/-moz- 伪元素） */
+progress.stage-upload-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  container-type: inline-size;
+  inline-size: 100%;
+  block-size: 0.625rem;
+  --progress-bar-radius: 1e5px;
+  --progress-bar-indeterminate-size: 30%;
+  --progress-bar-indeterminate-animation-duration: 1.5s;
+  border-radius: var(--progress-bar-radius);
+  background: var(--muted);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.08);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.stage-upload-progress {
+    --progress-bar-indeterminate-animation-duration: 10s;
+  }
+}
+
+progress.stage-upload-progress:indeterminate {
+  --progress-bar-animation: progress-bar-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear;
+}
+
+progress.stage-upload-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.stage-upload-progress::-webkit-progress-value {
+  background: var(--primary);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.2s ease;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+progress.stage-upload-progress::-moz-progress-bar {
+  background: var(--primary);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.2s ease;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+@keyframes progress-bar-indeterminate {
+  from, to {
+    inline-size: var(--progress-bar-indeterminate-size);
+    margin-right: auto;
+  }
+  from { translate: -100%; }
+  to { translate: 100cqi; }
+}

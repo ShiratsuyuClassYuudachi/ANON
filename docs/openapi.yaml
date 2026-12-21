@@ -7880,6 +7880,547 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/form-config:
+    put:
+      summary: 配置自助报名表单与公开链接
+      description: 需本批次管理权，禁止 API 密钥。开启且无活跃链接（或传 rotateToken=true）时返回一次性明文 formToken；关闭或重置会立即作废旧链接及未完成上传会话。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: { type: boolean }
+                submitDeadlineAt: { type: string, format: date-time, nullable: true }
+                auditionMode: { type: string, enum: [upload, external_link, both] }
+                allowedProgramTypes: { type: array, items: { type: string } }
+                fieldVisibility:
+                  type: object
+                  properties:
+                    showUnavailableSlots: { type: boolean }
+                    showMinChangeover: { type: boolean }
+                    showPropsNote: { type: boolean }
+                    showVenueNote: { type: boolean }
+                    showNote: { type: boolean }
+                privacyNotice: { type: string }
+                retentionDays: { type: integer }
+                maxBatchStorageMb: { type: integer }
+                rotateToken: { type: boolean }
+      responses:
+        '200':
+          description: 配置已保存
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [formToken, signup]
+                properties:
+                  formToken: { type: string, nullable: true }
+                  signup: { $ref: '#/components/schemas/StageSignup' }
+        '400':
+          description: 参数错误（bad_request）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限或 API 密钥被拒绝
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 批次不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/items/{itemId}/receipt/reissue:
+    post:
+      summary: 重发单条节目私人回执链接
+      description: 需本批次管理权，禁止 API 密钥。旧回执及关联未完成上传立即作废；可选传入 reopenUntil 限时重开该条目修改窗口。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: itemId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reopenUntil: { type: string, format: date-time, nullable: true }
+      responses:
+        '200':
+          description: 签发成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [receiptToken, reopenUntil, signup]
+                properties:
+                  receiptToken: { type: string }
+                  reopenUntil: { type: string, format: date-time, nullable: true }
+                  signup: { $ref: '#/components/schemas/StageSignup' }
+        '400':
+          description: 参数错误（bad_request）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限或 API 密钥被拒绝
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 批次或节目不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/items/{itemId}/auditions:
+    get:
+      summary: 获取节目试演媒体全部版本
+      description: 仅舞台管理者或本批次负责人/评审/拍板人可查看。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: itemId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 试演媒体历史版本
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [auditions]
+                properties:
+                  auditions:
+                    type: array
+                    items: { $ref: '#/components/schemas/StageAuditionMedia' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 批次或节目不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/public/stage-forms/{token}:
+    get:
+      summary: 获取公开自助报名表定义
+      description: 免登录，限流 120 次/5 分钟/IP。仅返回表单结构、截止时间、隐私说明与容量/格式限制，不含任何已提交节目。
+      tags: [舞台报名审核]
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 公开表单元信息
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicStageFormMeta' }
+        '404':
+          description: 链接不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '410':
+          description: 链接已关闭或已作废（token_revoked / form_closed）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    post:
+      summary: 提交公开自助报名
+      description: 免登录，限流 20 次/15 分钟/IP。支持 clientSubmissionId 并发幂等防重；成功分配稳定编号并签发一次性私人回执链接。
+      tags: [舞台报名审核]
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, durationMin, primaryContact]
+              properties:
+                clientSubmissionId: { type: string }
+                name: { type: string }
+                programType: { type: string }
+                durationMin: { type: integer, minimum: 1, maximum: 1440 }
+                primaryContact:
+                  type: object
+                  required: [name, contact]
+                  properties:
+                    name: { type: string }
+                    contact: { type: string }
+                participants:
+                  type: array
+                  items: { $ref: '#/components/schemas/StageParticipant' }
+                constraints: { type: object }
+                note: { type: string }
+                auditionUploadId: { type: string }
+                auditionUrl: { type: string }
+                auditionNote: { type: string }
+      responses:
+        '200':
+          description: 重复提交幂等回放（deduplicated=true，receiptToken=null）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deduplicated: { type: boolean }
+                  code: { type: string }
+                  item: { $ref: '#/components/schemas/PublicStageItem' }
+                  receiptToken: { type: string, nullable: true }
+        '201':
+          description: 报名成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deduplicated: { type: boolean }
+                  code: { type: string }
+                  item: { $ref: '#/components/schemas/PublicStageItem' }
+                  receiptToken: { type: string }
+        '400':
+          description: 字段或试演材料校验失败
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 已超过截止时间（deadline_passed）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 相同提交处理中（duplicate_submission）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '410':
+          description: 链接已关闭或已作废（token_revoked / form_closed）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/public/stage-uploads:
+    post:
+      summary: 初始化公开试演音视频分片上传
+      description: 免登录，限流 180 次/5 分钟/IP，经 X-Stage-Token 鉴权（支持 batch_form 或 item_receipt）。仅允许常见音视频 MIME/扩展名。
+      tags: [舞台报名审核]
+      security: []
+      parameters:
+        - name: X-Stage-Token
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filename, size]
+              properties:
+                filename: { type: string }
+                mime: { type: string }
+                size: { type: integer }
+      responses:
+        '201':
+          description: 上传会话已创建
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  uploadId: { type: string }
+                  chunkSize: { type: integer }
+                  received: { type: integer }
+                  maxFileSizeBytes: { type: integer }
+        '400':
+          description: 文件格式或大小非法
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 未开放上传或已截止
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '410':
+          description: 令牌已作废或报名关闭
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: 超出单文件上限或批次容量配额
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: 并发上传或请求过频
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/public/stage-uploads/{uploadId}:
+    get:
+      summary: 查询分片上传已接收字节偏移
+      description: 供断网续传使用，经 X-Stage-Token 鉴权。
+      tags: [舞台报名审核]
+      security: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: X-Stage-Token
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 当前上传会话状态
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  uploadId: { type: string }
+                  received: { type: integer }
+                  totalSize: { type: integer }
+                  chunkSize: { type: integer }
+                  completed: { type: boolean }
+        '404':
+          description: 会话不存在或已过期
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '410':
+          description: 令牌已作废
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    put:
+      summary: 上传 8 MB 试演音视频分片
+      description: multipart/form-data（offset + file）。偏移量不匹配返回 409 与最新 received；令牌中途作废立即中止并返回 410。
+      tags: [舞台报名审核]
+      security: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: X-Stage-Token
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [offset, file]
+              properties:
+                offset: { type: integer }
+                file: { type: string, format: binary }
+      responses:
+        '200':
+          description: 分片追加成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  received: { type: integer }
+                  completed: { type: boolean }
+        '409':
+          description: 偏移量不匹配（upload_offset）或会话忙
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '410':
+          description: 令牌已作废
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    delete:
+      summary: 取消并清理未完成上传会话
+      description: 经 X-Stage-Token 鉴权。
+      tags: [舞台报名审核]
+      security: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: X-Stage-Token
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 已取消
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+        '404':
+          description: 会话不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/public/stage-submissions/{receiptToken}:
+    get:
+      summary: 查看私人报名回执
+      description: 免登录，严格绑定单个节目，绝不返回评语、候补标记或其他节目。
+      tags: [舞台报名审核]
+      security: []
+      parameters:
+        - name: receiptToken
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 单条报名回执详情与可编辑状态
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicStageReceipt' }
+        '404':
+          description: 回执不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '410':
+          description: 回执已作废（token_revoked）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    patch:
+      summary: 经私人回执修改节目或替换试演视频
+      description: 免登录，限流 20 次/15 分钟/IP。仅允许在截止前或 reopenUntil 限时重开窗口内修改白名单字段与更换试演视频（旧版本置 superseded）；携带他人 itemId 返回 403。
+      tags: [舞台报名审核]
+      security: []
+      parameters:
+        - name: receiptToken
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                itemId: { type: string }
+                name: { type: string }
+                programType: { type: string }
+                durationMin: { type: integer, minimum: 1, maximum: 1440 }
+                primaryContact: { type: object }
+                participants: { type: array, items: { $ref: '#/components/schemas/StageParticipant' } }
+                constraints: { type: object }
+                note: { type: string }
+                auditionUploadId: { type: string }
+                auditionUrl: { type: string }
+                auditionNote: { type: string }
+      responses:
+        '200':
+          description: 修改已保存
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  editable: { type: boolean }
+                  editClosedReason: { type: string }
+                  effectiveDeadlineAt: { type: string, format: date-time, nullable: true }
+                  item: { $ref: '#/components/schemas/PublicStageItem' }
+        '403':
+          description: 已超过修改窗口或试图篡改其他节目
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '410':
+          description: 回执已作废（token_revoked）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/public/stage-submissions/{receiptToken}/media/{mediaId}:
+    get:
+      summary: 播放报名人本人上传的试演音视频
+      description: 免登录，校验回执令牌与 mediaId 归属同一节目，支持 HTTP Range（206 Partial Content）。
+      tags: [舞台报名审核]
+      security: []
+      parameters:
+        - name: receiptToken
+          in: path
+          required: true
+          schema: { type: string }
+        - name: mediaId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 完整音视频流
+        '206':
+          description: Range 分段音视频流
+        '404':
+          description: 媒体不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '410':
+          description: 回执已作废（token_revoked）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '416':
+          description: 请求的字节范围无效（range_not_satisfiable）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /api/projects/{id}/lostfound:
     get:
       summary: 列出失物
@@ -10405,6 +10946,11 @@ components:
             name: { type: string }
             contact: { type: string }
         auditionUrl: { type: string }
+        latestAudition:
+          allOf: [{ $ref: '#/components/schemas/StageAuditionMedia' }]
+          nullable: true
+        auditionMediaCount: { type: integer }
+        reopenUntil: { type: string, format: date-time, nullable: true }
         constraints:
           type: object
           properties:
@@ -10443,6 +10989,9 @@ components:
         rev: { type: integer }
         codePrefix: { type: string }
         nextItemSeq: { type: integer }
+        formConfig: { $ref: '#/components/schemas/StageFormConfig' }
+        formLinkActive: { type: boolean }
+        formLinkUpdatedAt: { type: string, format: date-time, nullable: true }
         assignments: { $ref: '#/components/schemas/StageSignupAssignments' }
         myBatchAccess: { $ref: '#/components/schemas/StageSignupBatchAccess' }
         items:
@@ -10471,6 +11020,102 @@ components:
         myBatchAccess: { $ref: '#/components/schemas/StageSignupBatchAccess' }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    StageFormConfig:
+      description: 舞台自助报名表配置
+      type: object
+      properties:
+        enabled: { type: boolean }
+        version: { type: integer }
+        submitDeadlineAt: { type: string, format: date-time, nullable: true }
+        allowedProgramTypes: { type: array, items: { type: string } }
+        fieldVisibility:
+          type: object
+          properties:
+            showUnavailableSlots: { type: boolean }
+            showMinChangeover: { type: boolean }
+            showPropsNote: { type: boolean }
+            showVenueNote: { type: boolean }
+            showNote: { type: boolean }
+        auditionMode: { type: string, enum: [upload, external_link, both] }
+        privacyNotice: { type: string }
+        retentionDays: { type: integer }
+        maxBatchStorageMb: { type: integer }
+    StageAuditionMedia:
+      description: 试演音视频或外链版本记录
+      type: object
+      properties:
+        id: { type: string }
+        version: { type: integer }
+        kind: { type: string, enum: [file, external_link] }
+        fileId: { type: string, nullable: true }
+        filename: { type: string }
+        mime: { type: string }
+        size: { type: integer }
+        sha256: { type: string }
+        externalUrl: { type: string }
+        externalNote: { type: string }
+        status: { type: string, enum: [active, broken, superseded] }
+        brokenReason: { type: string }
+        submittedSource: { type: string }
+        createdAt: { type: string, format: date-time }
+    PublicStageFormMeta:
+      description: 公开报名表元信息（无已提交记录）
+      type: object
+      properties:
+        projectName: { type: string }
+        signupId: { type: string }
+        batchName: { type: string }
+        startAt: { type: string, format: date-time }
+        endAt: { type: string, format: date-time }
+        note: { type: string }
+        formConfig: { $ref: '#/components/schemas/StageFormConfig' }
+        limits:
+          type: object
+          properties:
+            maxFileMb: { type: integer }
+            maxFileBytes: { type: integer }
+            chunkSizeBytes: { type: integer }
+            allowedExtensions: { type: array, items: { type: string } }
+        deadlinePassed: { type: boolean }
+    PublicStageItem:
+      description: 公开回执白名单条目（不含 reviews/isWaitlist）
+      type: object
+      properties:
+        id: { type: string }
+        code: { type: string }
+        name: { type: string }
+        programType: { type: string }
+        durationMin: { type: integer }
+        participants: { type: array, items: { $ref: '#/components/schemas/StageParticipant' } }
+        primaryContact:
+          type: object
+          properties:
+            name: { type: string }
+            contact: { type: string }
+        auditionUrl: { type: string }
+        constraints: { type: object }
+        note: { type: string }
+        status: { type: string, enum: [pending, approved, rejected] }
+        withdrawnAt: { type: string, format: date-time, nullable: true }
+        reopenUntil: { type: string, format: date-time, nullable: true }
+        completeness: { type: string, enum: [draft_incomplete, complete, need_fix] }
+        auditions: { type: array, items: { $ref: '#/components/schemas/StageAuditionMedia' } }
+    PublicStageReceipt:
+      description: 公开回执查询响应
+      type: object
+      properties:
+        projectName: { type: string }
+        signupId: { type: string }
+        batchName: { type: string }
+        startAt: { type: string, format: date-time }
+        endAt: { type: string, format: date-time }
+        note: { type: string }
+        formConfig: { $ref: '#/components/schemas/StageFormConfig' }
+        limits: { type: object }
+        editable: { type: boolean }
+        editClosedReason: { type: string }
+        effectiveDeadlineAt: { type: string, format: date-time, nullable: true }
+        item: { $ref: '#/components/schemas/PublicStageItem' }
     LostFoundItem:
       description: 失物招领物品（项目内视图）
       type: object

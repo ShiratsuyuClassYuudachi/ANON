@@ -11,6 +11,11 @@ import {
   MoreHorizontal,
   PanelRightOpen,
   Plus,
+  KeyRound,
+  Link2,
+  Download,
+  Play,
+  Copy,
   Search,
   ShieldCheck,
   Trash2,
@@ -18,18 +23,21 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { ApiError, api } from '../../../api/client';
+import { ApiError, api, downloadFile } from '../../../api/client';
 import { useAuth } from '../../../auth';
 import { fmtLocal, toLocalInput } from '../../../lib/datetime';
 import type {
   Member,
   ProjectDetail,
+  StageAuditionMedia,
   StageRundownSummary,
   StageSignup,
   StageSignupBatchAccess,
   StageSignupItem,
   StageSignupSummary,
 } from '../../../types';
+import AuthMedia from '@/components/AuthMedia';
+import { formatFileSize } from '@/components/stage/stageDuration';
 import { FormOverlay } from '@/components/FormOverlay';
 import {
   AlertDialog,
@@ -59,6 +67,7 @@ import SignupGridView, { type GridSortDir, type GridSortKey } from './SignupGrid
 import SignupItemDialog from './SignupItemDialog';
 import SignupReviewDialog from './SignupReviewDialog';
 import SignupTableImportDialog from './SignupTableImportDialog';
+import StageFormConfigDialog from './StageFormConfigDialog';
 import { computeSchedule, hhmm } from './rundownExport';
 
 interface Props {
@@ -139,7 +148,7 @@ function matchesFilter(
   userId: string | undefined,
 ): boolean {
   if (key === 'all') return true;
-  if (key === 'missing_audition') return !it.auditionUrl.trim();
+  if (key === 'missing_audition') return !it.auditionUrl.trim() && !it.latestAudition;
   if (key === 'need_fix') return it.completeness === 'need_fix';
   if (key === 'need_my_review') {
     if (it.status !== 'pending' || it.withdrawnAt) return false;
@@ -325,6 +334,14 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
   const [importOpen, setImportOpen] = useState(false);
   const [importInitialText, setImportInitialText] = useState('');
   const [accessOpen, setAccessOpen] = useState(false);
+  const [formConfigOpen, setFormConfigOpen] = useState(false);
+  const [reissueOpen, setReissueOpen] = useState(false);
+  const [reopenUntilInput, setReopenUntilInput] = useState('');
+  const [reissuing, setReissuing] = useState(false);
+  const [reissuedUrl, setReissuedUrl] = useState<string | null>(null);
+  const [previewAuditionId, setPreviewAuditionId] = useState<string | null>(null);
+  const [auditionHistory, setAuditionHistory] = useState<StageAuditionMedia[] | null>(null);
+  const [loadingHistory, setLoadingHistory] = useState(false);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [resolvingConflict, setResolvingConflict] = useState(false);
 
@@ -775,6 +792,17 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
                 <Button
                   variant="outline"
                   size="sm"
+                  onClick={() => setFormConfigOpen(true)}
+                >
+                  <Link2 className="size-4" />
+                  <span>自助报名设置</span>
+                  {detail.formConfig?.enabled && (
+                    <span className="size-2 rounded-full bg-success" aria-label="已开启" />
+                  )}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
                   onClick={() => {
                     setImportInitialText('');
                     setImportOpen(true);
@@ -1009,7 +1037,16 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
         )}
 
         {/* 右侧纯只读详情抽屉：显式分区与充足内边距（无输入框，编辑统一走 FormOverlay） */}
-        <Sheet open={!!drawerItem} onOpenChange={(o) => { if (!o) setDrawerItemId(null); }}>
+        <Sheet
+          open={!!drawerItem}
+          onOpenChange={(o) => {
+            if (!o) {
+              setDrawerItemId(null);
+              setPreviewAuditionId(null);
+              setAuditionHistory(null);
+            }
+          }}
+        >
           <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-md">
             {drawerItem && (
               <>
@@ -1061,19 +1098,120 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
                       </dd>
                     </div>
                     <div>
-                      <dt className="text-xs text-muted-foreground">审核视频链接</dt>
-                      <dd className="mt-0.5">
-                        {drawerItem.auditionUrl ? (
-                          <a
-                            href={drawerItem.auditionUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 break-all text-primary hover:underline"
-                          >
-                            <ExternalLink className="size-3.5 shrink-0" /> {drawerItem.auditionUrl}
-                          </a>
+                      <dt className="text-xs text-muted-foreground">试演视频</dt>
+                      <dd className="mt-1 space-y-2">
+                        {drawerItem.latestAudition?.kind === 'file' && drawerItem.latestAudition.fileId ? (
+                          <div className="space-y-2 rounded-md border bg-muted/20 p-3">
+                            <div className="flex items-start justify-between gap-2 text-xs">
+                              <div className="min-w-0">
+                                <p className="truncate font-medium">
+                                  v{drawerItem.latestAudition.version} · {drawerItem.latestAudition.filename}
+                                </p>
+                                <p className="tabular-nums text-muted-foreground">
+                                  {formatFileSize(drawerItem.latestAudition.size)} · {drawerItem.latestAudition.mime}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() =>
+                                  setPreviewAuditionId((prev) =>
+                                    prev === drawerItem.latestAudition!.fileId ? null : drawerItem.latestAudition!.fileId,
+                                  )
+                                }
+                              >
+                                <Play className="size-3.5" />
+                                {previewAuditionId === drawerItem.latestAudition.fileId ? '收起预览' : '加载预览'}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() =>
+                                  void downloadFile(drawerItem.latestAudition!.fileId!, drawerItem.latestAudition!.filename)
+                                }
+                              >
+                                <Download className="size-3.5" /> 下载原件
+                              </Button>
+                            </div>
+                            {previewAuditionId === drawerItem.latestAudition.fileId && (
+                              <div className="pt-1">
+                                <AuthMedia
+                                  kind={drawerItem.latestAudition.mime.startsWith('audio/') ? 'audio' : 'video'}
+                                  src={`/api/files/${drawerItem.latestAudition.fileId}?inline=1`}
+                                  className="max-h-60 w-full rounded border bg-black"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        ) : drawerItem.auditionUrl || drawerItem.latestAudition?.externalUrl ? (
+                          <div className="space-y-1">
+                            <a
+                              href={drawerItem.latestAudition?.externalUrl || drawerItem.auditionUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 break-all text-primary hover:underline"
+                            >
+                              <ExternalLink className="size-3.5 shrink-0" />{' '}
+                              {drawerItem.latestAudition?.externalUrl || drawerItem.auditionUrl}
+                            </a>
+                            {drawerItem.latestAudition?.externalNote && (
+                              <p className="text-xs text-muted-foreground">{drawerItem.latestAudition.externalNote}</p>
+                            )}
+                          </div>
                         ) : (
                           <span className="text-muted-foreground">暂未提交试演视频</span>
+                        )}
+
+                        {(drawerItem.auditionMediaCount ?? 0) > 1 && (
+                          <div className="pt-1">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-xs text-muted-foreground"
+                              disabled={loadingHistory}
+                              onClick={async () => {
+                                if (auditionHistory) {
+                                  setAuditionHistory(null);
+                                  return;
+                                }
+                                setLoadingHistory(true);
+                                try {
+                                  const res = await api<{ auditions: StageAuditionMedia[] }>(
+                                    `${base}/${detail.id}/items/${drawerItem.id}/auditions`,
+                                  );
+                                  setAuditionHistory(res.auditions);
+                                } catch (err) {
+                                  toast.error((err as Error).message);
+                                } finally {
+                                  setLoadingHistory(false);
+                                }
+                              }}
+                            >
+                              {auditionHistory
+                                ? '收起历史版本'
+                                : loadingHistory
+                                  ? '加载中…'
+                                  : `查看历史版本（${drawerItem.auditionMediaCount}）`}
+                            </Button>
+                            {auditionHistory && (
+                              <ul className="mt-1 space-y-1 rounded-md border bg-muted/10 p-2 text-xs">
+                                {auditionHistory.map((a) => (
+                                  <li key={a.id} className="flex items-center justify-between gap-2">
+                                    <span className="truncate">
+                                      v{a.version} · {a.kind === 'file' ? a.filename : a.externalUrl}
+                                      {a.status === 'active' ? '（当前）' : '（历史）'}
+                                    </span>
+                                    <span className="shrink-0 tabular-nums text-muted-foreground">{fmtLocal(a.createdAt)}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
                         )}
                       </dd>
                     </div>
@@ -1168,6 +1306,17 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
                         size="sm"
                         variant="outline"
                         onClick={() => {
+                          setReopenUntilInput(drawerItem.reopenUntil ? toLocalInput(drawerItem.reopenUntil) : '');
+                          setReissuedUrl(null);
+                          setReissueOpen(true);
+                        }}
+                      >
+                        <KeyRound className="size-4" /> 重发回执
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
                           setEditingItem(drawerItem);
                           setItemFormOpen(true);
                         }}
@@ -1223,6 +1372,91 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
           assignments={detail.assignments}
           onSaved={(signup) => setDetail(signup)}
         />
+
+        <StageFormConfigDialog
+          open={formConfigOpen}
+          onOpenChange={setFormConfigOpen}
+          base={`${base}/${detail.id}`}
+          signup={detail}
+          onUpdated={(signup) => setDetail(signup)}
+        />
+
+        <FormOverlay
+          open={reissueOpen}
+          onOpenChange={setReissueOpen}
+          title="重发私人回执链接"
+          description="签发新的私人回执链接后，旧回执链接及旧上传会话会立即作废。可同时设置限时重开修改。"
+        >
+          {drawerItem && (
+            <div className="space-y-4 text-sm">
+              <div className="space-y-1.5">
+                <Label htmlFor="reissue-reopen">限时重开修改至（可选）</Label>
+                <Input
+                  id="reissue-reopen"
+                  type="datetime-local"
+                  value={reopenUntilInput}
+                  onChange={(e) => setReopenUntilInput(e.target.value)}
+                />
+                <p className="text-xs text-muted-foreground">
+                  留空则沿用批次截止时间；填写未来时间后，仅「{drawerItem.code || drawerItem.name}」可在该时间前补交修改。
+                </p>
+              </div>
+              {reissuedUrl && (
+                <div className="space-y-2 rounded-md border bg-muted/20 p-3">
+                  <p className="text-xs font-medium">新私人回执链接（仅展示一次，请发送给选手本人）</p>
+                  <Input readOnly value={reissuedUrl} aria-label="新私人回执链接" className="font-mono text-xs" />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(reissuedUrl);
+                        toast.success('已复制新回执链接');
+                      } catch {
+                        toast.error('复制失败，请手动选中复制');
+                      }
+                    }}
+                  >
+                    <Copy className="size-3.5" /> 复制链接
+                  </Button>
+                </div>
+              )}
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setReissueOpen(false)}>
+                  关闭
+                </Button>
+                <Button
+                  type="button"
+                  disabled={reissuing}
+                  onClick={async () => {
+                    setReissuing(true);
+                    try {
+                      const res = await api<{ receiptToken: string; signup: StageSignup }>(
+                        `${base}/${detail.id}/items/${drawerItem.id}/receipt/reissue`,
+                        {
+                          method: 'POST',
+                          body: {
+                            reopenUntil: reopenUntilInput ? new Date(reopenUntilInput).toISOString() : null,
+                          },
+                        },
+                      );
+                      setDetail(res.signup);
+                      setReissuedUrl(`${window.location.origin}/s/receipt/${res.receiptToken}`);
+                      toast.success('已签发新回执链接，旧链接已作废');
+                    } catch (err) {
+                      toast.error((err as Error).message);
+                    } finally {
+                      setReissuing(false);
+                    }
+                  }}
+                >
+                  {reissuing ? '签发中…' : '签发新回执'}
+                </Button>
+              </div>
+            </div>
+          )}
+        </FormOverlay>
 
         <SignupFormDialog
           open={formOpen}

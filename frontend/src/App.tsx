@@ -18,6 +18,8 @@ import OnsitePage from './pages/OnsitePage';
 import ProjectHome from './pages/ProjectHome';
 import Projects from './pages/Projects';
 import PublicLostFound from './pages/PublicLostFound';
+import PublicStageForm from './pages/PublicStageForm';
+import PublicStageReceipt from './pages/PublicStageReceipt';
 import Register from './pages/Register';
 import RundownScreenPage from './pages/RundownScreenPage';
 import WorkSheetPrint from './pages/WorkSheetPrint';
@@ -69,6 +71,8 @@ export default function App() {
         <Route path="/register" element={<Register />} />
         <Route path="/lf/:token" element={<PublicLostFound />} />
         <Route path="/screen/:token" element={<RundownScreenPage />} />
+        <Route path="/s/form/:token" element={<PublicStageForm />} />
+        <Route path="/s/receipt/:token" element={<PublicStageReceipt />} />
         <Route
           path="/invite/:token"
           element={
