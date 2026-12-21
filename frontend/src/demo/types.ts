@@ -373,6 +373,7 @@ export interface DbStageSignupItem {
   isWaitlist?: boolean;
   withdrawnAt?: string | null;
   withdrawnReason?: string;
+  reopenUntil?: string | null;
   source?: 'manual' | 'table_import' | 'public_form' | 'qq';
   note: string;
   status: 'pending' | 'approved' | 'rejected';
@@ -393,6 +394,23 @@ export interface DbStageSignup {
     managerUserIds: string[];
     reviewerUserIds: string[];
     deciderUserIds: string[];
+  };
+  formConfig?: {
+    enabled: boolean;
+    version: number;
+    submitDeadlineAt: string | null;
+    allowedProgramTypes: string[];
+    fieldVisibility: {
+      showUnavailableSlots: boolean;
+      showMinChangeover: boolean;
+      showPropsNote: boolean;
+      showVenueNote: boolean;
+      showNote: boolean;
+    };
+    auditionMode: 'upload' | 'external_link' | 'both';
+    privacyNotice: string;
+    retentionDays: number;
+    maxBatchStorageMb: number;
   };
   items: DbStageSignupItem[];
   createdBy: string;

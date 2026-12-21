@@ -21,6 +21,51 @@ export interface IStageSignupConstraints {
 
 export type StageSignupCompleteness = 'draft_incomplete' | 'complete' | 'need_fix';
 export type StageSignupSource = 'manual' | 'table_import' | 'public_form' | 'qq';
+export type StageAuditionMode = 'upload' | 'external_link' | 'both';
+
+export interface IStageFormFieldVisibility {
+  showUnavailableSlots: boolean;
+  showMinChangeover: boolean;
+  showPropsNote: boolean;
+  showVenueNote: boolean;
+  showNote: boolean;
+}
+
+export interface IStageFormConfig {
+  enabled: boolean;
+  version: number;
+  submitDeadlineAt: Date | null;
+  allowedProgramTypes: string[];
+  fieldVisibility: IStageFormFieldVisibility;
+  auditionMode: StageAuditionMode;
+  privacyNotice: string;
+  retentionDays: number;
+  maxBatchStorageMb: number;
+}
+
+export const DEFAULT_PROGRAM_TYPES = ['宅舞', '翻唱', '乐队', '舞台剧', '走秀', '其他'];
+export const DEFAULT_PRIVACY_NOTICE =
+  '你提交的节目信息、联系方式与试演视频仅用于本次活动舞台报名审核与对接联系，不对外公开，审核结束后按活动安排清理。';
+
+export function defaultFormConfig(): IStageFormConfig {
+  return {
+    enabled: false,
+    version: 1,
+    submitDeadlineAt: null,
+    allowedProgramTypes: [...DEFAULT_PROGRAM_TYPES],
+    fieldVisibility: {
+      showUnavailableSlots: true,
+      showMinChangeover: true,
+      showPropsNote: true,
+      showVenueNote: true,
+      showNote: true,
+    },
+    auditionMode: 'both',
+    privacyNotice: DEFAULT_PRIVACY_NOTICE,
+    retentionDays: 30,
+    maxBatchStorageMb: 2048,
+  };
+}
 
 export interface IStageSignupReview {
   userId: Types.ObjectId;
@@ -44,6 +89,7 @@ export interface IStageSignupItem {
   isWaitlist: boolean;
   withdrawnAt: Date | null;
   withdrawnReason: string;
+  reopenUntil: Date | null;
   source: StageSignupSource;
   createdByUserId: Types.ObjectId | null;
   formVersion: number;
@@ -62,6 +108,7 @@ export interface IStageSignup {
   codePrefix: string;
   nextItemSeq: number;
   assignments: IStageSignupAssignments;
+  formConfig: IStageFormConfig;
   items: Types.DocumentArray<IStageSignupItem>;
   createdBy: Types.ObjectId;
   createdAt: Date;
@@ -88,6 +135,37 @@ const schema = new Schema<IStageSignup>(
         deciderUserIds: { type: [Schema.Types.ObjectId], ref: 'User', default: [] },
       },
       default: () => ({ managerUserIds: [], reviewerUserIds: [], deciderUserIds: [] }),
+    },
+    formConfig: {
+      _id: false,
+      type: {
+        enabled: { type: Boolean, default: false },
+        version: { type: Number, default: 1 },
+        submitDeadlineAt: { type: Date, default: null },
+        allowedProgramTypes: { type: [String], default: () => [...DEFAULT_PROGRAM_TYPES] },
+        fieldVisibility: {
+          _id: false,
+          type: {
+            showUnavailableSlots: { type: Boolean, default: true },
+            showMinChangeover: { type: Boolean, default: true },
+            showPropsNote: { type: Boolean, default: true },
+            showVenueNote: { type: Boolean, default: true },
+            showNote: { type: Boolean, default: true },
+          },
+          default: () => ({
+            showUnavailableSlots: true,
+            showMinChangeover: true,
+            showPropsNote: true,
+            showVenueNote: true,
+            showNote: true,
+          }),
+        },
+        auditionMode: { type: String, enum: ['upload', 'external_link', 'both'], default: 'both' },
+        privacyNotice: { type: String, default: DEFAULT_PRIVACY_NOTICE },
+        retentionDays: { type: Number, default: 30 },
+        maxBatchStorageMb: { type: Number, default: 2048 },
+      },
+      default: () => defaultFormConfig(),
     },
     items: {
       type: [
@@ -134,6 +212,7 @@ const schema = new Schema<IStageSignup>(
           isWaitlist: { type: Boolean, default: false },
           withdrawnAt: { type: Date, default: null },
           withdrawnReason: { type: String, default: '' },
+          reopenUntil: { type: Date, default: null },
           source: {
             type: String,
             enum: ['manual', 'table_import', 'public_form', 'qq'],

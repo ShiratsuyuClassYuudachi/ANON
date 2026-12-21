@@ -14,7 +14,8 @@ import type { Response } from 'express';
 import type { Types } from 'mongoose';
 import { config } from '../config';
 import { fixFilename } from '../middleware/upload';
-import { File, type FileDoc } from '../models/File';
+import { File, type FileDoc, type FilePurpose, type FileSourceType } from '../models/File';
+import { AppError } from '../utils/errors';
 
 /**
  * 文件存储抽象：配置了 S3_ENDPOINT 时写入 S3 兼容对象存储，否则写本地磁盘。
@@ -45,11 +46,21 @@ export function isS3Ref(ref: string): boolean {
   return ref.startsWith(S3_PREFIX);
 }
 
-/** 将 multer 上传的文件落入最终存储并创建 File 文档（S3 模式下暂存文件随上传删除） */
+export interface PersistUploadMeta {
+  purpose?: FilePurpose;
+  ownerEntityId?: Types.ObjectId | null;
+  sourceType?: FileSourceType;
+  uploaderLabel?: string;
+  sha256?: string;
+  expiresAt?: Date | null;
+}
+
+/** 将 multer 上传的文件落入最终存储并创建 File 文档（S3 模式下暂存文件随上传删除；支持匿名上传 userId=null） */
 export async function persistUploads(
   files: Express.Multer.File[],
   projectId: Types.ObjectId,
-  userId: string | Types.ObjectId | undefined,
+  userId: string | Types.ObjectId | null | undefined,
+  meta?: PersistUploadMeta,
 ): Promise<FileDoc[]> {
   if (!files.length) return [];
   const refs = await Promise.all(
@@ -58,11 +69,17 @@ export async function persistUploads(
   return File.insertMany(
     files.map((f, i) => ({
       projectId,
+      purpose: meta?.purpose ?? 'general',
+      ownerEntityId: meta?.ownerEntityId ?? null,
       filename: fixFilename(f.originalname),
       path: refs[i],
       mime: f.mimetype,
       size: f.size,
-      uploadedBy: userId as Types.ObjectId,
+      uploadedBy: (userId ?? null) as Types.ObjectId | null,
+      sourceType: meta?.sourceType ?? 'member',
+      uploaderLabel: meta?.uploaderLabel ?? '',
+      sha256: meta?.sha256 ?? '',
+      expiresAt: meta?.expiresAt ?? null,
     })),
   );
 }
@@ -144,18 +161,47 @@ export async function deleteStored(ref: string, strict = false): Promise<void> {
   }
 }
 
-/** 发送存储对象到响应：本地下载走 res.download/sendFile，S3 走流式转发 */
-export async function sendStoredFile(res: Response, ref: string, downloadName?: string): Promise<void> {
+/** 发送存储对象到响应：本地下载走 res.download/sendFile（原生支持 Range），S3 走流式转发并支持 HTTP Range 206 */
+export async function sendStoredFile(
+  res: Response,
+  ref: string,
+  downloadName?: string,
+  opts?: { rangeHeader?: string; mime?: string },
+): Promise<void> {
   if (!isS3Ref(ref)) {
     const p = path.resolve(ref);
-    if (downloadName) res.download(p, downloadName);
-    else res.sendFile(p);
+    if (downloadName) {
+      res.download(p, downloadName);
+    } else {
+      if (opts?.mime) res.type(opts.mime);
+      res.sendFile(p);
+    }
     return;
   }
-  const obj = await client().send(
-    new GetObjectCommand({ Bucket: config.s3.bucket, Key: ref.slice(S3_PREFIX.length) }),
-  );
-  res.setHeader('Content-Type', obj.ContentType ?? 'application/octet-stream');
+  const range = !downloadName && opts?.rangeHeader ? opts.rangeHeader.trim() : undefined;
+  let obj;
+  try {
+    obj = await client().send(
+      new GetObjectCommand({
+        Bucket: config.s3.bucket,
+        Key: ref.slice(S3_PREFIX.length),
+        ...(range ? { Range: range } : {}),
+      }),
+    );
+  } catch (err) {
+    const code = err instanceof S3ServiceException ? err.name : '';
+    const status = (err as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
+    if (code === 'InvalidRange' || status === 416) {
+      throw new AppError(416, 'range_not_satisfiable', '请求的字节范围无效');
+    }
+    throw err;
+  }
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Content-Type', obj.ContentType ?? opts?.mime ?? 'application/octet-stream');
+  if (obj.ContentRange) {
+    res.status(206);
+    res.setHeader('Content-Range', obj.ContentRange);
+  }
   if (obj.ContentLength !== undefined) res.setHeader('Content-Length', String(obj.ContentLength));
   if (downloadName) {
     res.setHeader(
@@ -163,5 +209,9 @@ export async function sendStoredFile(res: Response, ref: string, downloadName?: 
       `attachment; filename*=UTF-8''${encodeURIComponent(downloadName)}`,
     );
   }
-  (obj.Body as Readable).pipe(res);
+  const body = obj.Body as Readable;
+  res.on('close', () => {
+    if (!body.destroyed) body.destroy();
+  });
+  body.pipe(res);
 }

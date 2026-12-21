@@ -374,15 +374,53 @@ export interface StageSignupItem {
   participants: StageParticipant[];
   primaryContact: StageSignupPrimaryContact;
   auditionUrl: string;
+  latestAudition?: StageAuditionMedia | null;
+  auditionMediaCount?: number;
   constraints: StageSignupConstraints;
   completeness: StageSignupCompleteness;
   isWaitlist: boolean;
   withdrawnAt: string | null;
   withdrawnReason: string;
+  reopenUntil?: string | null;
   source: StageSignupSource;
   note: string;
   status: 'pending' | 'approved' | 'rejected';
   reviews: StageSignupReview[];
+}
+export type StageAuditionMode = 'upload' | 'external_link' | 'both';
+export interface StageFormFieldVisibility {
+  showUnavailableSlots: boolean;
+  showMinChangeover: boolean;
+  showPropsNote: boolean;
+  showVenueNote: boolean;
+  showNote: boolean;
+}
+export interface StageFormConfig {
+  enabled: boolean;
+  version: number;
+  submitDeadlineAt: string | null;
+  allowedProgramTypes: string[];
+  fieldVisibility: StageFormFieldVisibility;
+  auditionMode: StageAuditionMode;
+  privacyNotice: string;
+  retentionDays: number;
+  maxBatchStorageMb: number;
+}
+export interface StageAuditionMedia {
+  id: string;
+  version: number;
+  kind: 'file' | 'external_link';
+  fileId: string | null;
+  filename: string;
+  mime: string;
+  size: number;
+  sha256: string;
+  externalUrl: string;
+  externalNote: string;
+  status: 'active' | 'broken' | 'superseded';
+  brokenReason: string;
+  submittedSource: string;
+  createdAt: string;
 }
 export interface StageSignup {
   id: string;
@@ -393,6 +431,9 @@ export interface StageSignup {
   rev: number;
   codePrefix: string;
   nextItemSeq: number;
+  formConfig?: StageFormConfig;
+  formLinkActive?: boolean;
+  formLinkUpdatedAt?: string | null;
   assignments: StageSignupAssignments;
   myBatchAccess: StageSignupBatchAccess;
   items: StageSignupItem[];
@@ -413,9 +454,57 @@ export interface StageSignupSummary {
   missingAuditionCount: number;
   totalDurationMin: number;
   availableMin: number;
+  formEnabled?: boolean;
   myBatchAccess: StageSignupBatchAccess;
   createdAt: string;
   updatedAt: string;
+}
+export interface PublicStageFormResponse {
+  projectName: string;
+  signupId: string;
+  batchName: string;
+  startAt: string;
+  endAt: string;
+  note: string;
+  formConfig: StageFormConfig;
+  limits: {
+    maxFileMb: number;
+    maxFileBytes: number;
+    chunkSizeBytes: number;
+    allowedExtensions: string[];
+  };
+  deadlinePassed: boolean;
+}
+export interface PublicStageItem {
+  id: string;
+  code: string;
+  name: string;
+  programType: string;
+  durationMin: number;
+  participants: StageParticipant[];
+  primaryContact: StageSignupPrimaryContact;
+  auditionUrl: string;
+  constraints: StageSignupConstraints;
+  note: string;
+  status: 'pending' | 'approved' | 'rejected';
+  withdrawnAt: string | null;
+  reopenUntil: string | null;
+  completeness: StageSignupCompleteness;
+  auditions: StageAuditionMedia[];
+}
+export interface PublicStageReceiptResponse {
+  projectName: string;
+  signupId: string;
+  batchName: string;
+  startAt: string;
+  endAt: string;
+  note: string;
+  formConfig: StageFormConfig;
+  limits: PublicStageFormResponse['limits'];
+  editable: boolean;
+  editClosedReason: string;
+  effectiveDeadlineAt: string | null;
+  item: PublicStageItem;
 }
 
 export interface StageSignupImportRowError {

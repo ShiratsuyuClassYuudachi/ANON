@@ -3,7 +3,7 @@ import { encryptWithPassphrase } from '../crypto';
 import type { Db, DbProject, DbStage, DbUser } from './types';
 
 /** 种子结构版本：变更时递增，旧会话数据自动作废重种，防 schema 漂移 */
-export const DB_VERSION = 12;
+export const DB_VERSION = 13;
 
 // 种子数据：全部日期相对构建时刻（new Date()）计算，保证演示站任何时候打开都「正在进行中」。
 
@@ -472,6 +472,23 @@ export async function buildSeed(): Promise<Db> {
       codePrefix: 'S',
       nextItemSeq: 7,
       assignments: { managerUserIds: ['u-01'], reviewerUserIds: ['u-01', 'u-02'], deciderUserIds: ['u-demo'] },
+      formConfig: {
+        enabled: true,
+        version: 1,
+        submitDeadlineAt: dayAt(14, 23, 59),
+        allowedProgramTypes: ['宅舞', '翻唱', '乐队', '舞台剧', '走秀', '其他'],
+        fieldVisibility: {
+          showUnavailableSlots: true,
+          showMinChangeover: true,
+          showPropsNote: true,
+          showVenueNote: true,
+          showNote: true,
+        },
+        auditionMode: 'both',
+        privacyNotice: '你提交的节目信息、联系方式与试演视频仅用于本次活动舞台报名审核与对接联系，不对外公开，审核结束后按活动安排清理。',
+        retentionDays: 30,
+        maxBatchStorageMb: 2048,
+      },
       items: [
         { id: 'ssi-01', code: 'S1', rev: 1, name: '宅歌连唱', programType: '演唱', durationMin: 20, participants: [{ cn: '千羽', contact: '微信 qianyu_live' }], primaryContact: { name: '千羽', contact: '微信 qianyu_live' }, auditionUrl: 'https://www.bilibili.com/video/BV1demo001', constraints: { unavailableSlots: [], minChangeoverMin: 2, propsNote: '手持麦 2 支', venueNote: '' }, completeness: 'complete', isWaitlist: false, withdrawnAt: null, withdrawnReason: '', source: 'manual', note: '', status: 'approved',
           reviews: [

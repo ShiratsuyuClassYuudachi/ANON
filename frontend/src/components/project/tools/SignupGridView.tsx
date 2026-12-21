@@ -370,9 +370,17 @@ export default function SignupGridView({
                     </div>
                   </td>
                   <td className="whitespace-nowrap border-b px-3 py-2 text-xs">
-                    {it.auditionUrl ? (
+                    {it.latestAudition?.kind === 'file' ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenDetail(it)}
+                        className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-primary hover:underline"
+                      >
+                        已上传 v{it.latestAudition.version}
+                      </button>
+                    ) : it.auditionUrl || it.latestAudition?.externalUrl ? (
                       <a
-                        href={it.auditionUrl}
+                        href={it.latestAudition?.externalUrl || it.auditionUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 whitespace-nowrap text-primary hover:underline"

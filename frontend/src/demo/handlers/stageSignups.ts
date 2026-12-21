@@ -22,6 +22,123 @@ interface DemoPreview {
 const demoPreviews = new Map<string, DemoPreview>();
 const demoReceipts = new Map<string, { requestHash: string; responseBody: Record<string, unknown> }>();
 
+interface DemoAuditionMedia {
+  id: string;
+  version: number;
+  kind: 'file' | 'external_link';
+  fileId: string | null;
+  filename: string;
+  mime: string;
+  size: number;
+  sha256: string;
+  externalUrl: string;
+  externalNote: string;
+  status: 'active' | 'broken' | 'superseded';
+  brokenReason: string;
+  submittedSource: string;
+  createdAt: string;
+}
+
+const demoFormTokens = new Map<string, { signupId: string; revoked: boolean }>([
+  ['demo-stage-form', { signupId: 'ss-01', revoked: false }],
+]);
+const demoItemReceiptTokens = new Map<string, { signupId: string; itemId: string; revoked: boolean }>([
+  ['demo-stage-receipt', { signupId: 'ss-01', itemId: 'ssi-01', revoked: false }],
+]);
+const demoSubmissionsDedup = new Map<string, { itemId: string; code: string }>();
+const demoAuditions = new Map<string, DemoAuditionMedia[]>();
+const demoUploads = new Map<string, { token: string; filename: string; mime: string; size: number; received: number }>();
+
+function defaultDemoFormConfig() {
+  return {
+    enabled: false,
+    version: 1,
+    submitDeadlineAt: null as string | null,
+    allowedProgramTypes: ['宅舞', '翻唱', '乐队', '舞台剧', '走秀', '其他'],
+    fieldVisibility: {
+      showUnavailableSlots: true,
+      showMinChangeover: true,
+      showPropsNote: true,
+      showVenueNote: true,
+      showNote: true,
+    },
+    auditionMode: 'both' as 'upload' | 'external_link' | 'both',
+    privacyNotice: '你提交的节目信息、联系方式与试演视频仅用于本次活动舞台报名审核与对接联系，不对外公开，审核结束后按活动安排清理。',
+    retentionDays: 30,
+    maxBatchStorageMb: 2048,
+  };
+}
+
+function getDemoFormConfig(s: DbStageSignup) {
+  return s.formConfig ?? defaultDemoFormConfig();
+}
+
+function latestDemoAudition(itemId: string): DemoAuditionMedia | null {
+  const list = demoAuditions.get(itemId) ?? [];
+  return list.find((a) => a.status === 'active') ?? list[0] ?? null;
+}
+
+function appendDemoAudition(itemId: string, entry: Omit<DemoAuditionMedia, 'id' | 'version' | 'status' | 'brokenReason' | 'createdAt'>) {
+  const list = demoAuditions.get(itemId) ?? [];
+  for (const row of list) if (row.status === 'active') row.status = 'superseded';
+  const next: DemoAuditionMedia = {
+    id: uid(),
+    version: list.length + 1,
+    status: 'active',
+    brokenReason: '',
+    createdAt: nowIso(),
+    ...entry,
+  };
+  list.unshift(next);
+  demoAuditions.set(itemId, list);
+  return next;
+}
+
+function serializeDemoPublicMeta(db: Db, s: DbStageSignup) {
+  const proj = db.projects.find((p) => p.id === s.projectId);
+  return {
+    projectName: proj?.name ?? '演示项目',
+    signupId: s.id,
+    batchName: s.name,
+    startAt: s.startAt,
+    endAt: s.endAt,
+    note: s.note,
+    formConfig: getDemoFormConfig(s),
+    limits: {
+      maxFileMb: 200,
+      maxFileBytes: 200 * 1024 * 1024,
+      chunkSizeBytes: 8 * 1024 * 1024,
+      allowedExtensions: ['.mp4', '.mov', '.webm', '.m4v', '.3gp', '.mkv', '.mp3', '.wav', '.ogg', '.m4a', '.aac', '.flac'],
+    },
+  };
+}
+
+function serializeDemoPublicItem(it: DbStageSignupItem) {
+  const auditions = demoAuditions.get(it.id) ?? [];
+  return {
+    id: it.id,
+    code: it.code ?? '',
+    name: it.name,
+    programType: it.programType ?? '',
+    durationMin: it.durationMin,
+    participants: it.participants.map((p) => ({ cn: p.cn, contact: p.contact })),
+    primaryContact: { name: it.primaryContact?.name ?? '', contact: it.primaryContact?.contact ?? '' },
+    auditionUrl: it.auditionUrl ?? '',
+    constraints: {
+      unavailableSlots: it.constraints?.unavailableSlots ?? [],
+      minChangeoverMin: it.constraints?.minChangeoverMin ?? null,
+      propsNote: it.constraints?.propsNote ?? '',
+      venueNote: it.constraints?.venueNote ?? '',
+    },
+    note: it.note ?? '',
+    status: it.status,
+    withdrawnAt: it.withdrawnAt ?? null,
+    reopenUntil: it.reopenUntil ?? null,
+    completeness: defaultCompleteness(it),
+    auditions,
+  };
+}
+
 function normText(s: string) {
   return s.trim().toLowerCase().replace(/\s+/g, '');
 }
@@ -53,6 +170,8 @@ function defaultCompleteness(it: DbStageSignupItem) {
 }
 
 function itemJson(db: Db, it: DbStageSignupItem, access: StageSignupBatchAccess) {
+  const latestAudition = latestDemoAudition(it.id);
+  const count = (demoAuditions.get(it.id) ?? []).length;
   return {
     id: it.id,
     code: it.code ?? '',
@@ -66,16 +185,19 @@ function itemJson(db: Db, it: DbStageSignupItem, access: StageSignupBatchAccess)
       contact: access.canSeeContacts ? (it.primaryContact?.contact ?? '') : '',
     },
     auditionUrl: it.auditionUrl ?? '',
+    latestAudition,
+    auditionMediaCount: count,
     constraints: {
       unavailableSlots: it.constraints?.unavailableSlots ?? [],
       minChangeoverMin: it.constraints?.minChangeoverMin ?? null,
       propsNote: it.constraints?.propsNote ?? '',
       venueNote: it.constraints?.venueNote ?? '',
     },
-    completeness: defaultCompleteness(it),
+    completeness: latestAudition ? 'complete' : defaultCompleteness(it),
     isWaitlist: Boolean(it.isWaitlist && it.status === 'pending'),
     withdrawnAt: it.withdrawnAt ?? null,
     withdrawnReason: it.withdrawnReason ?? '',
+    reopenUntil: it.reopenUntil ?? null,
     source: it.source ?? 'manual',
     note: it.note,
     status: it.status,
@@ -103,6 +225,9 @@ function signupJson(db: Db, s: DbStageSignup) {
     rev: s.rev ?? 1,
     codePrefix: s.codePrefix || 'S',
     nextItemSeq: s.nextItemSeq ?? 1,
+    formConfig: getDemoFormConfig(s),
+    formLinkActive: Boolean(s.formConfig?.enabled && [...demoFormTokens.values()].some((t) => t.signupId === s.id && !t.revoked)),
+    formLinkUpdatedAt: s.updatedAt,
     assignments: {
       managerUserIds: [...a.managerUserIds],
       reviewerUserIds: [...a.reviewerUserIds],
@@ -716,5 +841,215 @@ export const stageSignupRoutes: Route[] = [
     }
     rundown.updatedAt = nowIso();
     return json({ rundown: rundownJson(ctx.db, rundown) });
+  }),
+
+  def('PUT', '/api/projects/:pid/stage-signups/:sid/form-config', async (ctx) => {
+    requireProject(ctx);
+    const s = findSignup(ctx);
+    const b = bodyObj(ctx);
+    const cur = getDemoFormConfig(s);
+    const enabled = b.enabled !== undefined ? b.enabled === true : cur.enabled;
+    s.formConfig = {
+      enabled,
+      version: cur.version + 1,
+      submitDeadlineAt: b.submitDeadlineAt !== undefined ? (b.submitDeadlineAt ? String(b.submitDeadlineAt) : null) : cur.submitDeadlineAt,
+      allowedProgramTypes: Array.isArray(b.allowedProgramTypes) ? b.allowedProgramTypes.map(String).filter(Boolean) : cur.allowedProgramTypes,
+      fieldVisibility: { ...cur.fieldVisibility, ...((b.fieldVisibility as Record<string, boolean>) ?? {}) },
+      auditionMode: (b.auditionMode === 'upload' || b.auditionMode === 'external_link' || b.auditionMode === 'both') ? b.auditionMode : cur.auditionMode,
+      privacyNotice: typeof b.privacyNotice === 'string' && b.privacyNotice.trim() ? b.privacyNotice.trim() : cur.privacyNotice,
+      retentionDays: typeof b.retentionDays === 'number' ? b.retentionDays : cur.retentionDays,
+      maxBatchStorageMb: typeof b.maxBatchStorageMb === 'number' ? b.maxBatchStorageMb : cur.maxBatchStorageMb,
+    };
+    s.rev = (s.rev ?? 1) + 1;
+    s.updatedAt = nowIso();
+    let formToken: string | null = null;
+    if (enabled) {
+      const hasActive = [...demoFormTokens.values()].some((t) => t.signupId === s.id && !t.revoked);
+      if (b.rotateToken === true || !hasActive) {
+        for (const t of demoFormTokens.values()) if (t.signupId === s.id) t.revoked = true;
+        formToken = `demo-form-${uid()}`;
+        demoFormTokens.set(formToken, { signupId: s.id, revoked: false });
+      }
+    } else {
+      for (const t of demoFormTokens.values()) if (t.signupId === s.id) t.revoked = true;
+    }
+    return json({ formToken, signup: signupJson(ctx.db, s) });
+  }),
+
+  def('POST', '/api/projects/:pid/stage-signups/:sid/items/:itemId/receipt/reissue', async (ctx) => {
+    requireProject(ctx);
+    const s = findSignup(ctx);
+    const item = findItem(s, ctx.params.itemId);
+    const b = bodyObj(ctx);
+    if (b.reopenUntil !== undefined) {
+      item.reopenUntil = b.reopenUntil ? String(b.reopenUntil) : null;
+      item.rev = (item.rev ?? 1) + 1;
+      s.rev = (s.rev ?? 1) + 1;
+      s.updatedAt = nowIso();
+    }
+    for (const t of demoItemReceiptTokens.values()) {
+      if (t.signupId === s.id && t.itemId === item.id) t.revoked = true;
+    }
+    const raw = `demo-rec-${uid()}`;
+    demoItemReceiptTokens.set(raw, { signupId: s.id, itemId: item.id, revoked: false });
+    return json({ receiptToken: raw, reopenUntil: item.reopenUntil ?? null, signup: signupJson(ctx.db, s) });
+  }),
+
+  def('GET', '/api/projects/:pid/stage-signups/:sid/items/:itemId/auditions', async (ctx) => {
+    requireProject(ctx);
+    const s = findSignup(ctx);
+    findItem(s, ctx.params.itemId);
+    return json({ auditions: demoAuditions.get(ctx.params.itemId) ?? [] });
+  }),
+
+  // ---------- 公开免登录自助报名与回执 ----------
+
+  def('GET', '/api/public/stage-forms/:token', async (ctx) => {
+    const rec = demoFormTokens.get(ctx.params.token);
+    if (!rec) throw notFound('链接不存在');
+    if (rec.revoked) return json({ error: { code: 'token_revoked', message: '链接已作废' } }, 410);
+    const s = ctx.db.stageSignups.find((x) => x.id === rec.signupId);
+    if (!s || !getDemoFormConfig(s).enabled) return json({ error: { code: 'form_closed', message: '本批次自助报名已关闭' } }, 410);
+    const cfg = getDemoFormConfig(s);
+    const deadlinePassed = Boolean(cfg.submitDeadlineAt && new Date(cfg.submitDeadlineAt).getTime() <= Date.now());
+    return json({ ...serializeDemoPublicMeta(ctx.db, s), deadlinePassed });
+  }),
+
+  def('POST', '/api/public/stage-forms/:token', async (ctx) => {
+    const rec = demoFormTokens.get(ctx.params.token);
+    if (!rec) throw notFound('链接不存在');
+    if (rec.revoked) return json({ error: { code: 'token_revoked', message: '链接已作废' } }, 410);
+    const s = ctx.db.stageSignups.find((x) => x.id === rec.signupId);
+    if (!s || !getDemoFormConfig(s).enabled) return json({ error: { code: 'form_closed', message: '本批次自助报名已关闭' } }, 410);
+    const b = bodyObj(ctx);
+    const cid = typeof b.clientSubmissionId === 'string' ? b.clientSubmissionId.trim() : '';
+    if (cid && demoSubmissionsDedup.has(`${s.id}:${cid}`)) {
+      const hit = demoSubmissionsDedup.get(`${s.id}:${cid}`)!;
+      const existing = s.items.find((x) => x.id === hit.itemId)!;
+      return json({ deduplicated: true, code: existing.code ?? '', item: serializeDemoPublicItem(existing), receiptToken: null });
+    }
+    const name = String(b.name ?? '').trim();
+    if (!name) throw badRequest('请填写节目名称');
+    const [code] = nextCodes(s, 1);
+    const itemId = uid();
+    const uploadId = typeof b.auditionUploadId === 'string' ? b.auditionUploadId.trim() : '';
+    const externalUrl = String(b.auditionUrl ?? '').trim();
+    const newItem: DbStageSignupItem = {
+      id: itemId,
+      code,
+      rev: 1,
+      name,
+      programType: String(b.programType ?? ''),
+      durationMin: assertDurationMin(b.durationMin),
+      participants: parseParticipants(b.participants),
+      primaryContact: parsePrimaryContact(b.primaryContact),
+      auditionUrl: uploadId ? '' : externalUrl,
+      constraints: parseConstraints(b.constraints),
+      completeness: 'complete',
+      isWaitlist: false,
+      withdrawnAt: null,
+      withdrawnReason: '',
+      reopenUntil: null,
+      source: 'public_form',
+      note: String(b.note ?? '').trim(),
+      status: 'pending',
+      reviews: [],
+    };
+    s.items.push(newItem);
+    if (uploadId && demoUploads.has(uploadId)) {
+      const u = demoUploads.get(uploadId)!;
+      appendDemoAudition(itemId, {
+        kind: 'file', fileId: null, filename: u.filename, mime: u.mime, size: u.size,
+        sha256: 'demo-sha256', externalUrl: '', externalNote: '', submittedSource: 'public_form',
+      });
+      demoUploads.delete(uploadId);
+    } else if (externalUrl) {
+      appendDemoAudition(itemId, {
+        kind: 'external_link', fileId: null, filename: '', mime: '', size: 0,
+        sha256: '', externalUrl, externalNote: String(b.auditionNote ?? ''), submittedSource: 'public_form',
+      });
+    }
+    const receiptToken = `demo-rec-${uid()}`;
+    demoItemReceiptTokens.set(receiptToken, { signupId: s.id, itemId, revoked: false });
+    if (cid) demoSubmissionsDedup.set(`${s.id}:${cid}`, { itemId, code });
+    return json({ deduplicated: false, code, item: serializeDemoPublicItem(newItem), receiptToken }, 201);
+  }),
+
+  def('POST', '/api/public/stage-uploads', async (ctx) => {
+    const b = bodyObj(ctx);
+    const id = uid();
+    const size = Number(b.size ?? 0);
+    demoUploads.set(id, {
+      token: '',
+      filename: String(b.filename ?? 'demo.mp4'),
+      mime: String(b.mime || 'video/mp4'),
+      size,
+      received: 0,
+    });
+    return json({ uploadId: id, chunkSize: 8 * 1024 * 1024, received: 0, maxFileSizeBytes: 200 * 1024 * 1024 }, 201);
+  }),
+
+  def('GET', '/api/public/stage-uploads/:uploadId', async (ctx) => {
+    const u = demoUploads.get(ctx.params.uploadId);
+    if (!u) throw notFound('上传会话不存在');
+    return json({ uploadId: ctx.params.uploadId, received: u.received, totalSize: u.size, chunkSize: 8 * 1024 * 1024, completed: u.received >= u.size });
+  }),
+
+  def('PUT', '/api/public/stage-uploads/:uploadId', async (ctx) => {
+    const u = demoUploads.get(ctx.params.uploadId);
+    if (!u) throw notFound('上传会话不存在');
+    u.received = u.size;
+    return json({ received: u.received, completed: true });
+  }),
+
+  def('DELETE', '/api/public/stage-uploads/:uploadId', async (ctx) => {
+    demoUploads.delete(ctx.params.uploadId);
+    return json({ ok: true });
+  }),
+
+  def('GET', '/api/public/stage-submissions/:receiptToken', async (ctx) => {
+    const rec = demoItemReceiptTokens.get(ctx.params.receiptToken);
+    if (!rec) throw notFound('链接不存在');
+    if (rec.revoked) return json({ error: { code: 'token_revoked', message: '该回执链接已作废' } }, 410);
+    const s = ctx.db.stageSignups.find((x) => x.id === rec.signupId);
+    const item = s?.items.find((x) => x.id === rec.itemId);
+    if (!s || !item) throw notFound('报名记录不存在');
+    const cfg = getDemoFormConfig(s);
+    const deadline = item.reopenUntil ?? cfg.submitDeadlineAt;
+    const editable = Boolean(item.reopenUntil && new Date(item.reopenUntil).getTime() > Date.now()) || (cfg.enabled && !item.withdrawnAt && (!cfg.submitDeadlineAt || new Date(cfg.submitDeadlineAt).getTime() > Date.now()));
+    return json({ ...serializeDemoPublicMeta(ctx.db, s), editable, editClosedReason: editable ? '' : '已超过修改截止时间', effectiveDeadlineAt: deadline, item: serializeDemoPublicItem(item) });
+  }),
+
+  def('PATCH', '/api/public/stage-submissions/:receiptToken', async (ctx) => {
+    const rec = demoItemReceiptTokens.get(ctx.params.receiptToken);
+    if (!rec) throw notFound('链接不存在');
+    if (rec.revoked) return json({ error: { code: 'token_revoked', message: '该回执链接已作废' } }, 410);
+    const s = ctx.db.stageSignups.find((x) => x.id === rec.signupId);
+    const item = s?.items.find((x) => x.id === rec.itemId);
+    if (!s || !item) throw notFound('报名记录不存在');
+    const b = bodyObj(ctx);
+    if (b.itemId !== undefined && String(b.itemId) !== item.id) return err(403, 'forbidden', '无权修改其他节目');
+    if (b.name !== undefined) item.name = String(b.name).trim();
+    if (b.programType !== undefined) item.programType = String(b.programType);
+    if (b.durationMin !== undefined) item.durationMin = assertDurationMin(b.durationMin);
+    if (b.primaryContact !== undefined) item.primaryContact = parsePrimaryContact(b.primaryContact);
+    if (b.participants !== undefined) item.participants = parseParticipants(b.participants);
+    if (b.note !== undefined) item.note = String(b.note).trim();
+    if (typeof b.auditionUploadId === 'string' && demoUploads.has(b.auditionUploadId)) {
+      const u = demoUploads.get(b.auditionUploadId)!;
+      item.auditionUrl = '';
+      appendDemoAudition(item.id, {
+        kind: 'file', fileId: null, filename: u.filename, mime: u.mime, size: u.size,
+        sha256: 'demo-sha256', externalUrl: '', externalNote: '', submittedSource: 'public_receipt',
+      });
+      demoUploads.delete(b.auditionUploadId);
+    } else if (typeof b.auditionUrl === 'string' && b.auditionUrl.trim()) {
+      item.auditionUrl = b.auditionUrl.trim();
+      appendDemoAudition(item.id, {
+        kind: 'external_link', fileId: null, filename: '', mime: '', size: 0,
+        sha256: '', externalUrl: b.auditionUrl.trim(), externalNote: String(b.auditionNote ?? ''), submittedSource: 'public_receipt',
+      });
+    }
+    return json({ editable: true, editClosedReason: '', effectiveDeadlineAt: item.reopenUntil ?? getDemoFormConfig(s).submitDeadlineAt, item: serializeDemoPublicItem(item) });
   }),
 ];

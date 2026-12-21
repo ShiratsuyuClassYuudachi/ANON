@@ -28,6 +28,7 @@ import { physicalRouter } from './routes/physical';
 import { risksRouter } from './routes/risks';
 import { stagesRouter } from './routes/stages';
 import { stageRundownsRouter, publicRundownScreenRouter } from './routes/stageRundowns';
+import { publicStageRouter } from './routes/publicStage';
 import { stageSignupsRouter } from './routes/stageSignups';
 import { todosRouter } from './routes/todos';
 import { workModulesRouter } from './routes/workModules';
@@ -96,6 +97,8 @@ const publicLimiter = rateLimit({
 app.use('/api/public/invites', publicInvitesRouter);
 app.use('/api/public/lostfound', publicLimiter, publicLostFoundRouter);
 app.use('/api/public/rundown-screen', publicLimiter, publicRundownScreenRouter);
+// 自助报名与 8 MB 分片上传有独立限流策略，避免被通用公开限流误伤
+app.use('/api/public', publicStageRouter);
 app.use('/api/files', filesRouter);
 app.use('/api/cron', cronRouter);
 
