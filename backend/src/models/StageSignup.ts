@@ -1,6 +1,27 @@
 import { Schema, model, models, type HydratedDocument, type Model, type Types } from 'mongoose';
 import type { IStageParticipant } from './StageRundown';
 
+export interface IStageSignupAssignments {
+  managerUserIds: Types.ObjectId[];
+  reviewerUserIds: Types.ObjectId[];
+  deciderUserIds: Types.ObjectId[];
+}
+
+export interface IStageSignupPrimaryContact {
+  name: string;
+  contact: string;
+}
+
+export interface IStageSignupConstraints {
+  unavailableSlots: string[];
+  minChangeoverMin: number | null;
+  propsNote: string;
+  venueNote: string;
+}
+
+export type StageSignupCompleteness = 'draft_incomplete' | 'complete' | 'need_fix';
+export type StageSignupSource = 'manual' | 'table_import' | 'public_form' | 'qq';
+
 export interface IStageSignupReview {
   userId: Types.ObjectId;
   decision: 'approve' | 'reject';
@@ -10,9 +31,22 @@ export interface IStageSignupReview {
 
 export interface IStageSignupItem {
   _id: Types.ObjectId;
+  code: string;
+  rev: number;
   name: string;
+  programType: string;
   durationMin: number;
   participants: IStageParticipant[];
+  primaryContact: IStageSignupPrimaryContact;
+  auditionUrl: string;
+  constraints: IStageSignupConstraints;
+  completeness: StageSignupCompleteness;
+  isWaitlist: boolean;
+  withdrawnAt: Date | null;
+  withdrawnReason: string;
+  source: StageSignupSource;
+  createdByUserId: Types.ObjectId | null;
+  formVersion: number;
   note: string;
   status: 'pending' | 'approved' | 'rejected';
   reviews: IStageSignupReview[];
@@ -24,6 +58,10 @@ export interface IStageSignup {
   startAt: Date;
   endAt: Date;
   note: string;
+  rev: number;
+  codePrefix: string;
+  nextItemSeq: number;
+  assignments: IStageSignupAssignments;
   items: Types.DocumentArray<IStageSignupItem>;
   createdBy: Types.ObjectId;
   createdAt: Date;
@@ -39,10 +77,25 @@ const schema = new Schema<IStageSignup>(
     startAt: { type: Date, required: true },
     endAt: { type: Date, required: true },
     note: { type: String, default: '' },
+    rev: { type: Number, default: 1 },
+    codePrefix: { type: String, default: 'S' },
+    nextItemSeq: { type: Number, default: 1 },
+    assignments: {
+      _id: false,
+      type: {
+        managerUserIds: { type: [Schema.Types.ObjectId], ref: 'User', default: [] },
+        reviewerUserIds: { type: [Schema.Types.ObjectId], ref: 'User', default: [] },
+        deciderUserIds: { type: [Schema.Types.ObjectId], ref: 'User', default: [] },
+      },
+      default: () => ({ managerUserIds: [], reviewerUserIds: [], deciderUserIds: [] }),
+    },
     items: {
       type: [
         {
+          code: { type: String, default: '' },
+          rev: { type: Number, default: 1 },
           name: { type: String, required: true },
+          programType: { type: String, default: '' },
           durationMin: { type: Number, required: true },
           participants: {
             type: [
@@ -54,6 +107,40 @@ const schema = new Schema<IStageSignup>(
             ],
             default: [],
           },
+          primaryContact: {
+            _id: false,
+            type: {
+              name: { type: String, default: '' },
+              contact: { type: String, default: '' },
+            },
+            default: () => ({ name: '', contact: '' }),
+          },
+          auditionUrl: { type: String, default: '' },
+          constraints: {
+            _id: false,
+            type: {
+              unavailableSlots: { type: [String], default: [] },
+              minChangeoverMin: { type: Number, default: null },
+              propsNote: { type: String, default: '' },
+              venueNote: { type: String, default: '' },
+            },
+            default: () => ({ unavailableSlots: [], minChangeoverMin: null, propsNote: '', venueNote: '' }),
+          },
+          completeness: {
+            type: String,
+            enum: ['draft_incomplete', 'complete', 'need_fix'],
+            default: 'draft_incomplete',
+          },
+          isWaitlist: { type: Boolean, default: false },
+          withdrawnAt: { type: Date, default: null },
+          withdrawnReason: { type: String, default: '' },
+          source: {
+            type: String,
+            enum: ['manual', 'table_import', 'public_form', 'qq'],
+            default: 'manual',
+          },
+          createdByUserId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+          formVersion: { type: Number, default: 0 },
           note: { type: String, default: '' },
           status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
           reviews: {

@@ -26,7 +26,7 @@
 | 仪表盘/聚合 | routes/dashboard.ts、services/dashboard.ts、models/DashboardPreference.ts | project/DashboardTab.tsx | tests/dashboard.test.ts |
 | 风险预警 | routes/risks.ts、models/RiskInstance.ts、services/risk.ts | DashboardTab.tsx（内嵌展示） | tests/dashboard.test.ts |
 | 现场模式/工作模块/任务单 | routes/{onsite,workModules,workSheet}.ts、models/{WorkModule,Incident}.ts、services/workModules.ts | pages/{OnsitePage,WorkSheetPrint}.tsx、project/WorkTab.tsx、lib/offlineQueue.ts | tests/{onsite,workModules}.test.ts |
-| 舞台工具（编排/报名/阶段/执行/大屏） | routes/{stageRundowns,stageSignups,stages}.ts、models/{StageRundown,StageScreenShare,StageSignup}.ts | project/tools/*.tsx、project/{ToolsTab,StageManager,StageStepper}.tsx、pages/RundownScreenPage.tsx（大屏公开页）、pages/OnsitePage.tsx（舞台执行卡） | tests/{stageRundowns,stageExecution,stageSignups}.test.ts |
+| 舞台工具（编排/报名/阶段/执行/大屏） | routes/{stageRundowns,stageSignups,stages}.ts、models/{StageRundown,StageScreenShare,StageSignup,StageSignupImportPreview,StageSignupImportReceipt}.ts、services/{stageAccess,stageSignups}.ts | project/tools/*.tsx、project/{ToolsTab,StageManager,StageStepper}.tsx、pages/RundownScreenPage.tsx（大屏公开页）、pages/OnsitePage.tsx（舞台执行卡） | tests/{stageRundowns,stageExecution,stageSignups,stageSignupGrid}.test.ts |
 | 失物招领/公开查找页 | routes/lostFound.ts、models/{LostFoundItem,LostFoundShare}.ts、services/permissions.ts（迁移） | project/tools/LostFound*.tsx、pages/PublicLostFound.tsx、pages/OnsitePage.tsx（现场录入入口） | tests/lostFound.test.ts |
 | 自定义工具/OpenAPI（API 密钥） | routes/{customTools,open}.ts、models/{CustomTool,ApiKey}.ts、middleware/auth.ts（anonk_ 分流 + rejectApiKey 围栏）、middleware/projectAccess.ts（项目绑定 + scopes 收窄）、utils/jwt.ts（kind 隔离 + tool-launch） | project/ToolsTab.tsx、project/tools/{CustomToolEmbed,CustomToolDialog}.tsx、lib/toolLaunch.ts（启动令牌 postMessage 握手投递）、components/ApiKeysCard.tsx（Me 页）、lib/permissions.ts（共享权限清单） | tests/{customTools,open}.test.ts |
 | 里程碑 | routes/milestones.ts、models/Milestone.ts | project/MilestoneSection.tsx | — |
@@ -87,7 +87,7 @@
 - `workSheet.ts` — GET / 本人任务单、GET /:userId、GET /external/:memberId（work:manage）
 - `stages.ts` — 阶段 CRUD、PATCH /reorder
 - `stageRundowns.ts` — 流程单 CRUD、节目 items、reorder（执行中仅未执行节目槽位可重排，动已演/在演位置 409）、execution 执行控制（start/advance/jump/shift/finish/reset）、screen-share 开关、publicRundownScreenRouter 公开大屏（token + 白名单）
-- `stageSignups.ts` — 报名批次/节目、PUT|DELETE review 投票、POST /:sid/import
+- `stageSignups.ts` — 报名批次/节目、批次级委派（assignments，禁 API 密钥）、稳定编号补齐（assign-codes）、表格粘贴预览与幂等应用（import-table/*）、字段级脱敏、expectedItemRev 乐观锁 409、PUT|DELETE review 投票、PATCH status（含候补）、POST /:sid/import
 - `customTools.ts` — 自定义工具 CRUD（tools:manage；DELETE 级联删该工具 ApiKey）、POST /:toolId/launch（成员可用，passToken 工具签发 5 分钟启动令牌）
 - `open.ts` — OpenAPI 模式：POST /exchange（launch token 换 30 天 API 密钥，限流 60/15min，同 user+tool 顶替）、GET /me（apikey 自查身份/权限交集/有效期）、keys CRUD（自助生成 30 天或永久，一次性返回原文；authRequired+rejectApiKey 防密钥造密钥）
 - `lostFound.ts` — 双路由：项目域物品 CRUD/status/photo/share（lostfound:manage）；公开域免登录只读（token + 字段白名单）
@@ -118,7 +118,7 @@
 - `Incident.ts` — 现场异常：category/note/status；导出 INCIDENT_CATEGORIES
 - `WorkModule.ts` — 现场工作模块：requiredCount/assignees(确认/签到)
 - `Milestone.ts` — 里程碑：title/date/completedAt
-- `StageRundown.ts` / `StageScreenShare.ts` / `StageSignup.ts` — 舞台流程单（items 内嵌 + execution 执行子文档）/ 大屏对外分享（rundownId+token 唯一、开关）/ 报名（items 内嵌含 reviews）
+- `StageRundown.ts` / `StageScreenShare.ts` / `StageSignup.ts` / `StageSignupImportPreview.ts` / `StageSignupImportReceipt.ts` — 舞台流程单（items 内嵌 + execution 执行子文档）/ 大屏对外分享（rundownId+token 唯一、开关）/ 报名（含稳定编号/rev/批次委派/扩展字段/reviews）/ 表格导入 30min 预览与非空三字段幂等回执
 - `LostFoundItem.ts` / `LostFoundShare.ts` — 失物（单照片+预览引用、认领状态）/ 对外分享（token 唯一、开关）
 - `Activity.ts` — 操作日志：type/message/sourceId（90 天 TTL）
 - `PushSubscription.ts` — WebPush 订阅：endpoint/p256dh/auth（端点唯一）
@@ -136,7 +136,8 @@
 - `personRefs.ts` / `financeFiles.ts` — 经济身份历史归并、凭证归属与重试清理
 - `personalInvites.ts` / `personBinding.ts` — 专属邀请签发、配额、绑定锁、提交恢复与清扫
 - `roleDelegation.ts` / `trialIdentity.ts` — 角色委派与试用来源校验
-- `stageSignups.ts` — 网页与 QQ 共用节目校验、待审核建档与序列化
+- `stageAccess.ts` — 舞台报名批次级双轨权限判定与断言（角色权限 + managerUserIds/reviewerUserIds/deciderUserIds 委派）
+- `stageSignups.ts` — 网页与机器人共用节目校验、稳定编号原子分配与补齐、权限裁剪序列化、expectedItemRev 乐观锁更新、表格粘贴导入预览与 clientOpId 幂等应用
 - `qqMaterials.ts` — QQ 物料会话：项目/可见分类选择、附件暂存、结束保存资源与首版、取消/到期清理及实时权限复核
 - `qqAttachments.ts` — QQ 附件下载：来源与重定向校验、大小限制、文件名处理
 - `finance.ts` — 将混合身份交易转换为结算输入并汇总门票
@@ -176,14 +177,14 @@
 - `security.test.ts` — API 禁止缓存、无效和超限 JSON 安全错误响应
 - `setup.ts` / `helpers.ts` — 内存 Mongo 基建 / 造号工具（createSuperAdmin/registerUser）
 - `finance-rules.test.ts` 验证规则接口。`finance-kernel.test.ts`、`finance-demo.test.ts` 在无数据库测试项目中运行，算例见 `fixtures/finance-golden.json`
-- 每域一个 `*.test.ts`：auth/admin/me/projects/invites/todos/todo-complete/todo-updates/template/finance/materials/files/physical/accounts/announcements/dashboard/onsite/workModules/stageRundowns/stageExecution/stageSignups/customTools/open/lostFound/notifications/push/cron/trial/onboarding/qq/qq-help/qq-todo/qq-stage-signup/qq-materials-finance/qq-attachments/ai-intake/qq-webhook/qqExport/qqExportFailure/qqCollect/health
+- 每域一个 `*.test.ts`：auth/admin/me/projects/invites/todos/todo-complete/todo-updates/template/finance/materials/files/physical/accounts/announcements/dashboard/onsite/workModules/stageRundowns/stageExecution/stageSignups/stageSignupGrid/customTools/open/lostFound/notifications/push/cron/trial/onboarding/qq/qq-help/qq-todo/qq-stage-signup/qq-materials-finance/qq-attachments/ai-intake/qq-webhook/qqExport/qqExportFailure/qqCollect/health
 
 ## 前端 `frontend/`
 
 ### 入口与基座
 - `src/main.tsx` — Provider 挂载、PWA 注册、离线队列同步、demo 动态安装
 - `src/App.tsx` — 路由表：公开 /login /register /lf/:token（失物招领公开页）、/screen/:token（现场大屏公开页）；RequireAuth：/projects、/p/:id（ProjectHome）、/p/:id/onsite、/me、/help、/admin、/invite/:token、/p/:id/work-sheet/print、/dl/:id（导出文件下载页）
-- `src/api/client.ts` — api/authorizedFetch/downloadFile：Bearer 注入、401 单飞刷新重放；401 跳登录白名单 /invite/ 与 /lf/（公开页）
+- `src/api/client.ts` — api/authorizedFetch/downloadFile 与 ApiError（含 status/code/data）：Bearer 注入、401 单飞刷新重放；401 跳登录白名单 /invite/ 与 /lf/（公开页）
 - `src/auth.tsx` — AuthProvider/useAuth：login/logout/refresh、trialExpiresAt
 - `src/theme.tsx` — ThemeProvider/ModeToggle/StylePicker/StyleSwatch：日夜 × 简洁/明快/anon tokyo（千早爱音樱粉+冲浪绿双色预览点）三档六态主题切换
 - `src/crypto.ts` — PBKDF2(60万次)+AES-GCM 浏览器端加密（平台账号 user 模式）
@@ -245,17 +246,17 @@
 - `AnnouncementManager.tsx` — 公告发布/置顶/确认名单
 - `MilestoneSection.tsx` / `StageStepper.tsx` / `StageManager.tsx` — 里程碑 / 阶段进度条 / 阶段增删排序
 - `VisibilityPicker.tsx` — 可见范围选择器（成员+角色勾选，多 Tab 复用）
-- `ToolsTab.tsx` — 工具箱容器（内置：舞台时间编排/舞台报名审核/失物招领卡片；自定义工具卡片网格 + ⋯ 管理菜单 + 添加自定义工具卡）
+- `ToolsTab.tsx` — 工具箱容器（URL query 同步内置工具：舞台时间编排/舞台报名审核/失物招领卡片；自定义工具卡片网格 + ⋯ 管理菜单 + 添加自定义工具卡）
 - `tools/CustomToolEmbed.tsx` / `tools/CustomToolDialog.tsx` — 自定义工具页内 iframe 视图（开放页眉+返回全部工具；sandbox + postMessage 握手）/ 新建编辑弹层
 - `tools/StageRundownTool.tsx` + `ProgramFormDialog.tsx` + `ExecutionPanel.tsx` + `ScreenShareDialog.tsx` — 流程单编排（细线分栏与开放页眉）/节目表单/导出/执行控台/大屏分享管理
-- `tools/StageSignupTool.tsx` + `SignupItemDialog.tsx` + `SignupReviewDialog.tsx` — 报名审核/投票/拍板/导入
+- `tools/StageSignupTool.tsx` + `SignupGridView.tsx` + `SignupTableImportDialog.tsx` + `SignupBatchAccessDialog.tsx` + `SignupItemDialog.tsx` + `SignupReviewDialog.tsx` — 负责人总表（冻结列/排序/方向键/内联编辑/409 冲突对照）、表格粘贴列映射导入、批次委派、移动端卡片与只读详情抽屉、投票与拍板（录用/候补/不通过）
 - `tools/SwipeRow.tsx` — 触屏侧滑操作行；`tools/rundownExport.ts` — 时间推算/文本/PNG 导出（纯前端）；`tools/rundownExecution.ts` — 执行态推算纯函数（延误/超时/预计时间/实时级联推算开始与结束）
 - `tools/LostFoundTool.tsx` + `LostFoundItemDialog.tsx` + `LostFoundClaimDialog.tsx` — 失物列表/登记表单(multipart 单照片)/认领备注弹层 + 公开分享开关卡
 
 ### 演示站 `src/demo/`（`npm run build:demo`，浏览器内 mock 全部 /api）
 - `install.ts` — installDemo：包装 window.fetch 拦截 /api/*；恢复 sessionStorage 内存库并清理会话遗留文件；resetDemo 等待在途请求及文件回收后清除会话
 - `router.ts` — def/route：`:param` 模板路由 + 80ms 延迟；Ctx 透传 Authorization 头（open/me 识别 anonk_demo_*）
-- `seed.ts` — buildSeed（DB_VERSION=11）：相对当前时刻生成演示数据（含两层物料类别、未注册成员档案、两条自定义工具种子）
+- `seed.ts` — buildSeed（DB_VERSION=12）：相对当前时刻生成演示数据（含两层物料类别、未注册成员档案、舞台报名稳定编号与委派、两条自定义工具种子）
 - `types.ts` / `helpers.ts` — Db/Ctx/Handler 类型 / 错误信封·权限·文件存取；大文件 IndexedDB 持久化、共享锁保护活跃标签页、删除与孤立文件回收
 - `aggregate.ts` — R1–R7 聚合（注释标注移植自后端哪个服务）
 - `handlers/*.ts`（16 个）— 按域复刻后端路由：auth/projects/externalMembers/todos/finance/materials/physical/accounts/dashboard/work/stageRundowns/stageSignups/customTools/open/lostFound + index.ts 合并路由表
@@ -280,7 +281,7 @@
 - `.github/workflows/dependency-scan.yml` — osv-scanner 依赖漏洞周扫
 - `backend/.env.example` — 环境变量样例（数据库/认证/SMTP/VAPID/S3/加密密钥）
 - `docs/tutorial.md` — 从零筹备到现场执行的全流程实战使用教程（与按模块拆分的 `docs/features.md` 互补）
-- `docs/openapi.yaml` — OpenAPI 3.0 机器可读规范（197 操作；与 app.ts 挂载表经 `check-openapi-coverage.ts` 双向比对，接口语义以 docs/api.md 为准）
+- `docs/openapi.yaml` — OpenAPI 3.0 机器可读规范（201 操作；与 app.ts 挂载表经 `check-openapi-coverage.ts` 双向比对，接口语义以 docs/api.md 为准）
 
 ## 走查脚本 `.walkthrough/`（不入库的 Playwright 工具集）
 - 截图生成：`help-screenshot*.mjs`（帮助中心 tab-*.png）、`stage-signup-shots.mjs` 等

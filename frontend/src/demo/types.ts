@@ -355,9 +355,25 @@ export interface DbStageSignupReview {
 
 export interface DbStageSignupItem {
   id: string;
+  code?: string;
+  rev?: number;
   name: string;
+  programType?: string;
   durationMin: number;
   participants: { cn: string; contact: string }[];
+  primaryContact?: { name: string; contact: string };
+  auditionUrl?: string;
+  constraints?: {
+    unavailableSlots: string[];
+    minChangeoverMin: number | null;
+    propsNote: string;
+    venueNote: string;
+  };
+  completeness?: 'draft_incomplete' | 'complete' | 'need_fix';
+  isWaitlist?: boolean;
+  withdrawnAt?: string | null;
+  withdrawnReason?: string;
+  source?: 'manual' | 'table_import' | 'public_form' | 'qq';
   note: string;
   status: 'pending' | 'approved' | 'rejected';
   reviews: DbStageSignupReview[];
@@ -370,6 +386,14 @@ export interface DbStageSignup {
   startAt: string;
   endAt: string;
   note: string;
+  rev?: number;
+  codePrefix?: string;
+  nextItemSeq?: number;
+  assignments?: {
+    managerUserIds: string[];
+    reviewerUserIds: string[];
+    deciderUserIds: string[];
+  };
   items: DbStageSignupItem[];
   createdBy: string;
   createdAt: string;

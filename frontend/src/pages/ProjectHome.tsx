@@ -215,7 +215,7 @@ export default function ProjectHome() {
           <WorkTab project={detail.project} externalMembers={detail.externalMembers ?? []} members={detail.members} myPermissions={detail.myPermissions} />
         )}
         {activeTab === 'tools' && (
-          <ToolsTab project={detail.project} myPermissions={detail.myPermissions} />
+          <ToolsTab project={detail.project} members={detail.members} myPermissions={detail.myPermissions} />
         )}
         {activeTab === 'members' && (
           <MembersTab

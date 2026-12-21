@@ -168,6 +168,18 @@ function uploadWithProgress(input: string, method: string, formData: FormData, o
   }));
 }
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+    public code?: string,
+    public data?: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
 export async function api<T = unknown>(
   path: string,
   opts: { method?: string; body?: unknown; formData?: FormData; onUploadProgress?: UploadProgress } = {},
@@ -193,9 +205,16 @@ export async function api<T = unknown>(
     handleUnauthorized(sessionId);
     throw new Error('未登录或登录已过期');
   }
-  const data = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+  const data = (await res.json().catch(() => ({}))) as { error?: { code?: string; message?: string }; [key: string]: unknown };
   assertSession(sessionId);
-  if (!res.ok) throw new Error(data.error?.message ?? (res.status === 413 ? '上传请求超过服务器或代理的大小限制' : `请求失败 (${res.status})`));
+  if (!res.ok) {
+    throw new ApiError(
+      data.error?.message ?? (res.status === 413 ? '上传请求超过服务器或代理的大小限制' : `请求失败 (${res.status})`),
+      res.status,
+      data.error?.code,
+      data,
+    );
+  }
   return data as T;
 }
 

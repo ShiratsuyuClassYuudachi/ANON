@@ -1166,98 +1166,152 @@ multipart/form-data，字段同 POST（均可选），另支持 `removeAttachmen
 
 ## 舞台报名审核（实用工具）
 
-挂载于 `/api/projects/:id/stage-signups`，需登录且为项目成员。查看类操作成员即可；批次与节目的增删改、投票、拍板、导入均需 `tools:manage`（`project:manage` 等价放行，超管不受限）。全部端点收发纯 JSON（报名条目无附件，不走 multipart）。每项目可建多个报名批次，可用时长 = `endAt` − `startAt`。
+挂载于 `/api/projects/:id/stage-signups`，需登录且为项目成员。采用「角色权限 + 批次级对象委派」双轨权限：
+- 舞台管理者（`tools:manage` / `project:manage` / 超管）可管理批次、配置委派（`PATCH /:sid/assignments`，禁止 API 密钥访问）并导入流程单；
+- 本批次 `managerUserIds`（报名负责人）可编辑/删改本批次节目、补齐编号、执行表格导入，并查看联系方式与评语；
+- 本批次 `reviewerUserIds`（评审）可查看评语并投/撤回本人一票，**不可见联系方式**，不可编辑或拍板；
+- 本批次 `deciderUserIds`（拍板人）可拍板录用/候补/不通过/重置待审；
+- 未获授权的普通成员仍可读取批次列表与详情（HTTP 200），但后端强制将 `participants[].contact`、`primaryContact.contact` 置空、将 `reviews` 返回为空数组。
 
 ### 数据类型
 
 ```ts
+interface StageSignupAssignments {
+  managerUserIds: string[];
+  reviewerUserIds: string[];
+  deciderUserIds: string[];
+}
+interface StageSignupBatchAccess {
+  isStageAdmin: boolean; canManageBatch: boolean; canReview: boolean;
+  canDecide: boolean; canSeeContacts: boolean; canSeeReviews: boolean;
+}
+interface StageSignupPrimaryContact { name: string; contact: string; }
+interface StageSignupConstraints {
+  unavailableSlots: string[]; minChangeoverMin: number | null;
+  propsNote: string; venueNote: string;
+}
 interface StageSignupReview {
   userId: string; userName: string; decision: 'approve' | 'reject';
   comment: string; updatedAt: string;
 }
 interface StageSignupItem {
-  id: string; name: string; durationMin: number;
-  participants: StageParticipant[]; note: string;
-  status: 'pending' | 'approved' | 'rejected'; reviews: StageSignupReview[];
+  id: string; code: string; rev: number; name: string; programType: string;
+  durationMin: number; participants: StageParticipant[];
+  primaryContact: StageSignupPrimaryContact; auditionUrl: string;
+  constraints: StageSignupConstraints;
+  completeness: 'draft_incomplete' | 'complete' | 'need_fix';
+  isWaitlist: boolean; withdrawnAt: string | null; withdrawnReason: string;
+  source: 'manual' | 'table_import' | 'public_form' | 'qq';
+  note: string; status: 'pending' | 'approved' | 'rejected';
+  reviews: StageSignupReview[];
 }
 interface StageSignup {
   id: string; name: string; startAt: string; endAt: string; note: string;
+  rev: number; codePrefix: string; nextItemSeq: number;
+  assignments: StageSignupAssignments; myBatchAccess: StageSignupBatchAccess;
   items: StageSignupItem[]; createdBy: string; createdAt: string; updatedAt: string;
 }
 interface StageSignupSummary {
   id: string; name: string; startAt: string; endAt: string; note: string;
-  itemCount: number; approvedCount: number; totalDurationMin: number; availableMin: number;
-  createdAt: string; updatedAt: string;
+  rev: number; codePrefix: string; itemCount: number; approvedCount: number;
+  missingAuditionCount: number; totalDurationMin: number; availableMin: number;
+  myBatchAccess: StageSignupBatchAccess; createdAt: string; updatedAt: string;
 }
 ```
 
-`userName` 由后端按投票者解析（已注销用户显示「未知用户」）；`availableMin` = `endAt` − `startAt` 折算分钟。
+`userName` 由后端按投票者解析（已注销用户显示「未知用户」）；`availableMin` = `endAt` − `startAt` 折算分钟。`code` 由批次内单调递增 `nextItemSeq` 原子分配，删除/改名/排序永不回收。
 
 ### GET /api/projects/:id/stage-signups
 
-成员。响应 200：`{ signups: StageSignupSummary[] }`（按 `startAt`、`createdAt` 升序）
+成员。响应 200：`{ signups: StageSignupSummary[] }`（按 `startAt`、`createdAt` 升序，含当前用户在该批次的 `myBatchAccess` 与 `missingAuditionCount`）
 
-### POST /api/projects/:id/stage-signups（tools:manage）
+### POST /api/projects/:id/stage-signups（舞台管理者）
 
-请求：`{ name: string, startAt: string, endAt: string, note?: string }`
+请求：`{ name: string, startAt: string, endAt: string, note?: string, codePrefix?: string }`（`codePrefix` 默认 `'S'`，1–8 位字母/数字/连字符）
 校验：`name` trim 后非空；`startAt`/`endAt` 须为可解析时间；`endAt` 必须晚于 `startAt`。
 响应 201：`{ signup: StageSignup }`（items 为空数组）
 错误：400 `bad_request`；403 `forbidden`
 
 ### GET /api/projects/:id/stage-signups/:sid
 
-成员。响应 200：`{ signup: StageSignup }`
+成员。响应 200：`{ signup: StageSignup }`（按 `myBatchAccess` 强制裁剪联系方式与评语）
 错误：404 `not_found`（含跨项目 sid）
 
-### PATCH /api/projects/:id/stage-signups/:sid（tools:manage）
+### PATCH /api/projects/:id/stage-signups/:sid（舞台管理者）
 
 请求字段同 POST（均可选）；合并后仍需 `endAt` 晚于 `startAt`。
 响应 200：`{ signup: StageSignup }`
 错误：400 `bad_request`；403 `forbidden`；404 `not_found`
 
-### DELETE /api/projects/:id/stage-signups/:sid（tools:manage）
+### DELETE /api/projects/:id/stage-signups/:sid（舞台管理者）
 
 响应 200：`{ ok: true }`
 错误：403 `forbidden`；404 `not_found`
 
-### POST /api/projects/:id/stage-signups/:sid/items（tools:manage）
+### PATCH /api/projects/:id/stage-signups/:sid/assignments（舞台管理者，禁 API 密钥）
 
-请求：`{ name: string, durationMin: number, participants?: StageParticipant[], note?: string }`；`name` trim 后非空；`durationMin` 为 1–1440 整数；`participants` 为对象数组（每项取 `cn`/`contact` trim，过滤空 `cn`）。新节目 `status` 默认 `pending`。
+请求：`{ managerUserIds?: string[], reviewerUserIds?: string[], deciderUserIds?: string[] }`（ID 均须为当前活动有效成员或超管）。
+响应 200：`{ assignments: StageSignupAssignments, signup: StageSignup }`
+错误：400 `bad_request`；403 `forbidden` / `api_key_forbidden`；404 `not_found`
+
+### POST /api/projects/:id/stage-signups/:sid/assign-codes（批次管理权）
+
+为本批次历史无 `code` 的节目条目一次性幂等分配稳定编号，已有 `code` 的绝不改写。
+响应 200：`{ assignedCount: number, signup: StageSignup }`
+错误：403 `forbidden`；404 `not_found`；409 `conflict`
+
+### POST /api/projects/:id/stage-signups/:sid/import-table/preview（批次管理权）
+
+请求：`{ rows: string[][], columnMap: Record<string, ImportColumnKey>, hasHeader?: boolean }`（单次最多 500 行；`ImportColumnKey` 为 `code | name | programType | durationMin | participants | primaryContactName | primaryContact | auditionUrl | unavailableSlots | minChangeoverMin | propsNote | venueNote | note | ignore`）。
+分类规则：有可靠编号按 `update`（附 `emptyFields`）；编号不存在、缺节目名/时长或含秒时长（如 `4:30` / `4分30秒`）标 `invalid`（禁止静默取整）；无编号且命中已有同名/同联系方式或表内重名标 `duplicate_suspect`（附 `candidates`）；其余为 `create`。预览 30 分钟过期。
+响应 200：`{ previewId, expiresAt, summary: { total, create, update, duplicateSuspect, invalid }, rows }`
+错误：400 `bad_request`；403 `forbidden`；404 `not_found`
+
+### POST /api/projects/:id/stage-signups/:sid/import-table/apply（批次管理权）
+
+请求：`{ previewId: string, clientOpId: string, selections: { rowNo: number, action: 'create' | 'update' | 'skip', targetItemId?: string, clearEmptyFields?: string[] }[] }`。
+幂等防重：`(projectId, signupId, clientOpId)` 唯一索引；同 `clientOpId` 同内容重放返回既有结果，不同内容返回 `409 idempotency_conflict`。更新时空单元格默认保留原值（仅 `clearEmptyFields` 显式列出时清空），**绝不覆盖 `reviews`、`status`、`isWaitlist`、`withdrawnAt`**。
+响应 200：`{ createdCount, updatedCount, skippedCount, results, signup: StageSignup }`
+错误：400 `bad_request` / `invalid_import_row`；403 `forbidden`；404 `preview_not_found` / `not_found`；409 `preview_expired` / `idempotency_conflict` / `operation_in_progress` / `conflict`
+
+### POST /api/projects/:id/stage-signups/:sid/items（批次管理权）
+
+请求：`{ name: string, durationMin: number, programType?: string, participants?: StageParticipant[], primaryContact?: StageSignupPrimaryContact, auditionUrl?: string, constraints?: StageSignupConstraints, note?: string }`；`name` trim 后非空；`durationMin` 为 1–1440 整数；`auditionUrl` 仅做基础格式校验（禁 `javascript:`/`data:`/`vbscript:`，后端不发请求抓取）；新节目自动分配稳定 `code` 且 `status` 默认 `pending`。
 响应 201：`{ signup: StageSignup }`
 错误：400 `bad_request`；403 `forbidden`；404 `not_found`
 
-### PATCH /api/projects/:id/stage-signups/:sid/items/:itemId（tools:manage）
+### PATCH /api/projects/:id/stage-signups/:sid/items/:itemId（批次管理权）
 
-请求字段同 POST（均可选）。
+请求字段同 POST（均可选），另支持 `completeness` 与 `expectedItemRev?: number`；携带 `expectedItemRev` 且与当前行 `rev` 不符时拒绝覆盖并返最新行快照。
 响应 200：`{ signup: StageSignup }`
-错误：400 `bad_request`；403 `forbidden`；404 `not_found`（批次或节目不存在）
+错误：400 `bad_request`；403 `forbidden`；404 `not_found`；409 `item_revision_conflict`（响应含 `currentItem`）
 
-### DELETE /api/projects/:id/stage-signups/:sid/items/:itemId（tools:manage）
+### DELETE /api/projects/:id/stage-signups/:sid/items/:itemId（批次管理权）
 
-响应 200：`{ signup: StageSignup }`
+响应 200：`{ signup: StageSignup }`（编号不回收）
 错误：403 `forbidden`；404 `not_found`
 
-### PATCH /api/projects/:id/stage-signups/:sid/items/:itemId/status（tools:manage）
+### PATCH /api/projects/:id/stage-signups/:sid/items/:itemId/status（批次拍板权）
 
-请求：`{ status: 'pending' | 'approved' | 'rejected' }`，其余值 400「无效的状态」。拍板状态，与投票互不影响。
+请求：`{ status: 'pending' | 'approved' | 'rejected', isWaitlist?: boolean }`（`isWaitlist` 仅在 `status === 'pending'` 时生效），其余状态值 400「无效的状态」。拍板状态，与投票互不影响。
 响应 200：`{ signup: StageSignup }`
 错误：400 `bad_request`；403 `forbidden`；404 `not_found`
 
-### PUT /api/projects/:id/stage-signups/:sid/items/:itemId/review（tools:manage）
+### PUT /api/projects/:id/stage-signups/:sid/items/:itemId/review（批次评审或管理权）
 
 请求：`{ decision: 'approve' | 'reject', comment?: string }`，其余值 400「无效的投票」。按当前用户 upsert：已有本人投票则覆盖 decision/comment/updatedAt，否则新增；只记录意见，不改变节目状态。
 响应 200：`{ signup: StageSignup }`
 错误：400 `bad_request`；403 `forbidden`；404 `not_found`
 
-### DELETE /api/projects/:id/stage-signups/:sid/items/:itemId/review（tools:manage）
+### DELETE /api/projects/:id/stage-signups/:sid/items/:itemId/review（批次评审或管理权）
 
 撤回本人投票；没有则幂等返回。
 响应 200：`{ signup: StageSignup }`
 错误：403 `forbidden`；404 `not_found`
 
-### POST /api/projects/:id/stage-signups/:sid/import（tools:manage）
+### POST /api/projects/:id/stage-signups/:sid/import（舞台管理者）
 
-请求：`{ rundownId: string }`：目标 Rundown 必须属于本项目，否则 404「Rundown 不存在」。把全部 `approved` 节目按 `{ name, durationMin, participants, note, attachmentIds: [] }` 追加到该 Rundown 条目末尾；追加语义不去重，重复导入会重复追加。无 `approved` 节目 → 400「没有已通过的节目可导入」。
+请求：`{ rundownId: string }`：目标 Rundown 必须属于本项目，否则 404「流程单不存在」。把全部 `approved` 节目按 `{ name, durationMin, participants, note, attachmentIds: [] }` 追加到该 Rundown 条目末尾；追加语义不去重，重复导入会重复追加。无 `approved` 节目 → 400「没有已通过的节目可导入」。
 响应 200：`{ rundown: StageRundown }`（与舞台 Rundown 详情同形，附件已解析）
 错误：400 `bad_request`；403 `forbidden`；404 `not_found`
 

@@ -35,6 +35,8 @@ import { RiskInstance } from '../models/RiskInstance';
 import { StageRundown } from '../models/StageRundown';
 import { StageScreenShare } from '../models/StageScreenShare';
 import { StageSignup } from '../models/StageSignup';
+import { StageSignupImportPreview } from '../models/StageSignupImportPreview';
+import { StageSignupImportReceipt } from '../models/StageSignupImportReceipt';
 import { Todo } from '../models/Todo';
 import { TrialSession } from '../models/TrialSession';
 import { FinanceRuleSet } from '../models/FinanceRuleSet';
@@ -509,7 +511,7 @@ async function deleteDemoProject(projectId: Types.ObjectId) {
     ExternalMember, ExternalMemberBatchReceipt, ResourceType, Todo, Transaction, FinanceRuleSet, PlatformAccount, WorkModule, Announcement,
     AnnouncementConfirmation, Activity, Milestone, RiskInstance, DashboardPreference,
     Incident, PhysicalCategory, PhysicalItem, PhysicalItemLog, ProjectInvite, WeeklyReportLog,
-    StageRundown, StageScreenShare, StageSignup, LostFoundItem, LostFoundShare,
+    StageRundown, StageScreenShare, StageSignup, StageSignupImportPreview, StageSignupImportReceipt, LostFoundItem, LostFoundShare,
     CustomTool, ApiKey,
   ];
   for (const m of projectScoped) await m.deleteMany({ projectId });
