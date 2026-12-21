@@ -11,7 +11,7 @@ import {
   type StageSignupDoc,
   type StageSignupSource,
 } from '../models/StageSignup';
-import { normalizeFormConfig, serializeAuditionMediaList, type SerializedAuditionMedia } from './stagePublic';
+import { appendAuditionMediaVersion, normalizeFormConfig, serializeAuditionMediaList, type SerializedAuditionMedia } from './stagePublic';
 import { StageSignupImportPreview } from '../models/StageSignupImportPreview';
 import { StageSignupImportReceipt } from '../models/StageSignupImportReceipt';
 import type { IStageParticipant } from '../models/StageRundown';
@@ -49,6 +49,7 @@ export interface SignupItemInput {
   auditionUrl?: string;
   constraints?: Partial<IStageSignupConstraints>;
   completeness?: StageSignupCompleteness;
+  currentAuditionVersion?: number;
   source?: StageSignupSource;
   createdByUserId?: Types.ObjectId | string | null;
   formVersion?: number;
@@ -225,8 +226,33 @@ function defaultCompleteness(item: { auditionUrl?: string; completeness?: StageS
   return item.auditionUrl?.trim() ? 'complete' : 'draft_incomplete';
 }
 
+export function resolveCurrentAuditionVersion(
+  it: Pick<IStageSignupItem, 'currentAuditionVersion' | 'auditionUrl'>,
+  latestMedia?: { version: number } | null,
+): number {
+  return Math.max(it.currentAuditionVersion ?? 0, latestMedia?.version ?? 0, it.auditionUrl?.trim() ? 1 : 0);
+}
+
+/** 换片产生新版本时，将旧版投票全部归档只读；若已录用则标记 needsReapproval */
+export function archiveReviewsForNewAudition(it: IStageSignupItem, nextVersion: number): void {
+  for (const r of it.reviews ?? []) {
+    if ((r.auditionVersion ?? 0) < nextVersion) {
+      r.archived = true;
+    }
+  }
+  it.currentAuditionVersion = nextVersion;
+  if (it.status === 'approved') {
+    it.needsReapproval = true;
+  }
+}
+
 export async function buildReviewUserMap(items: IStageSignupItem[]): Promise<Map<string, string>> {
-  const ids = [...new Set(items.flatMap((it) => (it.reviews ?? []).map((r) => r.userId.toString())))];
+  const ids = [
+    ...new Set([
+      ...items.flatMap((it) => (it.reviews ?? []).map((r) => r.userId.toString())),
+      ...items.flatMap((it) => (it.decisionLogs ?? []).map((l) => l.operatorUserId.toString())),
+    ]),
+  ];
   if (ids.length === 0) return new Map();
   const users = await User.find({ ...ACTIVE_USER_FILTER, _id: { $in: ids } }).lean();
   return new Map(users.map((u) => [u._id.toString(), u.name]));
@@ -243,6 +269,13 @@ export function serializeSignupItem(
   const auditionUrl = it.auditionUrl ?? '';
   const hasAudition = Boolean(auditionUrl.trim()) || Boolean(auditionInfo?.latest);
   const completeness = it.completeness ?? (hasAudition ? 'complete' : 'draft_incomplete');
+  const currentAuditionVersion = resolveCurrentAuditionVersion(it, auditionInfo?.latest ?? null);
+  const reviewsList = it.reviews ?? [];
+  const activeReviews = reviewsList.filter((r) => !r.archived);
+  const archivedCount = reviewsList.length - activeReviews.length;
+  const approveCount = activeReviews.filter((r) => r.decision === 'approve').length;
+  const rejectCount = activeReviews.filter((r) => r.decision === 'reject').length;
+  const needsReReview = archivedCount > 0 && approveCount === 0 && rejectCount === 0;
   return {
     id: it._id.toString(),
     code: it.code ?? '',
@@ -261,6 +294,8 @@ export function serializeSignupItem(
     auditionUrl,
     latestAudition: auditionInfo?.latest ?? null,
     auditionMediaCount: auditionInfo?.count ?? 0,
+    currentAuditionVersion,
+    needsReapproval: Boolean(it.needsReapproval),
     constraints: {
       unavailableSlots: Array.isArray(constraints.unavailableSlots) ? constraints.unavailableSlots : [],
       minChangeoverMin: constraints.minChangeoverMin ?? null,
@@ -269,20 +304,45 @@ export function serializeSignupItem(
     },
     completeness,
     isWaitlist: Boolean(it.isWaitlist && it.status === 'pending'),
+    waitlistOrder: it.isWaitlist && it.status === 'pending' ? (it.waitlistOrder ?? null) : null,
     withdrawnAt: it.withdrawnAt ?? null,
     withdrawnReason: it.withdrawnReason ?? '',
     reopenUntil: it.reopenUntil ?? null,
     source: it.source ?? 'manual',
     note: it.note ?? '',
     status: it.status,
+    activeReviewSummary: access.canSeeReviews
+      ? {
+          currentVersion: currentAuditionVersion,
+          approveCount,
+          rejectCount,
+          archivedCount,
+          needsReReview,
+        }
+      : { currentVersion: currentAuditionVersion, approveCount: 0, rejectCount: 0, archivedCount: 0, needsReReview: false },
     reviews: access.canSeeReviews
-      ? (it.reviews ?? []).map((r) => ({
+      ? reviewsList.map((r) => ({
           userId: r.userId.toString(),
           userName: userMap.get(r.userId.toString()) ?? '未知用户',
           decision: r.decision,
           comment: r.comment,
+          auditionVersion: r.auditionVersion ?? 0,
+          archived: Boolean(r.archived),
           updatedAt: r.updatedAt,
         }))
+      : [],
+    decisionLogs: access.canSeeReviews
+      ? [...(it.decisionLogs ?? [])]
+          .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+          .map((l) => ({
+            action: l.action,
+            fromStatus: l.fromStatus,
+            toStatus: l.toStatus,
+            reason: l.reason ?? '',
+            operatorUserId: l.operatorUserId.toString(),
+            operatorName: userMap.get(l.operatorUserId.toString()) ?? '未知用户',
+            at: l.at,
+          }))
       : [],
   };
 }
@@ -382,15 +442,19 @@ export async function addSignupItem(projectId: Types.ObjectId, signupId: string,
     constraints,
     completeness,
     isWaitlist: false,
+    waitlistOrder: null,
     withdrawnAt: null,
     withdrawnReason: '',
     reopenUntil: null,
+    currentAuditionVersion: input.currentAuditionVersion ?? (auditionUrl ? 1 : 0),
+    needsReapproval: false,
     source: input.source ?? 'manual',
     createdByUserId: input.createdByUserId ? new Types.ObjectId(String(input.createdByUserId)) : null,
     formVersion: input.formVersion ?? 0,
     note: input.note.trim(),
     status: 'pending' as const,
     reviews: [],
+    decisionLogs: [],
   };
   const doc = await StageSignup.findOneAndUpdate(
     { _id: signupId, projectId },
@@ -429,17 +493,31 @@ export async function updateSignupItemWithLock(
     }
 
     const oldDocRev = doc.rev ?? 1;
+    let keyContentChanged = false;
+    let newExternalAuditionUrl: string | null = null;
     if (body.name !== undefined) {
       const name = String(body.name).trim();
       if (!name) throw new AppError(400, 'bad_request', '节目名称不能为空');
+      if (name !== item.name) keyContentChanged = true;
       item.name = name;
     }
     if (body.programType !== undefined) item.programType = String(body.programType).trim().slice(0, 40);
-    if (body.durationMin !== undefined) item.durationMin = assertSignupDuration(body.durationMin);
+    if (body.durationMin !== undefined) {
+      const nextDur = assertSignupDuration(body.durationMin);
+      if (nextDur !== item.durationMin) keyContentChanged = true;
+      item.durationMin = nextDur;
+    }
     if (body.participants !== undefined) item.participants = parseParticipants(body.participants);
     if (body.primaryContact !== undefined) item.primaryContact = parsePrimaryContact(body.primaryContact);
     if (body.auditionUrl !== undefined) {
-      item.auditionUrl = parseAuditionUrl(body.auditionUrl);
+      const parsedUrl = parseAuditionUrl(body.auditionUrl);
+      if (parsedUrl !== (item.auditionUrl ?? '')) {
+        if (parsedUrl) {
+          newExternalAuditionUrl = parsedUrl;
+        }
+        keyContentChanged = true;
+      }
+      item.auditionUrl = parsedUrl;
       if (body.completeness === undefined) {
         if (item.auditionUrl && (item.completeness === 'draft_incomplete' || item.completeness === 'need_fix')) {
           item.completeness = 'complete';
@@ -447,6 +525,13 @@ export async function updateSignupItemWithLock(
           item.completeness = 'draft_incomplete';
         }
       }
+    }
+    if (newExternalAuditionUrl) {
+      const existingMedia = await StageAuditionMedia.find({ signupId: doc._id, itemId: item._id }).sort({ version: -1 }).lean();
+      const prevMax = Math.max(existingMedia[0]?.version ?? 0, item.currentAuditionVersion ?? 0);
+      archiveReviewsForNewAudition(item, prevMax + 1);
+    } else if (keyContentChanged && item.status === 'approved') {
+      item.needsReapproval = true;
     }
     if (body.constraints !== undefined) item.constraints = parseConstraints(body.constraints);
     if (body.completeness !== undefined) {
@@ -464,7 +549,19 @@ export async function updateSignupItemWithLock(
       { $set: { items: doc.items, rev: oldDocRev + 1 } },
       { new: true },
     );
-    if (saved) return saved;
+    if (saved) {
+      if (newExternalAuditionUrl) {
+        await appendAuditionMediaVersion({
+          projectId,
+          signupId: doc._id,
+          itemId: item._id,
+          kind: 'external_link',
+          externalUrl: newExternalAuditionUrl,
+          submittedSource: 'manual',
+        });
+      }
+      return saved;
+    }
   }
 
   // 并发冲突兜底：读取最新行返回 409
@@ -993,4 +1090,97 @@ export async function applyTableImport(
     await StageSignupImportReceipt.deleteOne({ _id: receipt._id, status: 'processing' }).catch(() => {});
     throw err;
   }
+}
+
+const csvText = (v: string) => (/^[=+\-@\t\r]/.test(v) ? `'${v}` : v);
+const csvCell = (v: string) => (/[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+const buildCsv = (header: string[], rows: string[][]) =>
+  `\uFEFF${[header.map(csvCell).join(','), ...rows.map((r) => r.map(csvCell).join(','))].join('\r\n')}\r\n`;
+
+function decisionText(it: IStageSignupItem): string {
+  if (it.withdrawnAt) return '已退演';
+  if (it.status === 'approved') return '录用';
+  if (it.status === 'rejected') return '不通过';
+  if (it.isWaitlist) return it.waitlistOrder ? `候补 #${it.waitlistOrder}` : '候补';
+  return '待审';
+}
+
+function completenessText(c: StageSignupCompleteness): string {
+  if (c === 'complete') return '已齐';
+  if (c === 'need_fix') return '待补改';
+  return '缺试演片';
+}
+
+/** 导出脱敏现场表或内部联络表 CSV（带 UTF-8 BOM 与公式防注入） */
+export function exportStageSignupCsv(
+  doc: StageSignupDoc,
+  scope: 'onsite' | 'internal',
+  auditionMap: Map<string, { latest: SerializedAuditionMedia | null; count: number }>,
+): string {
+  if (scope === 'onsite') {
+    // 公开/现场审核表：严格剔除联系方式、审核链接与原始评语
+    const header = ['编号', '节目名', '类型', '时长(分钟)', '公开演员CN', '录用结论', '候补顺位', '不可上场时段', '最短换装(分钟)', '道具说明', '场地要求'];
+    const rows = doc.items.map((it) => {
+      const c = it.constraints ?? { unavailableSlots: [], minChangeoverMin: null, propsNote: '', venueNote: '' };
+      return [
+        csvText(it.code ?? ''),
+        csvText(it.name),
+        csvText(it.programType ?? ''),
+        String(it.durationMin),
+        csvText((it.participants ?? []).map((p) => p.cn).filter(Boolean).join('、')),
+        decisionText(it),
+        it.isWaitlist && it.status === 'pending' && it.waitlistOrder ? String(it.waitlistOrder) : '',
+        csvText((c.unavailableSlots ?? []).join('；')),
+        c.minChangeoverMin !== null && c.minChangeoverMin !== undefined ? String(c.minChangeoverMin) : '',
+        csvText(c.propsNote ?? ''),
+        csvText(c.venueNote ?? ''),
+      ];
+    });
+    return buildCsv(header, rows);
+  }
+
+  const header = [
+    '编号', '节目名', '类型', '时长(分钟)', '录用结论', '候补顺位', '资料状态',
+    '主要对接人', '主要联系方式', '演员及联系方式', '试演状态',
+    '当前版赞成票', '当前版反对票', '历史归档票', '待复核', '备注', '最新拍板原因',
+  ];
+  const rows = doc.items.map((it) => {
+    const pc = it.primaryContact ?? { name: '', contact: '' };
+    const latest = auditionMap.get(it._id.toString())?.latest ?? null;
+    const auditionState =
+      latest?.status === 'broken'
+        ? `打不开（${latest.brokenReason || '未填原因'}）`
+        : latest?.kind === 'file'
+          ? `已上传 v${latest.version}`
+          : latest?.kind === 'external_link' || it.auditionUrl
+            ? `外链 v${latest?.version ?? Math.max(1, it.currentAuditionVersion ?? 1)}`
+            : '未提交';
+    const reviews = it.reviews ?? [];
+    const active = reviews.filter((r) => !r.archived);
+    const archivedCount = reviews.length - active.length;
+    const approveCount = active.filter((r) => r.decision === 'approve').length;
+    const rejectCount = active.filter((r) => r.decision === 'reject').length;
+    const needsRe = Boolean(it.needsReapproval) || (archivedCount > 0 && approveCount === 0 && rejectCount === 0);
+    const logs = [...(it.decisionLogs ?? [])].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+    return [
+      csvText(it.code ?? ''),
+      csvText(it.name),
+      csvText(it.programType ?? ''),
+      String(it.durationMin),
+      decisionText(it),
+      it.isWaitlist && it.status === 'pending' && it.waitlistOrder ? String(it.waitlistOrder) : '',
+      completenessText(it.completeness ?? (it.auditionUrl || latest ? 'complete' : 'draft_incomplete')),
+      csvText(pc.name ?? ''),
+      csvText(pc.contact ?? ''),
+      csvText((it.participants ?? []).map((p) => (p.contact ? `${p.cn}(${p.contact})` : p.cn)).join('、')),
+      csvText(auditionState),
+      String(approveCount),
+      String(rejectCount),
+      String(archivedCount),
+      needsRe ? '是' : '否',
+      csvText(it.note ?? ''),
+      csvText(logs[0]?.reason ?? ''),
+    ];
+  });
+  return buildCsv(header, rows);
 }

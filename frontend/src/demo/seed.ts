@@ -3,7 +3,7 @@ import { encryptWithPassphrase } from '../crypto';
 import type { Db, DbProject, DbStage, DbUser } from './types';
 
 /** 种子结构版本：变更时递增，旧会话数据自动作废重种，防 schema 漂移 */
-export const DB_VERSION = 13;
+export const DB_VERSION = 14;
 
 // 种子数据：全部日期相对构建时刻（new Date()）计算，保证演示站任何时候打开都「正在进行中」。
 
@@ -500,7 +500,14 @@ export async function buildSeed(): Promise<Db> {
         { id: 'ssi-03', code: 'S3', rev: 1, name: '脱口秀《漫展吐槽大会》', programType: '语言', durationMin: 15, participants: [{ cn: '阿梗', contact: '微博 @ageng' }], primaryContact: { name: '阿梗', contact: '微博 @ageng' }, auditionUrl: 'https://www.bilibili.com/video/BV1demo003', constraints: { unavailableSlots: [], minChangeoverMin: 1, propsNote: '', venueNote: '' }, completeness: 'complete', isWaitlist: false, withdrawnAt: null, withdrawnReason: '', source: 'manual', note: '', status: 'rejected',
           reviews: [{ userId: 'u-02', decision: 'reject', comment: '时长压不住，容易冷场', updatedAt: rel(-1, -2) }] },
         { id: 'ssi-04', code: 'S4', rev: 1, name: '随机宅舞', programType: '舞蹈', durationMin: 30, participants: [{ cn: '全场自由上台', contact: '' }], primaryContact: { name: '宅舞组', contact: 'QQ 44004400' }, auditionUrl: '', constraints: { unavailableSlots: [], minChangeoverMin: 2, propsNote: '', venueNote: '' }, completeness: 'draft_incomplete', isWaitlist: false, withdrawnAt: null, withdrawnReason: '', source: 'manual', note: '歌单 B 盘，主持人口播规则', status: 'pending', reviews: [] },
-        { id: 'ssi-05', code: 'S5', rev: 1, name: '随机宅舞', programType: '舞蹈', durationMin: 45, participants: [{ cn: '宅舞联萌', contact: 'QQ 55005500' }], primaryContact: { name: '宅舞联萌', contact: 'QQ 55005500' }, auditionUrl: 'https://www.bilibili.com/video/BV1demo005', constraints: { unavailableSlots: [], minChangeoverMin: 3, propsNote: '', venueNote: '' }, completeness: 'complete', isWaitlist: true, withdrawnAt: null, withdrawnReason: '', source: 'table_import', note: '社团专场版，疑似与上上条撞名', status: 'pending', reviews: [] },
+        { id: 'ssi-05', code: 'S5', rev: 1, name: '随机宅舞', programType: '舞蹈', durationMin: 45, participants: [{ cn: '宅舞联萌', contact: 'QQ 55005500' }], primaryContact: { name: '宅舞联萌', contact: 'QQ 55005500' }, auditionUrl: 'https://www.bilibili.com/video/BV1demo005', constraints: { unavailableSlots: [], minChangeoverMin: 3, propsNote: '', venueNote: '' }, completeness: 'complete', isWaitlist: true, waitlistOrder: 1, withdrawnAt: null, withdrawnReason: '', currentAuditionVersion: 2, needsReapproval: false, source: 'table_import', note: '已换试演片 v2，旧版 2 票归档待复核', status: 'pending',
+          reviews: [
+            { userId: 'u-01', decision: 'approve', comment: '旧版 v1 节奏稳', auditionVersion: 1, archived: true, updatedAt: rel(-2, -1) },
+            { userId: 'u-02', decision: 'approve', comment: '旧版 v1 同意通过', auditionVersion: 1, archived: true, updatedAt: rel(-2) },
+          ],
+          decisionLogs: [
+            { action: 'waitlist', fromStatus: 'pending', toStatus: 'waitlist', reason: '排入候补 #1 等待换片复核', operatorUserId: 'u-demo', at: rel(-1) },
+          ] },
         { id: 'ssi-06', code: 'S6', rev: 1, name: '乐队 Live《黄昏列车》', programType: '乐队', durationMin: 30, participants: [{ cn: '老白', contact: '' }], primaryContact: { name: '老白', contact: '微信 laobai-h' }, auditionUrl: '', constraints: { unavailableSlots: ['11:30-12:00'], minChangeoverMin: 10, propsNote: '架子鼓+电吉他', venueNote: '需提前接电与返听' }, completeness: 'need_fix', isWaitlist: false, withdrawnAt: null, withdrawnReason: '', source: 'manual', note: '需提前接电与返听', status: 'pending', reviews: [] },
       ],
       createdBy: 'u-demo', createdAt: rel(-2), updatedAt: rel(-1),

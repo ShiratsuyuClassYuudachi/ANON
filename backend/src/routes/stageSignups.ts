@@ -4,12 +4,14 @@ import { authRequired, rejectApiKey } from '../middleware/auth';
 import { loadMembership } from '../middleware/projectAccess';
 import { File } from '../models/File';
 import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
+import { Project } from '../models/Project';
 import { StageAuditionMedia } from '../models/StageAuditionMedia';
 import { StagePublicToken } from '../models/StagePublicToken';
 import { StageRundown } from '../models/StageRundown';
-import { StageSignup, type StageSignupDoc } from '../models/StageSignup';
+import { StageSignup, type StageDecisionAction, type StageSignupDoc } from '../models/StageSignup';
 import { StageSubmissionReceipt } from '../models/StageSubmissionReceipt';
 import { ACTIVE_USER_FILTER, User } from '../models/User';
+import { logActivity } from '../services/activity';
 import { abortUploadsByToken } from '../services/chunkUploads';
 import { deleteStored } from '../services/storage';
 import {
@@ -18,6 +20,8 @@ import {
   listItemAuditions,
   normalizeFormConfig,
   revokeBatchFormTokens,
+  serializeAuditionMediaList,
+  type SerializedAuditionMedia,
 } from '../services/stagePublic';
 import { ah } from '../utils/async';
 import { AppError } from '../utils/errors';
@@ -33,6 +37,7 @@ import {
   applyTableImport,
   assertSignupDuration as assertDurationMin,
   assignMissingCodes,
+  exportStageSignupCsv,
   ItemRevisionConflictError,
   normalizeCodePrefix,
   parseAuditionUrl,
@@ -40,6 +45,7 @@ import {
   parseParticipants,
   parsePrimaryContact,
   previewTableImport,
+  resolveCurrentAuditionVersion,
   serializeSignupDetail,
   serializeSignupSummary,
   updateSignupItemWithLock,
@@ -504,8 +510,22 @@ stageSignupsRouter.patch(
     if (status !== 'pending' && status !== 'approved' && status !== 'rejected') {
       throw new AppError(400, 'bad_request', '无效的状态');
     }
+    const fromStatus = item.withdrawnAt ? 'withdrawn' : item.isWaitlist && item.status === 'pending' ? 'waitlist' : item.status;
     item.status = status;
     item.isWaitlist = status === 'pending' && req.body?.isWaitlist === true;
+    if (!item.isWaitlist) item.waitlistOrder = null;
+    if (status === 'approved') item.needsReapproval = false;
+    const toStatus = item.isWaitlist ? 'waitlist' : status;
+    const action: StageDecisionAction =
+      status === 'approved' ? 'approve' : status === 'rejected' ? 'reject' : item.isWaitlist ? 'waitlist' : 'reset_pending';
+    item.decisionLogs.push({
+      action,
+      fromStatus,
+      toStatus,
+      reason: String(req.body?.reason ?? '').trim().slice(0, 300),
+      operatorUserId: new Types.ObjectId(req.userId!),
+      at: new Date(),
+    });
     item.rev = (item.rev ?? 1) + 1;
     doc.rev = (doc.rev ?? 1) + 1;
     await doc.save();
@@ -513,7 +533,199 @@ stageSignupsRouter.patch(
   }),
 );
 
-// ---------- 投票 ----------
+// ---------- 拍板 / 候补 / 撤销 / 退演审计 ----------
+
+stageSignupsRouter.post(
+  '/:sid/items/:itemId/decision',
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, doc);
+    assertBatchDecider(access);
+    const item = loadItem(doc, req.params.itemId);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const action = String(b.action ?? '') as StageDecisionAction;
+    const allowedActions: StageDecisionAction[] = [
+      'approve', 'waitlist', 'reject', 'revoke_approve', 'withdraw', 'reset_pending',
+    ];
+    if (!allowedActions.includes(action)) {
+      throw new AppError(400, 'bad_request', '无效的拍板动作');
+    }
+    const reason = String(b.reason ?? '').trim().slice(0, 300);
+    const fromStatus = item.withdrawnAt ? 'withdrawn' : item.isWaitlist && item.status === 'pending' ? 'waitlist' : item.status;
+
+    if (action === 'approve') {
+      const latestMedia = await StageAuditionMedia.findOne({ signupId: doc._id, itemId: item._id }).sort({ version: -1 }).lean();
+      const hasUsable =
+        (latestMedia && latestMedia.status === 'active') ||
+        (!latestMedia && Boolean(item.auditionUrl?.trim()));
+      if (!hasUsable && b.forceWithoutAudition !== true) {
+        throw new AppError(422, 'audition_required', '该节目尚无可用试演视频，无法直接录用');
+      }
+      item.status = 'approved';
+      item.isWaitlist = false;
+      item.waitlistOrder = null;
+      item.withdrawnAt = null;
+      item.withdrawnReason = '';
+      item.needsReapproval = false;
+    } else if (action === 'waitlist') {
+      item.status = 'pending';
+      item.isWaitlist = true;
+      item.withdrawnAt = null;
+      item.withdrawnReason = '';
+      item.needsReapproval = false;
+      if (b.waitlistOrder !== undefined && b.waitlistOrder !== null && String(b.waitlistOrder).trim() !== '') {
+        const order = Number(b.waitlistOrder);
+        if (!Number.isInteger(order) || order < 1 || order > 9999) {
+          throw new AppError(400, 'bad_request', '候补顺位须为 1–9999 的整数');
+        }
+        item.waitlistOrder = order;
+      } else {
+        const maxOrder = doc.items.reduce(
+          (mx, x) => (x._id.equals(item._id) || !x.isWaitlist ? mx : Math.max(mx, x.waitlistOrder ?? 0)),
+          0,
+        );
+        item.waitlistOrder = maxOrder + 1;
+      }
+    } else if (action === 'reject') {
+      item.status = 'rejected';
+      item.isWaitlist = false;
+      item.waitlistOrder = null;
+      item.needsReapproval = false;
+    } else if (action === 'revoke_approve') {
+      if (item.status !== 'approved') {
+        throw new AppError(400, 'bad_request', '仅已录用节目可执行撤销录用');
+      }
+      item.status = 'pending';
+      item.isWaitlist = false;
+      item.waitlistOrder = null;
+      item.needsReapproval = false;
+      const tokens = await StagePublicToken.find({
+        signupId: doc._id, itemId: item._id, kind: 'deliverable_upload', revokedAt: null,
+      });
+      for (const t of tokens) {
+        t.revokedAt = new Date();
+        await t.save();
+        await abortUploadsByToken(t._id.toString());
+      }
+    } else if (action === 'withdraw') {
+      item.withdrawnAt = new Date();
+      item.withdrawnReason = reason;
+      item.isWaitlist = false;
+      item.waitlistOrder = null;
+      item.needsReapproval = false;
+      const tokens = await StagePublicToken.find({
+        signupId: doc._id, itemId: item._id, kind: { $in: ['item_receipt', 'deliverable_upload'] }, revokedAt: null,
+      });
+      for (const t of tokens) {
+        t.revokedAt = new Date();
+        await t.save();
+        await abortUploadsByToken(t._id.toString());
+      }
+    } else if (action === 'reset_pending') {
+      item.status = 'pending';
+      item.isWaitlist = false;
+      item.waitlistOrder = null;
+      item.withdrawnAt = null;
+      item.withdrawnReason = '';
+      item.needsReapproval = false;
+    }
+
+    const toStatus = item.withdrawnAt ? 'withdrawn' : item.isWaitlist && item.status === 'pending' ? 'waitlist' : item.status;
+    item.decisionLogs.push({
+      action,
+      fromStatus,
+      toStatus,
+      reason,
+      operatorUserId: new Types.ObjectId(req.userId!),
+      at: new Date(),
+    });
+    item.rev = (item.rev ?? 1) + 1;
+    doc.rev = (doc.rev ?? 1) + 1;
+    await doc.save();
+
+    logActivity({
+      projectId: req.project!._id,
+      actorId: req.userId!,
+      type: 'stage_signup:decision',
+      message: `${req.user!.name}对节目「${item.code || item.name}」执行了 ${action}${reason ? `（${reason}）` : ''}`,
+      sourceType: 'stage_signup',
+      sourceId: doc._id,
+    });
+
+    res.json({ signup: await serializeSignupDetail(doc, access) });
+  }),
+);
+
+// ---------- 标记试演视频打不开 ----------
+
+stageSignupsRouter.post(
+  '/:sid/items/:itemId/audition/:ver/mark-broken',
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, doc);
+    assertBatchReviewer(access);
+    const item = loadItem(doc, req.params.itemId);
+    const ver = Number(req.params.ver);
+    if (!Number.isInteger(ver) || ver < 1) {
+      throw new AppError(400, 'bad_request', '试演视频版本号无效');
+    }
+    const reason = String(req.body?.reason ?? '').trim().slice(0, 200);
+    if (!reason) {
+      throw new AppError(400, 'bad_request', '请填写打不开的原因');
+    }
+    let media = await StageAuditionMedia.findOne({ signupId: doc._id, itemId: item._id, version: ver });
+    if (!media) {
+      if (ver === 1 && item.auditionUrl?.trim()) {
+        media = await StageAuditionMedia.create({
+          projectId: doc.projectId,
+          signupId: doc._id,
+          itemId: item._id,
+          version: 1,
+          kind: 'external_link',
+          fileId: null,
+          externalUrl: item.auditionUrl.trim(),
+          externalNote: '',
+          status: 'broken',
+          brokenReason: reason,
+          reportedBy: new Types.ObjectId(req.userId!),
+          reportedAt: new Date(),
+          submittedSource: item.source === 'manual' || item.source === 'table_import' || item.source === 'qq' ? item.source : 'public_form',
+        });
+      } else {
+        throw new AppError(404, 'not_found', '指定版本的试演视频不存在');
+      }
+    } else {
+      media.status = 'broken';
+      media.brokenReason = reason;
+      media.reportedBy = new Types.ObjectId(req.userId!);
+      media.reportedAt = new Date();
+      await media.save();
+    }
+
+    item.completeness = 'need_fix';
+    item.rev = (item.rev ?? 1) + 1;
+    doc.rev = (doc.rev ?? 1) + 1;
+    await doc.save();
+
+    const project = await Project.findById(doc.projectId, { name: 1 }).lean();
+    const [serializedMedia] = await serializeAuditionMediaList([media]);
+    res.json({
+      signup: await serializeSignupDetail(doc, access),
+      brokenMedia: serializedMedia,
+      reminder: {
+        projectName: project?.name ?? '',
+        batchName: doc.name,
+        itemCode: item.code ?? '',
+        itemName: item.name,
+        reason,
+        deadlineAt: doc.formConfig?.submitDeadlineAt ?? null,
+        groupNotice: '部分节目审核视频打不开，已私聊对接人，请查收',
+      },
+    });
+  }),
+);
+
+// ---------- 按版本投票 ----------
 
 stageSignupsRouter.put(
   '/:sid/items/:itemId/review',
@@ -526,14 +738,26 @@ stageSignupsRouter.put(
     const decision = b.decision;
     if (decision !== 'approve' && decision !== 'reject') throw new AppError(400, 'bad_request', '无效的投票');
     const comment = String(b.comment ?? '').trim();
+    const latestMedia = await StageAuditionMedia.findOne({ signupId: doc._id, itemId: item._id }).sort({ version: -1 }).lean();
+    const currentVer = resolveCurrentAuditionVersion(item, latestMedia);
+    if (b.auditionVersion !== undefined && b.auditionVersion !== null && Number(b.auditionVersion) !== currentVer) {
+      throw new AppError(409, 'audition_version_stale', `试演视频已更新至 v${currentVer}，请查看最新版本后再投票`);
+    }
     const userId = req.userId!;
-    const existing = item.reviews.find((r) => r.userId.toString() === userId);
+    const existing = item.reviews.find((r) => !r.archived && r.userId.toString() === userId && (r.auditionVersion ?? 0) === currentVer);
     if (existing) {
       existing.decision = decision;
       existing.comment = comment;
       existing.updatedAt = new Date();
     } else {
-      item.reviews.push({ userId: new Types.ObjectId(userId), decision, comment, updatedAt: new Date() });
+      item.reviews.push({
+        userId: new Types.ObjectId(userId),
+        decision,
+        comment,
+        auditionVersion: currentVer,
+        archived: false,
+        updatedAt: new Date(),
+      });
     }
     item.rev = (item.rev ?? 1) + 1;
     doc.rev = (doc.rev ?? 1) + 1;
@@ -549,7 +773,7 @@ stageSignupsRouter.delete(
     const access = resolveSignupAccess(req, doc);
     assertBatchReviewer(access);
     const item = loadItem(doc, req.params.itemId);
-    const idx = item.reviews.findIndex((r) => r.userId.toString() === req.userId!);
+    const idx = item.reviews.findIndex((r) => !r.archived && r.userId.toString() === req.userId!);
     if (idx >= 0) {
       item.reviews.splice(idx, 1);
       item.rev = (item.rev ?? 1) + 1;
@@ -557,6 +781,45 @@ stageSignupsRouter.delete(
       await doc.save();
     }
     res.json({ signup: await serializeSignupDetail(doc, access) });
+  }),
+);
+
+// ---------- 双导出通道（onsite 脱敏 / internal 仅管理权） ----------
+
+stageSignupsRouter.get(
+  '/:sid/export',
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, doc);
+    const scope = req.query.scope === 'internal' ? 'internal' : 'onsite';
+    if (scope === 'internal') {
+      assertBatchManager(access);
+      logActivity({
+        projectId: req.project!._id,
+        actorId: req.userId!,
+        type: 'stage_signup:export_internal',
+        message: `${req.user!.name}导出了报名批次「${doc.name}」的内部联络表`,
+        sourceType: 'stage_signup',
+        sourceId: doc._id,
+      });
+    }
+    const mediaRows = await StageAuditionMedia.find({ signupId: doc._id }).sort({ version: -1 }).lean();
+    const serializedMedia = mediaRows.length ? await serializeAuditionMediaList(mediaRows) : [];
+    const auditionMap = new Map<string, { latest: SerializedAuditionMedia | null; count: number }>();
+    for (let i = 0; i < mediaRows.length; i++) {
+      const key = mediaRows[i].itemId.toString();
+      const sm = serializedMedia[i];
+      const prev = auditionMap.get(key) ?? { latest: null, count: 0 };
+      prev.count += 1;
+      if (!prev.latest && sm.status !== 'superseded') prev.latest = sm;
+      auditionMap.set(key, prev);
+    }
+    const csv = exportStageSignupCsv(doc, scope, auditionMap);
+    const suffix = scope === 'internal' ? '内部联络表' : '现场审核表';
+    const filename = `${doc.name}-${suffix}.csv`;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    res.send(csv);
   }),
 );
 

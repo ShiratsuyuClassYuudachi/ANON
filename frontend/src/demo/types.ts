@@ -350,7 +350,18 @@ export interface DbStageSignupReview {
   userId: string;
   decision: 'approve' | 'reject';
   comment: string;
+  auditionVersion?: number;
+  archived?: boolean;
   updatedAt: string;
+}
+
+export interface DbStageDecisionLog {
+  action: 'approve' | 'waitlist' | 'reject' | 'revoke_approve' | 'withdraw' | 'reset_pending';
+  fromStatus: string;
+  toStatus: string;
+  reason: string;
+  operatorUserId: string;
+  at: string;
 }
 
 export interface DbStageSignupItem {
@@ -371,13 +382,17 @@ export interface DbStageSignupItem {
   };
   completeness?: 'draft_incomplete' | 'complete' | 'need_fix';
   isWaitlist?: boolean;
+  waitlistOrder?: number | null;
   withdrawnAt?: string | null;
   withdrawnReason?: string;
   reopenUntil?: string | null;
+  currentAuditionVersion?: number;
+  needsReapproval?: boolean;
   source?: 'manual' | 'table_import' | 'public_form' | 'qq';
   note: string;
   status: 'pending' | 'approved' | 'rejected';
   reviews: DbStageSignupReview[];
+  decisionLogs?: DbStageDecisionLog[];
 }
 
 export interface DbStageSignup {

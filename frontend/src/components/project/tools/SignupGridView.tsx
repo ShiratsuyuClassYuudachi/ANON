@@ -26,6 +26,7 @@ interface Props {
   onInlineSave: (item: StageSignupItem, patch: Record<string, unknown>) => Promise<boolean>;
   onOpenDetail: (item: StageSignupItem) => void;
   onOpenReview: (item: StageSignupItem) => void;
+  highlightedIds?: Set<string>;
 }
 
 type EditableField = 'name' | 'programType' | 'durationMin' | 'primaryContactName' | 'primaryContact' | 'note';
@@ -40,7 +41,7 @@ function decisionLabel(it: StageSignupItem) {
   if (it.withdrawnAt) return { label: '已退演', variant: 'destructive' as const };
   if (it.status === 'approved') return { label: '录用', variant: 'default' as const };
   if (it.status === 'rejected') return { label: '不通过', variant: 'destructive' as const };
-  if (it.isWaitlist) return { label: '候补', variant: 'warning-soft' as const };
+  if (it.isWaitlist) return { label: it.waitlistOrder ? `候补 #${it.waitlistOrder}` : '候补', variant: 'warning-soft' as const };
   return { label: '待审', variant: 'secondary' as const };
 }
 
@@ -61,6 +62,7 @@ export default function SignupGridView({
   onInlineSave,
   onOpenDetail,
   onOpenReview,
+  highlightedIds,
 }: Props) {
   const captionId = useId();
   const [sortStatusText, setSortStatusText] = useState('');
@@ -321,14 +323,21 @@ export default function SignupGridView({
             {items.map((it, rowIdx) => {
               const comp = COMPLETENESS_BADGE[it.completeness] ?? COMPLETENESS_BADGE.draft_incomplete;
               const dec = decisionLabel(it);
-              const approveVotes = it.reviews.filter((r) => r.decision === 'approve').length;
-              const rejectVotes = it.reviews.filter((r) => r.decision === 'reject').length;
-              const myVoted = !!currentUserId && it.reviews.some((r) => r.userId === currentUserId);
+              const summary = it.activeReviewSummary;
+              const activeReviews = it.reviews.filter((r) => !r.archived);
+              const approveVotes = summary ? summary.approveCount : activeReviews.filter((r) => r.decision === 'approve').length;
+              const rejectVotes = summary ? summary.rejectCount : activeReviews.filter((r) => r.decision === 'reject').length;
+              const myVoted = !!currentUserId && activeReviews.some((r) => r.userId === currentUserId);
               const isDup = duplicateIds.has(it.id);
+              const isHighlighted = highlightedIds?.has(it.id) ?? false;
 
               return (
-                <tr key={it.id} className="group bg-background hover:bg-muted">
-                  <td className="sticky left-0 z-10 border-b bg-background px-2 py-2.5 text-center group-hover:bg-muted">
+                <tr
+                  key={it.id}
+                  data-signup-row={it.id}
+                  className={`group ${isHighlighted ? 'bg-[color-mix(in_oklab,var(--warning)_14%,var(--background))]' : 'bg-background hover:bg-muted'}`}
+                >
+                  <td className={`sticky left-0 z-10 border-b px-2 py-2.5 text-center ${isHighlighted ? 'bg-[color-mix(in_oklab,var(--warning)_14%,var(--background))]' : 'bg-background group-hover:bg-muted'}`}>
                     <Checkbox
                       checked={checked.has(it.id)}
                       onCheckedChange={(v) => onToggleChecked(it.id, v === true)}
@@ -337,7 +346,7 @@ export default function SignupGridView({
                   </td>
                   <th
                     scope="row"
-                    className="sticky left-[44px] z-10 border-r border-b bg-background px-2 py-2 text-left font-normal shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] group-hover:bg-muted"
+                    className={`sticky left-[44px] z-10 border-r border-b px-2 py-2 text-left font-normal shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] ${isHighlighted ? 'bg-[color-mix(in_oklab,var(--warning)_14%,var(--background))]' : 'bg-background group-hover:bg-muted'}`}
                   >
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="shrink-0 font-mono text-xs text-muted-foreground">
@@ -367,6 +376,11 @@ export default function SignupGridView({
                       <Badge variant={comp.variant} className="shrink-0 whitespace-nowrap">
                         {comp.label}
                       </Badge>
+                      {it.needsReapproval && (
+                        <Badge variant="warning-soft" className="shrink-0 whitespace-nowrap">
+                          待复核
+                        </Badge>
+                      )}
                     </div>
                   </td>
                   <td className="whitespace-nowrap border-b px-3 py-2 text-xs">
@@ -401,11 +415,18 @@ export default function SignupGridView({
                   </td>
                   {canSeeReviews && (
                     <td className="whitespace-nowrap border-b px-2 py-2 text-xs tabular-nums">
-                      {it.reviews.length > 0 ? (
+                      {summary?.needsReReview ? (
+                        <span className="text-warning">
+                          待复核（0 / 旧{summary.archivedCount}）
+                        </span>
+                      ) : activeReviews.length > 0 ? (
                         <span>
                           <span className="text-success">+{approveVotes}</span>
                           {' / '}
                           <span className="text-destructive">-{rejectVotes}</span>
+                          {(summary?.archivedCount ?? 0) > 0 && (
+                            <span className="ml-1 text-[10px] text-muted-foreground">旧{summary!.archivedCount}</span>
+                          )}
                         </span>
                       ) : (
                         <span className="text-muted-foreground">暂无</span>
@@ -415,7 +436,7 @@ export default function SignupGridView({
                   <td className="border-b px-2 py-2 text-xs text-muted-foreground">
                     {renderEditableCell(it, rowIdx, 'note', it.note, 'truncate')}
                   </td>
-                  <td className="sticky right-0 z-10 whitespace-nowrap border-l border-b bg-background px-2 py-2 text-right shadow-[-2px_0_6px_-2px_rgba(0,0,0,0.08)] group-hover:bg-muted">
+                  <td className={`sticky right-0 z-10 whitespace-nowrap border-l border-b px-2 py-2 text-right shadow-[-2px_0_6px_-2px_rgba(0,0,0,0.08)] ${isHighlighted ? 'bg-[color-mix(in_oklab,var(--warning)_14%,var(--background))]' : 'bg-background group-hover:bg-muted'}`}>
                     <div className="inline-flex items-center gap-1">
                       {canReview && (
                         <Button
