@@ -7063,6 +7063,7 @@ paths:
                 name: { type: string, description: 批次名称 }
                 startAt: { type: string, format: date-time, description: 报名开始时间 }
                 endAt: { type: string, format: date-time, description: 报名结束时间，必须晚于 startAt }
+                codePrefix: { type: string, description: 稳定编号前缀（默认 S，1–8 位字母/数字/连字符） }
                 note: { type: string, description: 备注 }
       responses:
         '201':
@@ -7215,6 +7216,252 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/assignments:
+    patch:
+      summary: 配置批次级授权委派
+      description: 需舞台工具管理权限（tools:manage / project:manage / 超管），且拒绝 API 密钥访问。ID 均须为当前活动有效成员或超管。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StageSignupAssignments'
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [assignments, signup]
+                properties:
+                  assignments: { $ref: '#/components/schemas/StageSignupAssignments' }
+                  signup: { $ref: '#/components/schemas/StageSignup' }
+        '400':
+          description: 参数错误（bad_request）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden / api_key_forbidden / api_key_wrong_project）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 批次不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/assign-codes:
+    post:
+      summary: 为历史无编号节目幂等补齐稳定编号
+      description: 需本批次管理权（报名负责人或舞台管理者）。已有 code 的条目不改写。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 补齐完成
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [assignedCount, signup]
+                properties:
+                  assignedCount: { type: integer }
+                  signup: { $ref: '#/components/schemas/StageSignup' }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden / api_key_forbidden / api_key_wrong_project）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 批次不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 并发冲突（conflict）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/import-table/preview:
+    post:
+      summary: 表格粘贴导入预览与列映射校验
+      description: 需本批次管理权。单次最多 500 行，禁止静默取整含秒时长；疑似重复标出候选，预览 30 分钟有效。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rows, columnMap]
+              properties:
+                rows:
+                  type: array
+                  items:
+                    type: array
+                    items: { type: string }
+                columnMap:
+                  type: object
+                  additionalProperties: { type: string }
+                hasHeader: { type: boolean }
+      responses:
+        '200':
+          description: 预览成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [previewId, expiresAt, summary, rows]
+                properties:
+                  previewId: { type: string }
+                  expiresAt: { type: string, format: date-time }
+                  summary:
+                    type: object
+                    properties:
+                      total: { type: integer }
+                      create: { type: integer }
+                      update: { type: integer }
+                      duplicateSuspect: { type: integer }
+                      invalid: { type: integer }
+                  rows:
+                    type: array
+                    items: { type: object }
+        '400':
+          description: 参数错误（bad_request）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden / api_key_forbidden / api_key_wrong_project）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 批次不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/import-table/apply:
+    post:
+      summary: 应用表格导入预览（幂等）
+      description: 需本批次管理权。以 (projectId, signupId, clientOpId) 保证幂等；更新时空单元格默认保留原值，绝不覆盖已有评议票数与录用结论。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [previewId, clientOpId, selections]
+              properties:
+                previewId: { type: string }
+                clientOpId: { type: string }
+                selections:
+                  type: array
+                  items:
+                    type: object
+                    required: [rowNo, action]
+                    properties:
+                      rowNo: { type: integer }
+                      action: { type: string, enum: [create, update, skip] }
+                      targetItemId: { type: string }
+                      clearEmptyFields:
+                        type: array
+                        items: { type: string }
+      responses:
+        '200':
+          description: 应用成功（重放同 clientOpId 返回既有结果）
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [createdCount, updatedCount, skippedCount, results, signup]
+                properties:
+                  createdCount: { type: integer }
+                  updatedCount: { type: integer }
+                  skippedCount: { type: integer }
+                  results:
+                    type: array
+                    items: { type: object }
+                  signup: { $ref: '#/components/schemas/StageSignup' }
+        '400':
+          description: 参数错误或含错误行（bad_request / invalid_import_row）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden / api_key_forbidden / api_key_wrong_project）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 批次或预览不存在（not_found / preview_not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 预览过期、幂等冲突或并发冲突（preview_expired / idempotency_conflict / operation_in_progress / conflict）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /api/projects/{id}/stage-signups/{sid}/import:
     post:
       summary: 导入已通过节目到 Rundown
@@ -7299,6 +7546,7 @@ paths:
                     properties:
                       cn: { type: string, description: 参与者称呼 }
                       contact: { type: string, description: 联系方式 }
+                codePrefix: { type: string, description: 稳定编号前缀（默认 S，1–8 位字母/数字/连字符） }
                 note: { type: string, description: 备注 }
       responses:
         '201':
@@ -7356,6 +7604,7 @@ paths:
               type: object
               properties:
                 name: { type: string }
+                programType: { type: string }
                 durationMin: { type: integer, description: 时长（分钟，1–1440） }
                 participants:
                   type: array
@@ -7364,7 +7613,26 @@ paths:
                     properties:
                       cn: { type: string }
                       contact: { type: string }
+                primaryContact:
+                  type: object
+                  properties:
+                    name: { type: string }
+                    contact: { type: string }
+                auditionUrl: { type: string }
+                constraints:
+                  type: object
+                  properties:
+                    unavailableSlots:
+                      type: array
+                      items: { type: string }
+                    minChangeoverMin: { type: integer, nullable: true }
+                    propsNote: { type: string }
+                    venueNote: { type: string }
+                completeness:
+                  type: string
+                  enum: [draft_incomplete, complete, need_fix]
                 note: { type: string }
+                expectedItemRev: { type: integer, description: 行级修订号乐观锁 }
       responses:
         '200':
           description: 更新成功
@@ -7395,6 +7663,19 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 行级并发冲突（item_revision_conflict），返回服务端最新 currentItem
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code: { type: string }
+                      message: { type: string }
+                  currentItem: { $ref: '#/components/schemas/StageSignupItem' }
     delete:
       summary: 删除报名节目
       description: 需 tools:manage 权限。
@@ -7466,6 +7747,7 @@ paths:
                 status:
                   type: string
                   enum: [pending, approved, rejected]
+                isWaitlist: { type: boolean, description: 仅在 status=pending 时生效 }
       responses:
         '200':
           description: 更新成功
@@ -10068,6 +10350,29 @@ components:
       properties:
         enabled: { type: boolean }
         token: { type: string, description: 公开访问令牌 }
+    StageSignupAssignments:
+      description: 批次级授权委派
+      type: object
+      properties:
+        managerUserIds:
+          type: array
+          items: { type: string }
+        reviewerUserIds:
+          type: array
+          items: { type: string }
+        deciderUserIds:
+          type: array
+          items: { type: string }
+    StageSignupBatchAccess:
+      description: 当前用户在目标报名批次上的有效权限
+      type: object
+      properties:
+        isStageAdmin: { type: boolean }
+        canManageBatch: { type: boolean }
+        canReview: { type: boolean }
+        canDecide: { type: boolean }
+        canSeeContacts: { type: boolean }
+        canSeeReviews: { type: boolean }
     StageSignupReview:
       description: 报名节目投票记录，userName 由后端按投票者解析（已注销用户显示「未知用户」）
       type: object
@@ -10081,16 +10386,43 @@ components:
         comment: { type: string }
         updatedAt: { type: string, format: date-time }
     StageSignupItem:
-      description: 报名节目
+      description: 报名节目（按访问权限裁剪联系方式与评语）
       type: object
-      required: [id, name, durationMin, participants, note, status, reviews]
+      required: [id, code, rev, name, durationMin, participants, note, status, reviews]
       properties:
         id: { type: string }
+        code: { type: string }
+        rev: { type: integer }
         name: { type: string }
+        programType: { type: string }
         durationMin: { type: integer, description: 时长（分钟） }
         participants:
           type: array
           items: { $ref: '#/components/schemas/StageParticipant' }
+        primaryContact:
+          type: object
+          properties:
+            name: { type: string }
+            contact: { type: string }
+        auditionUrl: { type: string }
+        constraints:
+          type: object
+          properties:
+            unavailableSlots:
+              type: array
+              items: { type: string }
+            minChangeoverMin: { type: integer, nullable: true }
+            propsNote: { type: string }
+            venueNote: { type: string }
+        completeness:
+          type: string
+          enum: [draft_incomplete, complete, need_fix]
+        isWaitlist: { type: boolean }
+        withdrawnAt: { type: string, format: date-time, nullable: true }
+        withdrawnReason: { type: string }
+        source:
+          type: string
+          enum: [manual, table_import, public_form, qq]
         note: { type: string }
         status:
           type: string
@@ -10101,13 +10433,18 @@ components:
     StageSignup:
       description: 报名批次详情
       type: object
-      required: [id, name, startAt, endAt, note, items, createdBy, createdAt, updatedAt]
+      required: [id, name, startAt, endAt, note, rev, codePrefix, nextItemSeq, assignments, myBatchAccess, items, createdBy, createdAt, updatedAt]
       properties:
         id: { type: string }
         name: { type: string }
         startAt: { type: string, format: date-time }
         endAt: { type: string, format: date-time }
         note: { type: string }
+        rev: { type: integer }
+        codePrefix: { type: string }
+        nextItemSeq: { type: integer }
+        assignments: { $ref: '#/components/schemas/StageSignupAssignments' }
+        myBatchAccess: { $ref: '#/components/schemas/StageSignupBatchAccess' }
         items:
           type: array
           items: { $ref: '#/components/schemas/StageSignupItem' }
@@ -10117,17 +10454,21 @@ components:
     StageSignupSummary:
       description: 报名批次摘要，availableMin 为 endAt − startAt 折算分钟
       type: object
-      required: [id, name, startAt, endAt, note, itemCount, approvedCount, totalDurationMin, availableMin, createdAt, updatedAt]
+      required: [id, name, startAt, endAt, note, rev, codePrefix, itemCount, approvedCount, missingAuditionCount, totalDurationMin, availableMin, myBatchAccess, createdAt, updatedAt]
       properties:
         id: { type: string }
         name: { type: string }
         startAt: { type: string, format: date-time }
         endAt: { type: string, format: date-time }
         note: { type: string }
+        rev: { type: integer }
+        codePrefix: { type: string }
         itemCount: { type: integer }
         approvedCount: { type: integer }
+        missingAuditionCount: { type: integer }
         totalDurationMin: { type: integer }
         availableMin: { type: integer }
+        myBatchAccess: { $ref: '#/components/schemas/StageSignupBatchAccess' }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     LostFoundItem:
