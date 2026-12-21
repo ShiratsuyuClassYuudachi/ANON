@@ -130,6 +130,7 @@ docker build -t anon-frontend ./frontend
 | `S3_ENDPOINT` | 否 | 空（Docker 编排默认 `http://minio:9000`） | S3 兼容服务地址；非空时启用 S3 存储，置空回退本地磁盘 |
 | `S3_BUCKET` / `S3_REGION` | 否 | `anon-files` / `us-east-1` | 对象存储桶名称（不存在时自动创建）与区域标识 |
 | `S3_ACCESS_KEY` / `S3_SECRET_KEY` | 启用 S3 必填 | Docker 默认 `anon-minio` / `anon-minio-password` | 对象存储访问凭据，**公网部署务必替换默认口令** |
+| `STAGE_AUDITION_MAX_MB` | 否 | `200` | 舞台自助报名试演音视频单文件大小上限（MB，最低 `10`） |
 
 ### 定时任务、邮件与 Web Push
 
