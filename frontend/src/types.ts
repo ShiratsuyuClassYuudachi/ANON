@@ -281,9 +281,36 @@ export interface PhysicalSummary {
 
 export interface StageParticipant { cn: string; contact: string }
 export interface StageRundownAttachment { id: string; filename: string; mime: string; size: number }
+export interface StageOriginSnapshot {
+  name: string;
+  durationMin: number;
+  participantCns: string[];
+  programType: string;
+  syncedAt: string;
+  sourceItemRev: number;
+}
+export interface StageAcceptedOverrides {
+  name?: string;
+  durationMin?: number;
+  participantCns?: string[];
+}
+export interface StageRundownItemOrigin {
+  signupId: string;
+  signupItemId: string;
+  signupCode: string;
+  lastSyncedSource: StageOriginSnapshot;
+  acceptedLocalOverrides?: StageAcceptedOverrides;
+}
+export interface StagePostAssignments {
+  consoleUserIds: string[];
+  stagehandUserIds: string[];
+}
 export interface StageRundownItem {
   id: string; name: string; durationMin: number;
+  changeoverMin?: number;
+  cueNote?: string;
   participants: StageParticipant[]; attachments: StageRundownAttachment[]; note: string;
+  origin?: StageRundownItemOrigin | null;
 }
 export type StageExecutionStatus = 'idle' | 'running' | 'finished';
 export interface StageActual { itemId: string; startedAt: string; endedAt: string | null }
@@ -294,13 +321,153 @@ export interface StageExecution {
 }
 export interface StageRundown {
   id: string; name: string; startAt: string; note: string;
+  rev?: number;
+  postAssignments?: StagePostAssignments;
   items: StageRundownItem[]; execution: StageExecution;
   createdBy: string; createdAt: string; updatedAt: string;
 }
 export interface StageRundownSummary {
   id: string; name: string; startAt: string; note: string;
-  itemCount: number; totalDurationMin: number; executionStatus: StageExecutionStatus;
+  rev?: number;
+  itemCount: number; linkedCount?: number; totalDurationMin: number; executionStatus: StageExecutionStatus;
   createdAt: string; updatedAt: string;
+}
+
+export type SyncDiffField = 'name' | 'durationMin' | 'participantCns';
+export interface StageSyncFieldDiff {
+  field: SyncDiffField;
+  label: string;
+  status: 'source_changed' | 'conflict';
+  baseVal: string | number | string[];
+  sourceVal: string | number | string[];
+  localVal: string | number | string[];
+}
+export interface StageSyncTimeImpact {
+  durationDeltaMin: number;
+  oldStart: string;
+  oldEnd: string;
+  newEnd: string;
+  affectedFollowingCount: number;
+  affectedSamples: Array<{ name: string; oldStart: string; newStart: string }>;
+}
+export interface StageSyncAddEntry {
+  signupItemId: string;
+  signupCode: string;
+  name: string;
+  programType: string;
+  durationMin: number;
+  participantCns: string[];
+  sourceItemRev: number;
+}
+export interface StageSyncUpdateEntry {
+  rundownItemId: string;
+  rundownIndex: number;
+  signupItemId: string;
+  signupCode: string;
+  rundownItemName: string;
+  sourceItemRev: number;
+  fields: StageSyncFieldDiff[];
+  timeImpact: StageSyncTimeImpact | null;
+}
+export interface StageSyncLifecycleAlertEntry {
+  rundownItemId: string;
+  rundownIndex: number;
+  signupItemId: string;
+  signupCode: string;
+  rundownItemName: string;
+  kind: 'source_deleted' | 'withdrawn' | 'revoked';
+  reason: string;
+  sourceItemRev: number | null;
+}
+export interface StageSyncPreviewResponse {
+  signupId: string;
+  signupName: string;
+  rundownId: string | null;
+  rundownName: string | null;
+  rundownRev: number | null;
+  rundownRunning: boolean;
+  sourceItemRevs: Record<string, number>;
+  adds: StageSyncAddEntry[];
+  sourceChanges: StageSyncUpdateEntry[];
+  conflicts: StageSyncUpdateEntry[];
+  lifecycleAlerts: StageSyncLifecycleAlertEntry[];
+  unchanged: Array<{
+    rundownItemId: string;
+    signupItemId: string;
+    signupCode: string;
+    name: string;
+    autoMergeBase: boolean;
+    sourceItemRev: number;
+  }>;
+  ineligibleItems: Array<{
+    signupItemId: string;
+    signupCode: string;
+    name: string;
+    reason: string;
+  }>;
+  summary: {
+    addCount: number;
+    sourceChangedCount: number;
+    conflictCount: number;
+    lifecycleAlertCount: number;
+    unchangedCount: number;
+    autoMergeCount: number;
+    ineligibleCount: number;
+  };
+}
+export interface StageSyncApplyResponse {
+  deduplicated: boolean;
+  createdCount: number;
+  updatedCount: number;
+  removedCount: number;
+  unlinkedCount: number;
+  skippedCount: number;
+  rundownRev: number;
+  rundown: StageRundown | null;
+}
+export interface StageSyncProposal {
+  id: string;
+  signupId: string;
+  signupName: string;
+  targetRundownId: string | null;
+  suggestedRundownName: string;
+  itemIds: string[];
+  itemCount: number;
+  note: string;
+  status: 'pending' | 'applied' | 'dismissed';
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+}
+export interface StageClaimCandidateItem {
+  rundownItemId: string;
+  name: string;
+  durationMin: number;
+  candidates: Array<{
+    signupId: string;
+    signupName: string;
+    signupItemId: string;
+    signupCode: string;
+    name: string;
+    durationMin: number;
+    participantCns: string[];
+    status: string;
+    score: number;
+  }>;
+}
+export interface StageClaimCandidatesResponse {
+  rundownId: string;
+  rundownRev: number;
+  items: StageClaimCandidateItem[];
+}
+export interface StageSignupSyncSummary {
+  state: 'unscheduled' | 'synced' | 'diff_pending';
+  linkedRundowns: Array<{
+    rundownId: string;
+    rundownName: string;
+    rundownItemId: string;
+    state: 'synced' | 'diff_pending';
+  }>;
 }
 export interface StageScreenShareInfo { enabled: boolean; token: string }
 
@@ -423,6 +590,7 @@ export interface StageSignupItem {
   activeReviewSummary?: StageActiveReviewSummary;
   reviews: StageSignupReview[];
   decisionLogs?: StageDecisionLog[];
+  syncSummary?: StageSignupSyncSummary;
 }
 export type StageAuditionMode = 'upload' | 'external_link' | 'both';
 export interface StageFormFieldVisibility {

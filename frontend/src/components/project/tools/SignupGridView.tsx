@@ -238,7 +238,7 @@ export default function SignupGridView({
   const nameOrCodeAriaSort =
     sortKey === 'code' || sortKey === 'name' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined;
 
-  const minWidth = canSeeReviews ? 1188 : 1116;
+  const minWidth = canSeeReviews ? 1236 : 1164;
 
   return (
     <div className="space-y-1.5">
@@ -264,7 +264,7 @@ export default function SignupGridView({
             <col style={{ width: '248px' }} />
             <col style={{ width: '80px' }} />
             <col style={{ width: '76px' }} />
-            <col style={{ width: '158px' }} />
+            <col style={{ width: '206px' }} />
             <col style={{ width: '76px' }} />
             <col style={{ width: '156px' }} />
             {canSeeReviews && <col style={{ width: '72px' }} />}
@@ -379,6 +379,16 @@ export default function SignupGridView({
                       {it.needsReapproval && (
                         <Badge variant="warning-soft" className="shrink-0 whitespace-nowrap">
                           待复核
+                        </Badge>
+                      )}
+                      {it.syncSummary?.state === 'diff_pending' && (
+                        <Badge variant="warning-soft" className="shrink-0 whitespace-nowrap">
+                          同步有差异
+                        </Badge>
+                      )}
+                      {it.syncSummary?.state === 'synced' && (
+                        <Badge variant="outline" className="shrink-0 whitespace-nowrap">
+                          已排
                         </Badge>
                       )}
                     </div>

@@ -56,6 +56,7 @@ export default function ToolsTab({ project, members, myPermissions }: Props) {
       } else {
         sp.delete('tool');
         sp.delete('sid');
+        sp.delete('rid');
         sp.delete('filter');
         sp.delete('q');
         sp.delete('sort');

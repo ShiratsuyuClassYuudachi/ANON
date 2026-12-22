@@ -3,7 +3,7 @@ import { encryptWithPassphrase } from '../crypto';
 import type { Db, DbProject, DbStage, DbUser } from './types';
 
 /** 种子结构版本：变更时递增，旧会话数据自动作废重种，防 schema 漂移 */
-export const DB_VERSION = 14;
+export const DB_VERSION = 15;
 
 // 种子数据：全部日期相对构建时刻（new Date()）计算，保证演示站任何时候打开都「正在进行中」。
 
@@ -451,16 +451,43 @@ export async function buildSeed(): Promise<Db> {
   const stageRundowns: Db['stageRundowns'] = [
     {
       id: 'sr-01', projectId: 'p-demo', name: 'Day1 主舞台', startAt: dayAt(21, 10), note: '主舞台 A 区，提前 30 分钟候场',
+      rev: 1,
+      postAssignments: { consoleUserIds: ['u-demo'], stagehandUserIds: ['u-04'] },
       items: [
-        { id: 'sri-01', name: '开场舞《跃动晴空》', durationMin: 12, participants: [{ cn: '阿喵', contact: 'QQ 11001001' }, { cn: '露露', contact: '微信 lulu_dance' }], attachmentIds: [], note: '开场即满功率，音响推满' },
-        { id: 'sri-02', name: '宅歌连唱', durationMin: 20, participants: [{ cn: '千羽', contact: '微信 qianyu_live' }], attachmentIds: [], note: '' },
-        { id: 'sri-03', name: 'COS 走秀（社团专场）', durationMin: 25, participants: [{ cn: '老白', contact: '' }, { cn: '苏苏', contact: 'QQ 33003300' }, { cn: '阿桔', contact: '' }], attachmentIds: [], note: '按报名表顺序出场' },
-        { id: 'sri-04', name: '嘉宾见面会 · 签售', durationMin: 40, participants: [{ cn: '星野（特邀）', contact: '经纪人 13800001111' }], attachmentIds: [], note: '签售物料提前摆台' },
-        { id: 'sri-05', name: '随机宅舞', durationMin: 30, participants: [{ cn: '全场自由上台', contact: '' }], attachmentIds: [], note: '歌单 B 盘，主持人口播规则' },
-        { id: 'sri-06', name: '闭幕合唱《给明天的信》', durationMin: 10, participants: [{ cn: '全体成员', contact: '' }], attachmentIds: [], note: '' },
+        { id: 'sri-01', name: '开场舞《跃动晴空》', durationMin: 12, changeoverMin: 2, cueNote: '开场灯光全开', participants: [{ cn: '阿喵', contact: 'QQ 11001001' }, { cn: '露露', contact: '微信 lulu_dance' }], attachmentIds: [], note: '开场即满功率，音响推满', origin: null },
+        {
+          id: 'sri-02', name: '宅歌连唱', durationMin: 20, changeoverMin: 2, cueNote: '手持麦 2 支',
+          participants: [{ cn: '千羽', contact: '' }], attachmentIds: [], note: '',
+          origin: {
+            signupId: 'ss-01', signupItemId: 'ssi-01', signupCode: 'S1',
+            lastSyncedSource: { name: '宅歌连唱', durationMin: 20, participantCns: ['千羽'], programType: '演唱', syncedAt: rel(-1), sourceItemRev: 1 },
+          },
+        },
+        {
+          id: 'sri-03', name: 'COS 走秀（社团专场）', durationMin: 22, changeoverMin: 3, cueNote: '大道具提前置侧台',
+          participants: [{ cn: '老白', contact: '' }, { cn: '苏苏', contact: '' }], attachmentIds: [], note: '按报名表顺序出场',
+          // 基准 20 分，报名现值 25 分，编排现值 22 分 → 演示三向冲突对比
+          origin: {
+            signupId: 'ss-01', signupItemId: 'ssi-02', signupCode: 'S2',
+            lastSyncedSource: { name: 'COS 走秀（社团专场）', durationMin: 20, participantCns: ['老白', '苏苏'], programType: '走秀', syncedAt: rel(-1), sourceItemRev: 1 },
+          },
+        },
+        { id: 'sri-04', name: '嘉宾见面会 · 签售', durationMin: 40, changeoverMin: 5, cueNote: '', participants: [{ cn: '星野（特邀）', contact: '经纪人 13800001111' }], attachmentIds: [], note: '签售物料提前摆台', origin: null },
+        { id: 'sri-05', name: '随机宅舞', durationMin: 30, changeoverMin: 2, cueNote: '歌单 B 盘', participants: [{ cn: '全场自由上台', contact: '' }], attachmentIds: [], note: '歌单 B 盘，主持人口播规则', origin: null },
+        { id: 'sri-06', name: '闭幕合唱《给明天的信》', durationMin: 10, changeoverMin: 0, cueNote: '', participants: [{ cn: '全体成员', contact: '' }], attachmentIds: [], note: '', origin: null },
       ],
       execution: { status: 'idle', currentItemId: null, startedAt: null, finishedAt: null, shiftMin: 0, actuals: [] },
       createdBy: 'u-demo', createdAt: rel(-3), updatedAt: rel(-3),
+    },
+  ];
+
+  const stageSyncProposals: NonNullable<Db['stageSyncProposals']> = [
+    {
+      id: 'ssp-01', projectId: 'p-demo', signupId: 'ss-01', signupName: 'Day1 舞台报名',
+      targetRundownId: 'sr-01', suggestedRundownName: '',
+      itemIds: ['ssi-01', 'ssi-02'], note: 'S2 时长与编排侧不一致，请编排人核对冲突后应用',
+      status: 'pending', createdBy: 'u-01', resolvedBy: null, resolvedAt: null, appliedRundownId: null,
+      createdAt: rel(0, -1),
     },
   ];
 
@@ -597,6 +624,8 @@ export async function buildSeed(): Promise<Db> {
     incidents,
     stageRundowns,
     stageSignups,
+    stageSyncProposals,
+    stageSyncReceipts: [],
     lostFoundItems,
     lostFoundShares,
     screenShares,

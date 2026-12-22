@@ -7,8 +7,12 @@ import { upload } from '../middleware/upload';
 import { Announcement } from '../models/Announcement';
 import { File } from '../models/File';
 import { Project } from '../models/Project';
-import { StageRundown, type IStageExecution, type IStageParticipant, type IStageRundownItem, type StageRundownDoc } from '../models/StageRundown';
+import { StageRundown, type IStageExecution, type IStageParticipant, type IStageRundownItem } from '../models/StageRundown';
 import { StageScreenShare, type StageScreenShareDoc } from '../models/StageScreenShare';
+import { StageSyncProposal } from '../models/StageSyncProposal';
+import { User } from '../models/User';
+import { assertNotRunning, buildFileMap, execOf, executionJson, itemJson, rundownJson, summaryJson } from '../services/stageRundowns';
+import { applyClaimLinks, listClaimCandidates } from '../services/stageSync';
 import { deleteStored, persistUploads } from '../services/storage';
 import { ah } from '../utils/async';
 import { AppError } from '../utils/errors';
@@ -18,90 +22,13 @@ stageRundownsRouter.use(authRequired, loadMembership);
 
 // ---------- helpers ----------
 
-type FileMeta = { id: string; filename: string; mime: string; size: number };
-type FileMap = Map<string, FileMeta>;
-
-/** 旧文档无 execution 字段（Mongoose hydrate 不补 default），读取一律经此归一化 */
-function execOf(doc: StageRundownDoc): IStageExecution {
-  if (!doc.execution) {
-    doc.execution = { status: 'idle', currentItemId: null, startedAt: null, finishedAt: null, shiftMin: 0, actuals: [] } as IStageExecution;
+function assertChangeoverMin(v: unknown): number {
+  if (v === undefined || v === null || String(v).trim() === '') return 0;
+  const n = Number(v);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0 || n > 120) {
+    throw new AppError(400, 'bad_request', '换台间隔必须为 0–120 分钟的整数');
   }
-  return doc.execution;
-}
-
-/** 执行中锁定编排：节目增删改/排序/startAt 修改/删除 Rundown 一律 409 */
-function assertNotRunning(doc: StageRundownDoc) {
-  if (execOf(doc).status === 'running') throw new AppError(409, 'EXECUTION_RUNNING', '执行中，请先结束或重置执行');
-}
-
-function executionJson(doc: StageRundownDoc) {
-  const e = execOf(doc);
-  return {
-    status: e.status,
-    currentItemId: e.currentItemId ? String(e.currentItemId) : null,
-    startedAt: e.startedAt ? e.startedAt.toISOString() : null,
-    finishedAt: e.finishedAt ? e.finishedAt.toISOString() : null,
-    shiftMin: e.shiftMin,
-    actuals: e.actuals.map((a) => ({
-      itemId: String(a.itemId),
-      startedAt: a.startedAt.toISOString(),
-      endedAt: a.endedAt ? a.endedAt.toISOString() : null,
-    })),
-  };
-}
-
-function itemJson(it: IStageRundownItem, fileMap: FileMap) {
-  return {
-    id: it._id.toString(),
-    name: it.name,
-    durationMin: it.durationMin,
-    participants: it.participants.map((p) => ({ cn: p.cn, contact: p.contact })),
-    attachments: it.attachmentIds
-      .map((id) => fileMap.get(id.toString()))
-      .filter((x): x is FileMeta => !!x),
-    note: it.note,
-  };
-}
-
-async function buildFileMap(items: IStageRundownItem[]): Promise<FileMap> {
-  const ids = [...new Set(items.flatMap((it) => it.attachmentIds.map((id) => id.toString())))];
-  if (ids.length === 0) return new Map();
-  const files = await File.find({ _id: { $in: ids } }).lean();
-  return new Map(
-    files.map((f) => [
-      f._id.toString(),
-      { id: f._id.toString(), filename: f.filename, mime: f.mime, size: f.size },
-    ]),
-  );
-}
-
-async function rundownJson(doc: StageRundownDoc) {
-  const fileMap = await buildFileMap(doc.items);
-  return {
-    id: doc._id.toString(),
-    name: doc.name,
-    startAt: doc.startAt,
-    note: doc.note,
-    items: doc.items.map((it) => itemJson(it, fileMap)),
-    execution: executionJson(doc),
-    createdBy: doc.createdBy.toString(),
-    createdAt: doc.createdAt,
-    updatedAt: doc.updatedAt,
-  };
-}
-
-function summaryJson(doc: StageRundownDoc) {
-  return {
-    id: doc._id.toString(),
-    name: doc.name,
-    startAt: doc.startAt,
-    note: doc.note,
-    itemCount: doc.items.length,
-    totalDurationMin: doc.items.reduce((sum, it) => sum + it.durationMin, 0),
-    executionStatus: execOf(doc).status,
-    createdAt: doc.createdAt,
-    updatedAt: doc.updatedAt,
-  };
+  return n;
 }
 
 function assertDurationMin(v: unknown): number {
@@ -189,10 +116,60 @@ stageRundownsRouter.post(
       name,
       startAt,
       note: String(b.note ?? '').trim(),
+      rev: 1,
       items: [],
       createdBy: req.userId,
     });
     res.status(201).json({ rundown: await rundownJson(doc) });
+  }),
+);
+
+// 注意：待接收选单路由必须注册在 /:rid 之前，否则会被 :rid 捕获
+stageRundownsRouter.get(
+  '/sync-proposals',
+  ...requirePermission('tools:manage'),
+  ah(async (req, res) => {
+    const filter: Record<string, unknown> = { projectId: req.project!._id, status: 'pending' };
+    const rid = String(req.query.rundownId ?? '').trim();
+    if (rid && Types.ObjectId.isValid(rid)) {
+      filter.$or = [{ targetRundownId: new Types.ObjectId(rid) }, { targetRundownId: null }];
+    }
+    const rows = await StageSyncProposal.find(filter).sort({ createdAt: -1 }).lean();
+    const userIds = [...new Set(rows.map((r) => r.createdBy.toString()))];
+    const users = userIds.length ? await User.find({ _id: { $in: userIds } }, { name: 1 }).lean() : [];
+    const userMap = new Map(users.map((u) => [u._id.toString(), u.name]));
+    res.json({
+      proposals: rows.map((p) => ({
+        id: p._id.toString(),
+        signupId: p.signupId.toString(),
+        signupName: p.signupName,
+        targetRundownId: p.targetRundownId ? p.targetRundownId.toString() : null,
+        suggestedRundownName: p.suggestedRundownName ?? '',
+        itemIds: (p.itemIds ?? []).map((id) => id.toString()),
+        itemCount: (p.itemIds ?? []).length,
+        note: p.note ?? '',
+        status: p.status,
+        createdBy: p.createdBy.toString(),
+        createdByName: userMap.get(p.createdBy.toString()) ?? '未知用户',
+        createdAt: p.createdAt,
+      })),
+    });
+  }),
+);
+
+stageRundownsRouter.post(
+  '/sync-proposals/:proposalId/dismiss',
+  ...requirePermission('tools:manage'),
+  ah(async (req, res) => {
+    const pid = req.params.proposalId;
+    if (!Types.ObjectId.isValid(pid)) throw new AppError(404, 'not_found', '待接收选单不存在');
+    const updated = await StageSyncProposal.findOneAndUpdate(
+      { _id: pid, projectId: req.project!._id, status: 'pending' },
+      { $set: { status: 'dismissed', resolvedBy: new Types.ObjectId(req.userId!), resolvedAt: new Date() } },
+      { new: true },
+    );
+    if (!updated) throw new AppError(404, 'not_found', '待接收选单不存在或已处理');
+    res.json({ ok: true });
   }),
 );
 
@@ -218,6 +195,7 @@ stageRundownsRouter.patch(
     }
     if (b.startAt !== undefined) doc.startAt = parseStartAt(b.startAt);
     if (b.note !== undefined) doc.note = String(b.note).trim();
+    doc.rev = (doc.rev ?? 1) + 1;
     await doc.save();
     res.json({ rundown: await rundownJson(doc) });
   }),
@@ -249,16 +227,21 @@ stageRundownsRouter.post(
     const name = String(b.name ?? '').trim();
     if (!name) throw new AppError(400, 'bad_request', '节目名称不能为空');
     const durationMin = assertDurationMin(b.durationMin);
+    const changeoverMin = assertChangeoverMin(b.changeoverMin);
     const participants = parseParticipants(b.participants);
     const uploaded = (req.files as Express.Multer.File[]) ?? [];
     const fileDocs = await persistUploads(uploaded, req.project!._id, req.userId);
     doc.items.push({
       name,
       durationMin,
+      changeoverMin,
+      cueNote: String(b.cueNote ?? '').trim().slice(0, 300),
       participants,
       attachmentIds: fileDocs.map((f) => f._id),
       note: String(b.note ?? '').trim(),
+      origin: null,
     } as IStageRundownItem);
+    doc.rev = (doc.rev ?? 1) + 1;
     await doc.save();
     const item = doc.items[doc.items.length - 1];
     res.status(201).json({ item: itemJson(item, await buildFileMap([item])) });
@@ -292,6 +275,7 @@ stageRundownsRouter.patch(
     }
     const byId = new Map(doc.items.map((it) => [it._id.toString(), it]));
     doc.items = (order as string[]).map((id) => byId.get(id)!) as unknown as typeof doc.items;
+    doc.rev = (doc.rev ?? 1) + 1;
     await doc.save();
     res.json({ rundown: await rundownJson(doc) });
   }),
@@ -313,6 +297,8 @@ stageRundownsRouter.patch(
       item.name = name;
     }
     if (b.durationMin !== undefined) item.durationMin = assertDurationMin(b.durationMin);
+    if (b.changeoverMin !== undefined) item.changeoverMin = assertChangeoverMin(b.changeoverMin);
+    if (b.cueNote !== undefined) item.cueNote = String(b.cueNote).trim().slice(0, 300);
     if (b.participants !== undefined) item.participants = parseParticipants(b.participants);
     if (b.note !== undefined) item.note = String(b.note).trim();
 
@@ -329,6 +315,7 @@ stageRundownsRouter.patch(
       const fileDocs = await persistUploads(uploaded, req.project!._id, req.userId);
       item.attachmentIds.push(...fileDocs.map((f) => f._id));
     }
+    doc.rev = (doc.rev ?? 1) + 1;
     await doc.save();
     res.json({ item: itemJson(item, await buildFileMap([item])) });
   }),
@@ -344,8 +331,43 @@ stageRundownsRouter.delete(
     if (!item) throw new AppError(404, 'not_found', '节目不存在');
     await deleteFiles([...item.attachmentIds]);
     doc.items.pull({ _id: item._id });
+    doc.rev = (doc.rev ?? 1) + 1;
     await doc.save();
     res.json({ ok: true });
+  }),
+);
+
+// ---------- 老流程单无 origin 条目认领关联 ----------
+
+stageRundownsRouter.get(
+  '/:rid/claim-candidates',
+  ...requirePermission('tools:manage'),
+  ah(async (req, res) => {
+    const doc = await loadRundown(req.params.rid, req.project!._id);
+    const signupId = req.query.signupId ? String(req.query.signupId) : undefined;
+    res.json(await listClaimCandidates(req.project!._id, doc, signupId));
+  }),
+);
+
+stageRundownsRouter.post(
+  '/:rid/claim-links',
+  ...requirePermission('tools:manage'),
+  ah(async (req, res) => {
+    const doc = await loadRundown(req.params.rid, req.project!._id);
+    const raw = req.body?.links;
+    if (!Array.isArray(raw)) throw new AppError(400, 'bad_request', 'links 必须为数组');
+    const links = raw
+      .map((x) => {
+        const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+        return {
+          rundownItemId: String(o.rundownItemId ?? '').trim(),
+          signupId: String(o.signupId ?? '').trim(),
+          signupItemId: String(o.signupItemId ?? '').trim(),
+        };
+      })
+      .filter((l) => l.rundownItemId && l.signupId && l.signupItemId);
+    const expectedRundownRev = req.body?.expectedRundownRev !== undefined ? Number(req.body.expectedRundownRev) : undefined;
+    res.json(await applyClaimLinks({ projectId: req.project!._id, rundown: doc, links, expectedRundownRev }));
   }),
 );
 

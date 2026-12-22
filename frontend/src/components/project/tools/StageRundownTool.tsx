@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   DndContext,
   KeyboardSensor,
@@ -22,6 +23,7 @@ import {
   Download,
   GripVertical,
   Image,
+  Link2,
   MonitorPlay,
   MoreHorizontal,
   Paperclip,
@@ -30,7 +32,7 @@ import {
 import { toast } from 'sonner';
 import { api, downloadFile } from '../../../api/client';
 import { fmtLocal, toLocalInput } from '../../../lib/datetime';
-import type { ProjectDetail, StageRundown, StageRundownItem, StageRundownSummary } from '../../../types';
+import type { ProjectDetail, StageRundown, StageRundownItem, StageRundownSummary, StageSyncProposal } from '../../../types';
 import { FormOverlay } from '@/components/FormOverlay';
 import {
   AlertDialog,
@@ -60,6 +62,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import ProgramFormDialog from './ProgramFormDialog';
 import ExecutionPanel from './ExecutionPanel';
 import ScreenShareDialog from './ScreenShareDialog';
+import StageClaimLinksDialog from './StageClaimLinksDialog';
+import StageSyncPreviewDialog from './StageSyncPreviewDialog';
 import { computeExecution, type ExecComputed } from './rundownExecution';
 import { computeSchedule, copyRundownText, exportRundownImage, exportRundownText, hhmm, RUNDOWN_COLUMNS, scheduleEndLabel } from './rundownExport';
 
@@ -209,13 +213,26 @@ function SortableProgramRow({
           >
             {hhmm(rangeStart)}–{hhmm(rangeEnd)}
           </Badge>
+          {scheduled.origin?.signupCode && (
+            <Badge variant="outline" className="font-mono text-[11px]">
+              {scheduled.origin.signupCode}
+            </Badge>
+          )}
           <span className="text-balance font-medium">{scheduled.name}</span>
           <span className="text-sm text-muted-foreground tabular-nums">{scheduled.durationMin} 分钟</span>
+          {(scheduled.changeoverMin ?? 0) > 0 && (
+            <Badge variant="outline" className="text-[11px] tabular-nums">
+              换台 {scheduled.changeoverMin} 分
+            </Badge>
+          )}
           {exec?.state === 'current' && <Badge>执行中</Badge>}
           {exec?.state === 'done' && (
             <Badge variant="success">已完成</Badge>
           )}
         </div>
+        {scheduled.cueNote && (
+          <p className="text-pretty text-xs text-primary">控台：{scheduled.cueNote}</p>
+        )}
         {exec?.state === 'done' && exec.actualStart && (
           <p className="text-xs text-muted-foreground tabular-nums">
             实际 {hhmm(exec.actualStart)}–{exec.actualEnd ? hhmm(exec.actualEnd) : '—'}
@@ -263,10 +280,29 @@ function SortableProgramRow({
 export default function StageRundownTool({ project, myPermissions }: Props) {
   const canManage = myPermissions.includes('project:manage') || myPermissions.includes('tools:manage');
   const base = `/api/projects/${project.id}/stage-rundowns`;
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [rundowns, setRundowns] = useState<StageRundownSummary[] | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const selected = searchParams.get('rid');
+  const setSelected = useCallback(
+    (rid: string | null) => {
+      setSearchParams(
+        (prev) => {
+          const sp = new URLSearchParams(prev);
+          sp.set('tool', 'stage-rundown');
+          if (rid) sp.set('rid', rid);
+          else sp.delete('rid');
+          return sp;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
   const [detail, setDetail] = useState<StageRundown | null>(null);
+  const [proposals, setProposals] = useState<StageSyncProposal[]>([]);
+  const [activeProposal, setActiveProposal] = useState<StageSyncProposal | null>(null);
+  const [claimOpen, setClaimOpen] = useState(false);
 
   // 执行中详情页 1s 时钟：驱动节目行预计时间与头卡预计结束实时级联
   const detailRunning = detail?.execution.status === 'running';
@@ -320,14 +356,39 @@ export default function StageRundownTool({ project, myPermissions }: Props) {
     [base],
   );
 
+  const loadProposals = useCallback(async () => {
+    if (!canManage) return;
+    try {
+      const q = selected ? `?rundownId=${encodeURIComponent(selected)}` : '';
+      const res = await api<{ proposals: StageSyncProposal[] }>(`${base}/sync-proposals${q}`);
+      setProposals(res.proposals);
+    } catch {
+      // 忽略静默拉取失败
+    }
+  }, [base, canManage, selected]);
+
   useEffect(() => {
     loadList().catch((e) => toast.error(e.message));
   }, [loadList]);
 
   useEffect(() => {
+    void loadProposals();
+  }, [loadProposals]);
+
+  useEffect(() => {
     if (selected) loadDetail(selected).catch((e) => toast.error(e.message));
     else setDetail(null);
   }, [selected, loadDetail]);
+
+  const dismissProposal = async (pid: string) => {
+    try {
+      await api(`${base}/sync-proposals/${pid}/dismiss`, { method: 'POST' });
+      toast.success('已忽略该待接收选单');
+      void loadProposals();
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+  };
 
   const openDetail = (rid: string) => setSelected(rid);
 
@@ -401,6 +462,8 @@ export default function StageRundownTool({ project, myPermissions }: Props) {
     const execList = computeExecution(detail.startAt, detail.items, detail.execution, now);
     const running = detail.execution.status === 'running';
     const total = detail.items.reduce((sum, it) => sum + it.durationMin, 0);
+    const totalChangeover = detail.items.reduce((sum, it, i) => (i < detail.items.length - 1 ? sum + (it.changeoverMin ?? 0) : sum), 0);
+    const unlinkedCount = detail.items.filter((it) => !it.origin).length;
     const rows = (
       <div className="divide-y border-y">
         {scheduled.map((it, i) => (
@@ -438,7 +501,7 @@ export default function StageRundownTool({ project, myPermissions }: Props) {
                   : scheduleEndLabel(detail.startAt, detail.items)}
               </p>
               <p className="text-sm text-muted-foreground tabular-nums">
-                {detail.items.length} 个节目 · 共 {total} 分钟
+                {detail.items.length} 个节目 · 共 {total} 分钟{totalChangeover > 0 ? `（另含换台 ${totalChangeover} 分钟）` : ''}
               </p>
               {detail.note && <p className="text-pretty text-sm text-muted-foreground">{detail.note}</p>}
             </div>
@@ -526,6 +589,11 @@ export default function StageRundownTool({ project, myPermissions }: Props) {
             <Button variant="outline" size="sm" onClick={() => copyRundownText(detail)}>
               <ClipboardCopy className="size-4" /> 复制文本
             </Button>
+            {canManage && !running && unlinkedCount > 0 && (
+              <Button variant="outline" size="sm" onClick={() => setClaimOpen(true)}>
+                <Link2 className="size-4" /> 认领报名关联（{unlinkedCount}）
+              </Button>
+            )}
             {canManage && (
               <Button variant="outline" size="sm" onClick={() => setScreenOpen(true)}>
                 <MonitorPlay className="size-4" /> 现场大屏
@@ -546,6 +614,33 @@ export default function StageRundownTool({ project, myPermissions }: Props) {
         </div>
 
         <ExecutionPanel projectId={project.id} rundown={detail} canManage={canManage} onChanged={setDetail} />
+
+        {canManage && proposals.length > 0 && (
+          <div className="space-y-2 rounded-md border border-primary/30 bg-primary/5 p-3 text-xs">
+            <p className="font-medium">来自报名批次的待接收同步选单（{proposals.length}）</p>
+            <div className="space-y-1.5">
+              {proposals.map((p) => (
+                <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-background px-2.5 py-2">
+                  <div className="min-w-0">
+                    <span className="font-medium">{p.signupName}</span>
+                    <span className="ml-1.5 text-muted-foreground">
+                      {p.itemCount} 个已录用节目 · 由 {p.createdByName} 提交
+                    </span>
+                    {p.note && <p className="mt-0.5 text-muted-foreground">备注：{p.note}</p>}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Button type="button" size="sm" className="h-7 px-2 text-xs" onClick={() => setActiveProposal(p)}>
+                      打开差异预览
+                    </Button>
+                    <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => void dismissProposal(p.id)}>
+                      忽略
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {detail.items.length === 0 ? (
           <div className="border-y py-10 text-center text-sm text-muted-foreground">
@@ -590,6 +685,37 @@ export default function StageRundownTool({ project, myPermissions }: Props) {
         />
 
         <ScreenShareDialog open={screenOpen} onOpenChange={setScreenOpen} base={base} rundownId={detail.id} />
+
+        <StageClaimLinksDialog
+          open={claimOpen}
+          onOpenChange={setClaimOpen}
+          base={base}
+          rundownId={detail.id}
+          onLinked={(next) => {
+            setDetail(next);
+            void loadList();
+          }}
+        />
+
+        {activeProposal && (
+          <StageSyncPreviewDialog
+            open={!!activeProposal}
+            onOpenChange={(o) => { if (!o) setActiveProposal(null); }}
+            projectId={project.id}
+            signupId={activeProposal.signupId}
+            signupName={activeProposal.signupName}
+            isStageAdmin={canManage}
+            initialItemIds={activeProposal.itemIds}
+            initialRundownId={activeProposal.targetRundownId ?? detail.id}
+            proposalId={activeProposal.id}
+            onSynced={(rid) => {
+              void loadProposals();
+              void loadList();
+              if (rid) void loadDetail(rid);
+            }}
+            onNavigateToRundown={(rid) => setSelected(rid)}
+          />
+        )}
 
         <AlertDialog open={!!deleteRundown} onOpenChange={(o) => { if (!o) setDeleteRundown(null); }}>
           <AlertDialogContent>
@@ -651,6 +777,35 @@ export default function StageRundownTool({ project, myPermissions }: Props) {
           </Button>
         )}
       </div>
+
+      {canManage && proposals.length > 0 && (
+        <div className="space-y-2 rounded-md border border-primary/30 bg-primary/5 p-3 text-xs">
+          <p className="font-medium">来自报名批次的待接收同步选单（{proposals.length}）</p>
+          <div className="space-y-1.5">
+            {proposals.map((p) => (
+              <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-background px-2.5 py-2">
+                <div className="min-w-0">
+                  <span className="font-medium">{p.signupName}</span>
+                  <span className="ml-1.5 text-muted-foreground">
+                    {p.itemCount} 个已录用节目
+                    {p.suggestedRundownName ? ` → 建议新建「${p.suggestedRundownName}」` : ''}
+                    {' · '}由 {p.createdByName} 提交
+                  </span>
+                  {p.note && <p className="mt-0.5 text-muted-foreground">备注：{p.note}</p>}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button type="button" size="sm" className="h-7 px-2 text-xs" onClick={() => setActiveProposal(p)}>
+                    打开差异预览
+                  </Button>
+                  <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => void dismissProposal(p.id)}>
+                    忽略
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {rundowns === null ? (
         <div className="space-y-2">
@@ -736,6 +891,25 @@ export default function StageRundownTool({ project, myPermissions }: Props) {
           if (!rundowns?.some((r) => r.id === rid)) openDetail(rid);
         }}
       />
+
+      {activeProposal && (
+        <StageSyncPreviewDialog
+          open={!!activeProposal}
+          onOpenChange={(o) => { if (!o) setActiveProposal(null); }}
+          projectId={project.id}
+          signupId={activeProposal.signupId}
+          signupName={activeProposal.signupName}
+          isStageAdmin={canManage}
+          initialItemIds={activeProposal.itemIds}
+          initialRundownId={activeProposal.targetRundownId}
+          proposalId={activeProposal.id}
+          onSynced={() => {
+            void loadProposals();
+            void loadList();
+          }}
+          onNavigateToRundown={(rid) => setSelected(rid)}
+        />
+      )}
 
       <AlertDialog open={!!deleteRundown} onOpenChange={(o) => { if (!o) setDeleteRundown(null); }}>
         <AlertDialogContent>

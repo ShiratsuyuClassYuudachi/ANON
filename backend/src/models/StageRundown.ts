@@ -5,6 +5,34 @@ export interface IStageParticipant {
   contact: string;
 }
 
+export interface IStageOriginSnapshot {
+  name: string;
+  durationMin: number;
+  participantCns: string[];
+  programType: string;
+  syncedAt: Date;
+  sourceItemRev: number;
+}
+
+export interface IStageAcceptedOverrides {
+  name?: string;
+  durationMin?: number;
+  participantCns?: string[];
+}
+
+export interface IStageRundownItemOrigin {
+  signupId: Types.ObjectId;
+  signupItemId: Types.ObjectId;
+  signupCode: string;
+  lastSyncedSource: IStageOriginSnapshot;
+  acceptedLocalOverrides?: IStageAcceptedOverrides;
+}
+
+export interface IStagePostAssignments {
+  consoleUserIds: Types.ObjectId[];
+  stagehandUserIds: Types.ObjectId[];
+}
+
 export type StageExecutionStatus = 'idle' | 'running' | 'finished';
 
 export interface IStageActual {
@@ -27,9 +55,12 @@ export interface IStageRundownItem {
   _id: Types.ObjectId;
   name: string;
   durationMin: number;
+  changeoverMin: number;
+  cueNote: string;
   participants: IStageParticipant[];
   attachmentIds: Types.ObjectId[];
   note: string;
+  origin: IStageRundownItemOrigin | null;
 }
 
 export interface IStageRundown {
@@ -37,6 +68,8 @@ export interface IStageRundown {
   name: string;
   startAt: Date;
   note: string;
+  rev: number;
+  postAssignments: IStagePostAssignments;
   items: Types.DocumentArray<IStageRundownItem>;
   execution: IStageExecution;
   createdBy: Types.ObjectId;
@@ -46,17 +79,62 @@ export interface IStageRundown {
 
 export type StageRundownDoc = HydratedDocument<IStageRundown>;
 
+const originSnapshotSchema = new Schema<IStageOriginSnapshot>(
+  {
+    name: { type: String, required: true },
+    durationMin: { type: Number, required: true },
+    participantCns: { type: [String], default: [] },
+    programType: { type: String, default: '' },
+    syncedAt: { type: Date, required: true },
+    sourceItemRev: { type: Number, required: true, default: 1 },
+  },
+  { _id: false },
+);
+
+const acceptedOverridesSchema = new Schema<IStageAcceptedOverrides>(
+  {
+    name: { type: String },
+    durationMin: { type: Number },
+    participantCns: { type: [String], default: undefined },
+  },
+  { _id: false },
+);
+
+const originSchema = new Schema<IStageRundownItemOrigin>(
+  {
+    signupId: { type: Schema.Types.ObjectId, ref: 'StageSignup', required: true },
+    signupItemId: { type: Schema.Types.ObjectId, required: true },
+    signupCode: { type: String, default: '' },
+    lastSyncedSource: { type: originSnapshotSchema, required: true },
+    acceptedLocalOverrides: { type: acceptedOverridesSchema, default: undefined },
+  },
+  { _id: false },
+);
+
 const schema = new Schema<IStageRundown>(
   {
     projectId: { type: Schema.Types.ObjectId, ref: 'Project', required: true },
     name: { type: String, required: true },
     startAt: { type: Date, required: true },
     note: { type: String, default: '' },
+    rev: { type: Number, default: 1 },
+    postAssignments: {
+      type: new Schema<IStagePostAssignments>(
+        {
+          consoleUserIds: { type: [{ type: Schema.Types.ObjectId, ref: 'User' }], default: [] },
+          stagehandUserIds: { type: [{ type: Schema.Types.ObjectId, ref: 'User' }], default: [] },
+        },
+        { _id: false },
+      ),
+      default: () => ({ consoleUserIds: [], stagehandUserIds: [] }),
+    },
     items: {
       type: [
         {
           name: { type: String, required: true },
           durationMin: { type: Number, required: true },
+          changeoverMin: { type: Number, default: 0 },
+          cueNote: { type: String, default: '' },
           participants: {
             type: [
               {
@@ -69,6 +147,7 @@ const schema = new Schema<IStageRundown>(
           },
           attachmentIds: [{ type: Schema.Types.ObjectId, ref: 'File' }],
           note: { type: String, default: '' },
+          origin: { type: originSchema, default: null },
         },
       ],
       default: [],

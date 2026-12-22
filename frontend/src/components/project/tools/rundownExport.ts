@@ -7,10 +7,17 @@ export interface ScheduledItem extends StageRundownItem {
   end: Date;
 }
 
-/** 从开始时间起逐项累加时长，推算每个节目的起止时间 */
-export function computeSchedule<T extends { durationMin: number }>(startAt: string, items: T[]): (T & { start: Date; end: Date })[] {
+/** 从开始时间起逐项累加时长（及前一项换台间隔 changeoverMin），推算每个节目的起止时间 */
+export function computeSchedule<T extends { durationMin: number; changeoverMin?: number }>(
+  startAt: string,
+  items: T[],
+): (T & { start: Date; end: Date })[] {
   let cursor = new Date(startAt);
-  return items.map((it) => {
+  return items.map((it, idx) => {
+    if (idx > 0) {
+      const gap = Math.max(0, items[idx - 1].changeoverMin ?? 0);
+      if (gap > 0) cursor = new Date(cursor.getTime() + gap * 60_000);
+    }
     const start = cursor;
     const end = new Date(start.getTime() + it.durationMin * 60_000);
     cursor = end;
@@ -64,11 +71,14 @@ export function rundownText(r: StageRundown): string {
     lines.push('（暂无节目）');
   } else {
     for (const it of scheduled) {
-      let line = `${hhmm(it.start)}-${hhmm(it.end)}  ${it.name}（${it.durationMin}分钟）`;
+      const codePrefix = it.origin?.signupCode ? `[${it.origin.signupCode}] ` : '';
+      let line = `${hhmm(it.start)}-${hhmm(it.end)}  ${codePrefix}${it.name}（${it.durationMin}分钟）`;
+      if ((it.changeoverMin ?? 0) > 0) line += `  换台：${it.changeoverMin}分钟`;
       if (it.participants.length) line += `  CN：${it.participants.map((p) => p.cn).join('/')}`;
       const contacts = it.participants.filter((p) => p.contact).map((p) => `${p.cn} ${p.contact}`);
       if (contacts.length) line += `  联系：${contacts.join('；')}`;
       if (it.attachments.length) line += `  素材：${it.attachments.map((a) => a.filename).join('、')}`;
+      if (it.cueNote) line += `  控台：${it.cueNote}`;
       lines.push(line);
     }
   }
@@ -135,12 +145,12 @@ function cellText(it: ScheduledItem | null, index: number, key: string): string 
   switch (key) {
     case 'index': return String(index + 1);
     case 'time': return `${hhmm(it.start)}–${hhmm(it.end)}`;
-    case 'name': return it.name;
-    case 'duration': return `${it.durationMin}分钟`;
+    case 'name': return it.origin?.signupCode ? `[${it.origin.signupCode}] ${it.name}` : it.name;
+    case 'duration': return (it.changeoverMin ?? 0) > 0 ? `${it.durationMin}分 (+${it.changeoverMin})` : `${it.durationMin}分钟`;
     case 'participants': return it.participants.map((p) => p.cn).join('、');
     case 'contact': return it.participants.filter((p) => p.contact).map((p) => `${p.cn} ${p.contact}`).join('；');
     case 'attachment': return it.attachments.map((a) => a.filename).join('、');
-    case 'note': return it.note;
+    case 'note': return [it.cueNote ? `控台：${it.cueNote}` : '', it.note].filter(Boolean).join('；');
     default: return '';
   }
 }
