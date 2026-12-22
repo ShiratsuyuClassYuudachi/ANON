@@ -1291,22 +1291,47 @@ interface StageSignupSummary {
 响应 200：`{ signup: StageSignup }`（编号不回收）
 错误：403 `forbidden`；404 `not_found`
 
-### PATCH /api/projects/:id/stage-signups/:sid/items/:itemId/status（批次拍板权）
+### PATCH /api/projects/:id/stage-signups/:sid/items/:itemId/status（批次拍板权，兼容入口）
 
-请求：`{ status: 'pending' | 'approved' | 'rejected', isWaitlist?: boolean }`（`isWaitlist` 仅在 `status === 'pending'` 时生效），其余状态值 400「无效的状态」。拍板状态，与投票互不影响。
+请求：`{ status: 'pending' | 'approved' | 'rejected', isWaitlist?: boolean, reason?: string }`（`isWaitlist` 仅在 `status === 'pending'` 时生效），其余状态值 400「无效的状态」。同步写入 `decisionLogs` 审计记录。推荐使用 `POST .../decision` 获得完整无试演片强确认与撤销/退演联动。
 响应 200：`{ signup: StageSignup }`
+错误：400 `bad_request`；403 `forbidden`；404 `not_found`
+
+### POST /api/projects/:id/stage-signups/:sid/items/:itemId/decision（批次拍板权）
+
+请求：`{ action: 'approve' | 'waitlist' | 'reject' | 'revoke_approve' | 'withdraw' | 'reset_pending', reason?: string, waitlistOrder?: number | null, forceWithoutAudition?: boolean }`。
+- `approve`：默认校验存在可用试演视频（否则返 `422 audition_required`），显式传 `forceWithoutAudition: true` 可强制录用并清除 `needsReapproval`。
+- `waitlist`：置 `pending` + `isWaitlist: true`，未传 `waitlistOrder` 时自动顺延分配顺位（1–9999）。
+- `revoke_approve`：仅对 `approved` 节目有效，退回 `pending` 并吊销 `deliverable_upload` 令牌与关联未完成分片上传。
+- `withdraw`：标记退演（`withdrawnAt` / `withdrawnReason`），同时吊销 `item_receipt` 与 `deliverable_upload` 令牌并中止未完成分片上传。
+- 每次操作追加 `decisionLogs` 并记录项目动态 `stage_signup:decision`。
+响应 200：`{ signup: StageSignup }`
+错误：400 `bad_request`；403 `forbidden`；404 `not_found`；422 `audition_required`
+
+### POST /api/projects/:id/stage-signups/:sid/items/:itemId/audition/:ver/mark-broken（批次评审或管理权）
+
+请求：`{ reason: string }`（必填，≤200 字）。将指定版本 `StageAuditionMedia` 标为 `broken`（`ver === 1` 且仅存外链时自动补建外链版本记录），节目完整度置 `need_fix`。返回私信催补参数与脱敏群提醒文案。
+响应 200：`{ signup: StageSignup, brokenMedia: StageAuditionMedia, reminder: { projectName, batchName, itemCode, itemName, reason, deadlineAt, groupNotice } }`
 错误：400 `bad_request`；403 `forbidden`；404 `not_found`
 
 ### PUT /api/projects/:id/stage-signups/:sid/items/:itemId/review（批次评审或管理权）
 
-请求：`{ decision: 'approve' | 'reject', comment?: string }`，其余值 400「无效的投票」。按当前用户 upsert：已有本人投票则覆盖 decision/comment/updatedAt，否则新增；只记录意见，不改变节目状态。
+请求：`{ decision: 'approve' | 'reject', comment?: string, auditionVersion?: number }`，其余值 400「无效的投票」。投票绑定当前试演视频版本（`currentAuditionVersion`）：若传 `auditionVersion` 与最新版本不符返 `409 audition_version_stale`；仅更新本人未归档的当前版本票，新视频上传或回执修改后旧票保留归档（`archived: true`）。只记录意见，不改变节目状态。
 响应 200：`{ signup: StageSignup }`
-错误：400 `bad_request`；403 `forbidden`；404 `not_found`
+错误：400 `bad_request`；403 `forbidden`；404 `not_found`；409 `audition_version_stale`
 
 ### DELETE /api/projects/:id/stage-signups/:sid/items/:itemId/review（批次评审或管理权）
 
-撤回本人投票；没有则幂等返回。
+仅撤回本人当前未归档投票（保留历史版本归档票）；没有则幂等返回。
 响应 200：`{ signup: StageSignup }`
+错误：403 `forbidden`；404 `not_found`
+
+### GET /api/projects/:id/stage-signups/:sid/export（双导出口径 CSV）
+
+Query：`scope=onsite|internal`（默认 `onsite`）。输出带 UTF-8 BOM 的 CSV 附件，并对 `=`、`+`、`-`、`@`、`\t`、`\r` 开头的单元格加前导 `'` 防公式注入。
+- `scope=onsite`（公开/现场审核表）：**严格脱敏**，剔除联系方式、试演链接、评审意见与内部备注。
+- `scope=internal`（内部联络表）：需**本批次管理权**，导出含联系方式/试演链接/内部备注的完整表格，并记审计动态 `stage_signup:export_internal`。
+响应 200：`text/csv; charset=utf-8` 附件
 错误：403 `forbidden`；404 `not_found`
 
 ### POST /api/projects/:id/stage-signups/:sid/import（舞台管理者）

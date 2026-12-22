@@ -7720,8 +7720,8 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
   /api/projects/{id}/stage-signups/{sid}/items/{itemId}/status:
     patch:
-      summary: 拍板节目状态
-      description: 需 tools:manage 权限。拍板状态，与投票互不影响；其余状态值 400「无效的状态」。
+      summary: 拍板节目状态（兼容入口）
+      description: 需本批次拍板权。拍板状态并写入 decisionLogs；推荐使用 POST .../decision 获取完整无试演片强确认守卫与退演/撤销联动。其余状态值 400「无效的状态」。
       tags: [舞台报名审核]
       parameters:
         - name: id
@@ -7748,6 +7748,7 @@ paths:
                   type: string
                   enum: [pending, approved, rejected]
                 isWaitlist: { type: boolean, description: 仅在 status=pending 时生效 }
+                reason: { type: string, description: 选填原因（≤300 字） }
       responses:
         '200':
           description: 更新成功
@@ -7778,10 +7779,190 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/items/{itemId}/decision:
+    post:
+      summary: 执行节目拍板/候补/撤销/退演决定
+      description: 需本批次拍板权。支持 approve（缺可用试演片时返回 422 audition_required，传 forceWithoutAudition=true 可强制录用）、waitlist（自动或指定顺位 1–9999）、reject、revoke_approve（撤销已录用并吊销交付上传令牌）、withdraw（标记退演并吊销 item_receipt 与 deliverable_upload 令牌、终止未完成上传）、reset_pending；每次操作写入 decisionLogs 与项目动态。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: itemId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [approve, waitlist, reject, revoke_approve, withdraw, reset_pending]
+                reason: { type: string, maxLength: 300 }
+                waitlistOrder: { type: integer, minimum: 1, maximum: 9999, nullable: true }
+                forceWithoutAudition: { type: boolean }
+      responses:
+        '200':
+          description: 决定已生效
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [signup]
+                properties:
+                  signup: { $ref: '#/components/schemas/StageSignup' }
+        '400':
+          description: 参数或状态前置错误（bad_request）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 批次或节目不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: 缺少可用试演视频（audition_required）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/items/{itemId}/audition/{ver}/mark-broken:
+    post:
+      summary: 标记试演视频无法播放并生成催补参数
+      description: 需本批次评审或管理权。将指定版本试演媒体标记为 broken（若 ver=1 且仅有外链则自动补建外链媒体记录）、节目完整度置为 need_fix，并返回私信催补参数与脱敏群提醒文案。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: itemId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: ver
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 200 }
+      responses:
+        '200':
+          description: 标记成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [signup, brokenMedia, reminder]
+                properties:
+                  signup: { $ref: '#/components/schemas/StageSignup' }
+                  brokenMedia: { $ref: '#/components/schemas/StageAuditionMedia' }
+                  reminder:
+                    type: object
+                    properties:
+                      projectName: { type: string }
+                      batchName: { type: string }
+                      itemCode: { type: string }
+                      itemName: { type: string }
+                      reason: { type: string }
+                      deadlineAt: { type: string, format: date-time, nullable: true }
+                      groupNotice: { type: string }
+        '400':
+          description: 参数错误（bad_request）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 批次、节目或指定版本不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/export:
+    get:
+      summary: 导出报名批次 CSV（脱敏现场表 / 内部联络表）
+      description: UTF-8 BOM 编码并对 =、+、-、@、制表符与回车开头的单元格做前导单引号转义防公式注入。scope=onsite（默认）严格剔除联系方式、试演链接、评语与备注；scope=internal 需本批次管理权并写入审计动态。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: scope
+          in: query
+          schema:
+            type: string
+            enum: [onsite, internal]
+            default: onsite
+      responses:
+        '200':
+          description: CSV 附件流
+          content:
+            text/csv:
+              schema: { type: string }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden，internal 口径需本批次管理权）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 批次不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /api/projects/{id}/stage-signups/{sid}/items/{itemId}/review:
     put:
-      summary: 投票（按当前用户 upsert）
-      description: 需 tools:manage 权限。已有本人投票则覆盖 decision/comment/updatedAt，否则新增；只记录意见，不改变节目状态；其余 decision 值 400「无效的投票」。
+      summary: 按试演视频版本投票（按当前用户 upsert）
+      description: 需本批次评审或管理权。投票绑定 currentAuditionVersion：仅更新当前未归档票，历史版本旧票保留归档。若传入 auditionVersion 与当前版本不一致返回 409 audition_version_stale。只记录意见，不改变节目状态。
       tags: [舞台报名审核]
       parameters:
         - name: id
@@ -7808,6 +7989,7 @@ paths:
                   type: string
                   enum: [approve, reject]
                 comment: { type: string }
+                auditionVersion: { type: integer, minimum: 0, description: 评审所看的试演视频版本号；过期返回 409 audition_version_stale }
       responses:
         '200':
           description: 投票成功
@@ -7838,9 +8020,14 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 试演视频已更新至新版本（audition_version_stale）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
     delete:
-      summary: 撤回本人投票
-      description: 需 tools:manage 权限。没有本人投票则幂等返回。
+      summary: 撤回本人当前未归档投票
+      description: 需本批次评审或管理权。仅删除本人未归档的当前版本投票，历史归档票保留；没有本人当前票则幂等返回。
       tags: [舞台报名审核]
       parameters:
         - name: id
@@ -10914,10 +11101,34 @@ components:
         canDecide: { type: boolean }
         canSeeContacts: { type: boolean }
         canSeeReviews: { type: boolean }
-    StageSignupReview:
-      description: 报名节目投票记录，userName 由后端按投票者解析（已注销用户显示「未知用户」）
+    StageDecisionLog:
+      description: 节目拍板/候补/撤销/退演审计记录
       type: object
-      required: [userId, userName, decision, comment, updatedAt]
+      required: [action, fromStatus, toStatus, reason, operatorUserId, operatorName, at]
+      properties:
+        action:
+          type: string
+          enum: [approve, waitlist, reject, revoke_approve, withdraw, reset_pending]
+        fromStatus: { type: string }
+        toStatus: { type: string }
+        reason: { type: string }
+        operatorUserId: { type: string }
+        operatorName: { type: string }
+        at: { type: string, format: date-time }
+    StageActiveReviewSummary:
+      description: 当前试演视频版本活跃投票统计
+      type: object
+      required: [currentAuditionVersion, approveCount, rejectCount, archivedCount, needsReReview]
+      properties:
+        currentAuditionVersion: { type: integer }
+        approveCount: { type: integer }
+        rejectCount: { type: integer }
+        archivedCount: { type: integer }
+        needsReReview: { type: boolean }
+    StageSignupReview:
+      description: 报名节目投票记录（按试演视频版本绑定，旧版本票保留归档），userName 由后端按投票者解析（已注销用户显示「未知用户」）
+      type: object
+      required: [userId, userName, decision, comment, auditionVersion, archived, updatedAt]
       properties:
         userId: { type: string }
         userName: { type: string }
@@ -10925,6 +11136,8 @@ components:
           type: string
           enum: [approve, reject]
         comment: { type: string }
+        auditionVersion: { type: integer }
+        archived: { type: boolean }
         updatedAt: { type: string, format: date-time }
     StageSignupItem:
       description: 报名节目（按访问权限裁剪联系方式与评语）
@@ -10946,11 +11159,13 @@ components:
             name: { type: string }
             contact: { type: string }
         auditionUrl: { type: string }
+        currentAuditionVersion: { type: integer }
         latestAudition:
           allOf: [{ $ref: '#/components/schemas/StageAuditionMedia' }]
           nullable: true
         auditionMediaCount: { type: integer }
         reopenUntil: { type: string, format: date-time, nullable: true }
+        needsReapproval: { type: boolean }
         constraints:
           type: object
           properties:
@@ -10964,6 +11179,7 @@ components:
           type: string
           enum: [draft_incomplete, complete, need_fix]
         isWaitlist: { type: boolean }
+        waitlistOrder: { type: integer, nullable: true }
         withdrawnAt: { type: string, format: date-time, nullable: true }
         withdrawnReason: { type: string }
         source:
@@ -10976,6 +11192,12 @@ components:
         reviews:
           type: array
           items: { $ref: '#/components/schemas/StageSignupReview' }
+        activeReviewSummary:
+          allOf: [{ $ref: '#/components/schemas/StageActiveReviewSummary' }]
+          nullable: true
+        decisionLogs:
+          type: array
+          items: { $ref: '#/components/schemas/StageDecisionLog' }
     StageSignup:
       description: 报名批次详情
       type: object
