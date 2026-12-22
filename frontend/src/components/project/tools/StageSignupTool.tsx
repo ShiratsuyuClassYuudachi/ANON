@@ -16,6 +16,8 @@ import {
   Download,
   Play,
   Copy,
+  Clapperboard,
+  AlertTriangle,
   Search,
   ShieldCheck,
   Trash2,
@@ -23,13 +25,14 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { ApiError, api, downloadFile } from '../../../api/client';
+import { ApiError, api, downloadFile, downloadUrl } from '../../../api/client';
 import { useAuth } from '../../../auth';
 import { fmtLocal, toLocalInput } from '../../../lib/datetime';
 import type {
   Member,
   ProjectDetail,
   StageAuditionMedia,
+  StageDecisionAction,
   StageRundownSummary,
   StageSignup,
   StageSignupBatchAccess,
@@ -63,12 +66,15 @@ import { Label } from '@/components/ui/label';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
 import SignupBatchAccessDialog from './SignupBatchAccessDialog';
+import SignupDecisionDialog from './SignupDecisionDialog';
 import SignupGridView, { type GridSortDir, type GridSortKey } from './SignupGridView';
 import SignupItemDialog from './SignupItemDialog';
 import SignupReviewDialog from './SignupReviewDialog';
+import SignupReviewWorkbench from './SignupReviewWorkbench';
 import SignupTableImportDialog from './SignupTableImportDialog';
 import StageFormConfigDialog from './StageFormConfigDialog';
-import { computeSchedule, hhmm } from './rundownExport';
+import { computeSelectionSchedule, detectSelectionConflicts } from './stageConflicts';
+import { hhmm } from './rundownExport';
 
 interface Props {
   project: ProjectDetail;
@@ -77,12 +83,24 @@ interface Props {
   onBackToTools?: () => void;
 }
 
-type FilterKey = 'all' | 'missing_audition' | 'need_fix' | 'need_my_review' | 'waitlist' | 'approved' | 'duplicate' | 'withdrawn';
+type FilterKey =
+  | 'all'
+  | 'missing_audition'
+  | 'broken_audition'
+  | 'need_fix'
+  | 'need_my_review'
+  | 'needs_reapproval'
+  | 'waitlist'
+  | 'approved'
+  | 'duplicate'
+  | 'withdrawn';
 
 const FILTER_OPTIONS: { key: FilterKey; label: string; alwaysShow?: boolean }[] = [
   { key: 'all', label: '全部', alwaysShow: true },
   { key: 'missing_audition', label: '缺试演片', alwaysShow: true },
+  { key: 'broken_audition', label: '视频打不开' },
   { key: 'need_my_review', label: '待我评', alwaysShow: true },
+  { key: 'needs_reapproval', label: '待复核' },
   { key: 'approved', label: '已录用', alwaysShow: true },
   { key: 'duplicate', label: '撞名', alwaysShow: true },
   { key: 'need_fix', label: '待补改' },
@@ -90,10 +108,13 @@ const FILTER_OPTIONS: { key: FilterKey; label: string; alwaysShow?: boolean }[] 
   { key: 'withdrawn', label: '已退演' },
 ];
 
-const STATUS_LABEL: Record<StageSignupItem['status'], string> = {
-  pending: '待审',
-  approved: '录用',
-  rejected: '不通过',
+const DECISION_ACTION_LABEL: Record<StageDecisionAction, string> = {
+  approve: '录用',
+  waitlist: '转候补',
+  reject: '不通过',
+  revoke_approve: '撤销录用',
+  withdraw: '标记退演',
+  reset_pending: '重置待审',
 };
 
 const COMPLETENESS_LABEL: Record<StageSignupItem['completeness'], string> = {
@@ -149,10 +170,14 @@ function matchesFilter(
 ): boolean {
   if (key === 'all') return true;
   if (key === 'missing_audition') return !it.auditionUrl.trim() && !it.latestAudition;
+  if (key === 'broken_audition') return it.latestAudition?.status === 'broken';
   if (key === 'need_fix') return it.completeness === 'need_fix';
+  if (key === 'needs_reapproval') return Boolean(it.needsReapproval || it.activeReviewSummary?.needsReReview);
   if (key === 'need_my_review') {
-    if (it.status !== 'pending' || it.withdrawnAt) return false;
-    return !userId || !it.reviews.some((r) => r.userId === userId);
+    if (it.withdrawnAt) return false;
+    if (it.activeReviewSummary?.needsReReview) return true;
+    if (it.status !== 'pending') return false;
+    return !userId || !it.reviews.some((r) => !r.archived && r.userId === userId);
   }
   if (key === 'waitlist') return it.isWaitlist;
   if (key === 'approved') return it.status === 'approved' && !it.withdrawnAt;
@@ -329,6 +354,11 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
   const [deleteItem, setDeleteItem] = useState<StageSignupItem | null>(null);
   const [reviewItem, setReviewItem] = useState<StageSignupItem | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewMode, setReviewMode] = useState(false);
+  const [decisionOpen, setDecisionOpen] = useState(false);
+  const [decisionInitialAction, setDecisionInitialAction] = useState<StageDecisionAction>('approve');
+  const [defaultChangeoverMin, setDefaultChangeoverMin] = useState(2);
+  const [highlightedIds, setHighlightedIds] = useState<Set<string>>(new Set());
 
   const [drawerItemId, setDrawerItemId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -494,20 +524,6 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
     }
   };
 
-  const setStatus = async (item: StageSignupItem, status: StageSignupItem['status'], isWaitlist = false) => {
-    if (!detail) return;
-    try {
-      const res = await api<{ signup: StageSignup }>(`${base}/${detail.id}/items/${item.id}/status`, {
-        method: 'PATCH',
-        body: { status, isWaitlist },
-      });
-      toast.success(`已将「${item.name}」设为${isWaitlist ? '候补' : STATUS_LABEL[status]}`);
-      setDetail(res.signup);
-    } catch (e) {
-      toast.error((e as Error).message);
-    }
-  };
-
   const assignMissingCodes = async () => {
     if (!detail) return;
     try {
@@ -603,8 +619,10 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
     const map: Record<FilterKey, number> = {
       all: 0,
       missing_audition: 0,
+      broken_audition: 0,
       need_fix: 0,
       need_my_review: 0,
+      needs_reapproval: 0,
       waitlist: 0,
       approved: 0,
       duplicate: 0,
@@ -661,15 +679,46 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
 
   // ---------- 详情视图 ----------
   if (selected && detail) {
+    if (reviewMode) {
+      return (
+        <SignupReviewWorkbench
+          projectName={project.name}
+          base={`${base}/${detail.id}`}
+          signup={detail}
+          access={access}
+          initialItemId={drawerItemId}
+          onUpdated={(next) => setDetail(next)}
+          onExit={() => setReviewMode(false)}
+        />
+      );
+    }
+
     const availableMin = Math.round((new Date(detail.endAt).getTime() - new Date(detail.startAt).getTime()) / 60000);
     const approvedCount = detail.items.filter((it) => it.status === 'approved' && !it.withdrawnAt).length;
     const missingCodeCount = detail.items.filter((it) => !it.code).length;
     const total = detail.items.reduce((sum, it) => sum + it.durationMin, 0);
     const checkedItems = detail.items.filter((it) => checked.has(it.id));
-    const selectedTotal = checkedItems.reduce((sum, it) => sum + it.durationMin, 0);
-    const remaining = availableMin - selectedTotal;
+    const selSchedule = computeSelectionSchedule(detail.startAt, checkedItems, defaultChangeoverMin);
+    const selConflicts = detectSelectionConflicts(selSchedule.scheduled);
+    const remaining = availableMin - selSchedule.totalOccupiedMin;
     const allFilteredChecked =
       filteredSortedItems.length > 0 && filteredSortedItems.every((it) => checked.has(it.id));
+
+    const locateConflict = (itemIds: string[]) => {
+      setHighlightedIds(new Set(itemIds));
+      const el = document.querySelector(`[data-signup-row="${itemIds[0]}"]`);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    };
+
+    const doExport = async (scope: 'onsite' | 'internal') => {
+      try {
+        const suffix = scope === 'internal' ? '内部联络表' : '现场审核表';
+        await downloadUrl(`${base}/${detail.id}/export?scope=${scope}`, `${detail.name}-${suffix}.csv`);
+        toast.success(`已导出${suffix}`);
+      } catch (err) {
+        toast.error((err as Error).message || '导出失败');
+      }
+    };
 
     return (
       <div className="space-y-4">
@@ -817,6 +866,28 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
                 )}
               </>
             )}
+            {(access.canReview || access.canManageBatch) && (
+              <Button variant="outline" size="sm" onClick={() => setReviewMode(true)}>
+                <Clapperboard className="size-4" /> 进入审片模式
+              </Button>
+            )}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm">
+                  <Download className="size-4" /> 导出
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => void doExport('onsite')}>
+                  导出公开 / 现场审核表 CSV（脱敏）
+                </DropdownMenuItem>
+                {access.canManageBatch && (
+                  <DropdownMenuItem onClick={() => void doExport('internal')}>
+                    导出内部联络表 CSV（含联系方式）
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
             {access.isStageAdmin && (
               <>
                 <Button variant="outline" size="sm" onClick={() => setAccessOpen(true)}>
@@ -884,26 +955,64 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
           </div>
         </div>
 
-        {/* 勾选试算条 */}
+        {/* 勾选试算条（含换台分钟与冲突预警） */}
         {checkedItems.length > 0 && (
-          <div className="space-y-2 border-y bg-muted/40 px-4 py-3">
+          <div className="space-y-2.5 border-y bg-muted/40 px-4 py-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm tabular-nums">
-              <p>
-                选中 {checkedItems.length} 个 · 合计 {selectedTotal} / 可用 {availableMin} 分钟
-                {remaining >= 0 ? (
-                  <span className="ml-2 text-success">剩余 {remaining} 分钟</span>
-                ) : (
-                  <span className="ml-2 text-destructive">超支 {-remaining} 分钟</span>
-                )}
-              </p>
-              <Button variant="ghost" size="sm" onClick={() => setChecked(new Set())}>
+              <div className="flex flex-wrap items-center gap-3">
+                <p>
+                  选中 {checkedItems.length} 个 · 演出 {selSchedule.performanceMin} 分 + 换台 {selSchedule.changeoverMin} 分 ={' '}
+                  <strong>{selSchedule.totalOccupiedMin}</strong> / 可用 {availableMin} 分
+                  {remaining >= 0 ? (
+                    <span className="ml-2 text-success">剩余 {remaining} 分钟</span>
+                  ) : (
+                    <span className="ml-2 text-destructive">超支 {-remaining} 分钟</span>
+                  )}
+                </p>
+                <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span>每节目换台</span>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={60}
+                    aria-label="每节目预计换台分钟"
+                    className="h-7 w-14 px-2 text-xs tabular-nums"
+                    value={defaultChangeoverMin}
+                    onChange={(e) => setDefaultChangeoverMin(Math.max(0, Math.min(60, Number(e.target.value) || 0)))}
+                  />
+                  <span>分</span>
+                </label>
+              </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setChecked(new Set());
+                  setHighlightedIds(new Set());
+                }}
+              >
                 清空勾选
               </Button>
             </div>
+            {selConflicts.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {selConflicts.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => locateConflict(c.itemIds)}
+                    className="inline-flex items-center gap-1 rounded-md border border-warning/40 bg-warning/10 px-2 py-1 text-xs text-foreground hover:bg-warning/20"
+                  >
+                    <AlertTriangle className="size-3.5 shrink-0 text-warning" />
+                    <span>{c.message}</span>
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="flex flex-wrap gap-2">
-              {computeSchedule(detail.startAt, checkedItems).map((it) => (
-                <Badge key={it.id} variant="secondary" className="whitespace-nowrap font-mono tabular-nums">
-                  {hhmm(it.start)}–{hhmm(it.end)} {it.name}
+              {selSchedule.scheduled.map((row) => (
+                <Badge key={row.item.id} variant="secondary" className="whitespace-nowrap font-mono tabular-nums">
+                  {hhmm(row.start)}–{hhmm(row.end)} {row.item.code ? `${row.item.code} ` : ''}{row.item.name}
                 </Badge>
               ))}
             </div>
@@ -947,6 +1056,7 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
                   setReviewItem(it);
                   setReviewOpen(true);
                 }}
+                highlightedIds={highlightedIds}
               />
             </div>
 
@@ -1237,34 +1347,91 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
                     </div>
                   </dl>
 
+                  {drawerItem.needsReapproval && (
+                    <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-xs">
+                      <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
+                      <span>该已录用节目的关键信息或试演片已变更，请重新复核确认（不会自动改动已发布节目单）。</span>
+                    </div>
+                  )}
+
                   {access.canSeeReviews && (
                     <div className="space-y-2.5 border-t pt-4">
-                      <p className="text-sm font-medium">评议记录（{drawerItem.reviews.length}）</p>
-                      {drawerItem.reviews.length === 0 ? (
-                        <p className="text-xs text-muted-foreground">暂无投票意见</p>
-                      ) : (
-                        <div className="space-y-2">
-                          {drawerItem.reviews.map((r) => (
-                            <div key={r.userId} className="space-y-1 rounded-md border p-3 text-xs">
-                              <div className="flex items-center gap-2">
-                                <Badge
-                                  variant="outline"
-                                  className={
-                                    r.decision === 'approve'
-                                      ? 'whitespace-nowrap border-success/40 text-success'
-                                      : 'whitespace-nowrap border-destructive/40 text-destructive'
-                                  }
-                                >
-                                  {r.decision === 'approve' ? '赞成' : '反对'}
-                                </Badge>
-                                <span className="font-medium">{r.userName}</span>
-                                <span className="ml-auto tabular-nums text-muted-foreground">{fmtLocal(r.updatedAt)}</span>
+                      {(() => {
+                        const activeReviews = drawerItem.reviews.filter((r) => !r.archived);
+                        const archivedReviews = drawerItem.reviews.filter((r) => r.archived);
+                        return (
+                          <>
+                            <p className="text-sm font-medium">
+                              当前版本评议（{activeReviews.length}）
+                              {drawerItem.activeReviewSummary?.needsReReview && (
+                                <span className="ml-2 text-xs text-warning">
+                                  待复核（旧版 {archivedReviews.length} 票）
+                                </span>
+                              )}
+                            </p>
+                            {activeReviews.length === 0 ? (
+                              <p className="text-xs text-muted-foreground">当前版本暂无投票意见</p>
+                            ) : (
+                              <div className="space-y-2">
+                                {activeReviews.map((r) => (
+                                  <div key={`${r.userId}-${r.auditionVersion ?? 0}`} className="space-y-1 rounded-md border p-3 text-xs">
+                                    <div className="flex items-center gap-2">
+                                      <Badge
+                                        variant="outline"
+                                        className={
+                                          r.decision === 'approve'
+                                            ? 'whitespace-nowrap border-success/40 text-success'
+                                            : 'whitespace-nowrap border-destructive/40 text-destructive'
+                                        }
+                                      >
+                                        {r.decision === 'approve' ? '赞成' : '反对'}
+                                      </Badge>
+                                      <span className="font-medium">{r.userName}</span>
+                                      <span className="ml-auto tabular-nums text-muted-foreground">{fmtLocal(r.updatedAt)}</span>
+                                    </div>
+                                    {r.comment && <p className="text-pretty text-muted-foreground">{r.comment}</p>}
+                                  </div>
+                                ))}
                               </div>
-                              {r.comment && <p className="text-pretty text-muted-foreground">{r.comment}</p>}
+                            )}
+                            {archivedReviews.length > 0 && (
+                              <details className="pt-1 text-xs text-muted-foreground">
+                                <summary className="cursor-pointer">历史版本评议（{archivedReviews.length} 票）</summary>
+                                <div className="mt-2 space-y-1.5">
+                                  {archivedReviews.map((r, i) => (
+                                    <div key={`${r.userId}-${i}`} className="space-y-1 rounded-md border bg-muted/20 p-2">
+                                      <div className="flex items-center gap-1.5">
+                                        <Badge variant="secondary">v{r.auditionVersion ?? 0}</Badge>
+                                        <Badge variant="outline">{r.decision === 'approve' ? '赞成' : '反对'}</Badge>
+                                        <span className="font-medium text-foreground">{r.userName}</span>
+                                      </div>
+                                      {r.comment && <p>{r.comment}</p>}
+                                    </div>
+                                  ))}
+                                </div>
+                              </details>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </div>
+                  )}
+
+                  {access.canSeeReviews && (drawerItem.decisionLogs?.length ?? 0) > 0 && (
+                    <div className="space-y-2 border-t pt-4">
+                      <p className="text-sm font-medium">拍板与状态变更日志</p>
+                      <div className="space-y-1.5 text-xs">
+                        {drawerItem.decisionLogs!.map((log, i) => (
+                          <div key={`${log.at}-${i}`} className="rounded-md border bg-muted/10 p-2.5">
+                            <div className="flex items-center gap-2">
+                              <Badge variant="outline">{DECISION_ACTION_LABEL[log.action] ?? log.action}</Badge>
+                              <span className="font-medium">{log.operatorName}</span>
+                              <span className="ml-auto tabular-nums text-muted-foreground">{fmtLocal(log.at)}</span>
                             </div>
-                          ))}
-                        </div>
-                      )}
+                            {log.reason && <p className="mt-1 text-muted-foreground">{log.reason}</p>}
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1284,20 +1451,35 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
                   )}
                   {access.canDecide && (
                     <>
-                      <Button size="sm" onClick={() => void setStatus(drawerItem, 'approved')}>
-                        <Check className="size-4" /> 录用
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          setDecisionInitialAction('approve');
+                          setDecisionOpen(true);
+                        }}
+                      >
+                        <Check className="size-4" /> 录用 / 拍板
                       </Button>
-                      <Button size="sm" variant="outline" onClick={() => void setStatus(drawerItem, 'pending', true)}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setDecisionInitialAction('waitlist');
+                          setDecisionOpen(true);
+                        }}
+                      >
                         候补
                       </Button>
-                      <Button size="sm" variant="outline" onClick={() => void setStatus(drawerItem, 'rejected')}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setDecisionInitialAction('reject');
+                          setDecisionOpen(true);
+                        }}
+                      >
                         <X className="size-4" /> 不通过
                       </Button>
-                      {drawerItem.status !== 'pending' && (
-                        <Button size="sm" variant="ghost" onClick={() => void setStatus(drawerItem, 'pending')}>
-                          重置待审
-                        </Button>
-                      )}
                     </>
                   )}
                   {access.canManageBatch && (
@@ -1354,6 +1536,15 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
           base={`${base}/${detail.id}`}
           item={reviewItem}
           onSaved={() => void loadDetail(detail.id)}
+        />
+
+        <SignupDecisionDialog
+          open={decisionOpen}
+          onOpenChange={setDecisionOpen}
+          base={`${base}/${detail.id}`}
+          item={drawerItem}
+          initialAction={decisionInitialAction}
+          onSaved={(signup) => setDetail(signup)}
         />
 
         <SignupTableImportDialog

@@ -361,8 +361,40 @@ export interface StageSignupConstraints {
   venueNote: string;
 }
 
+export type StageDecisionAction =
+  | 'approve'
+  | 'waitlist'
+  | 'reject'
+  | 'revoke_approve'
+  | 'withdraw'
+  | 'reset_pending';
+
+export interface StageDecisionLog {
+  action: StageDecisionAction;
+  fromStatus: string;
+  toStatus: string;
+  reason: string;
+  operatorUserId: string;
+  operatorName: string;
+  at: string;
+}
+
+export interface StageActiveReviewSummary {
+  currentVersion: number;
+  approveCount: number;
+  rejectCount: number;
+  archivedCount: number;
+  needsReReview: boolean;
+}
+
 export interface StageSignupReview {
-  userId: string; userName: string; decision: 'approve' | 'reject'; comment: string; updatedAt: string;
+  userId: string;
+  userName: string;
+  decision: 'approve' | 'reject';
+  comment: string;
+  auditionVersion?: number;
+  archived?: boolean;
+  updatedAt: string;
 }
 export interface StageSignupItem {
   id: string;
@@ -376,16 +408,21 @@ export interface StageSignupItem {
   auditionUrl: string;
   latestAudition?: StageAuditionMedia | null;
   auditionMediaCount?: number;
+  currentAuditionVersion?: number;
+  needsReapproval?: boolean;
   constraints: StageSignupConstraints;
   completeness: StageSignupCompleteness;
   isWaitlist: boolean;
+  waitlistOrder?: number | null;
   withdrawnAt: string | null;
   withdrawnReason: string;
   reopenUntil?: string | null;
   source: StageSignupSource;
   note: string;
   status: 'pending' | 'approved' | 'rejected';
+  activeReviewSummary?: StageActiveReviewSummary;
   reviews: StageSignupReview[];
+  decisionLogs?: StageDecisionLog[];
 }
 export type StageAuditionMode = 'upload' | 'external_link' | 'both';
 export interface StageFormFieldVisibility {

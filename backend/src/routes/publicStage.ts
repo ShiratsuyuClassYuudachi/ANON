@@ -29,6 +29,7 @@ import {
 } from '../services/stagePublic';
 import {
   addSignupItem,
+  archiveReviewsForNewAudition,
   assertSignupDuration,
   parseConstraints,
   parseParticipants,
@@ -238,6 +239,7 @@ publicStageRouter.post(
         },
         note,
         completeness: 'complete',
+        currentAuditionVersion: 1,
         source: 'public_form',
         createdByUserId: null,
         formVersion: cfg.version,
@@ -462,9 +464,11 @@ publicStageRouter.patch(
       const target = fresh.items.id(tokenDoc.itemId);
       if (!target) throw new AppError(404, 'not_found', '报名记录不存在');
 
+      let keyChanged = false;
       if (b.name !== undefined) {
         const nextName = String(b.name).trim();
         if (!nextName) throw new AppError(400, 'bad_request', '节目名称不能为空');
+        if (nextName !== target.name) keyChanged = true;
         target.name = nextName;
       }
       if (b.programType !== undefined) {
@@ -475,7 +479,9 @@ publicStageRouter.patch(
         target.programType = pt;
       }
       if (b.durationMin !== undefined) {
-        target.durationMin = assertSignupDuration(b.durationMin);
+        const nextDur = assertSignupDuration(b.durationMin);
+        if (nextDur !== target.durationMin) keyChanged = true;
+        target.durationMin = nextDur;
       }
       if (b.primaryContact !== undefined) {
         const pc = parsePrimaryContact(b.primaryContact);
@@ -496,6 +502,14 @@ publicStageRouter.patch(
       }
       if (b.note !== undefined && cfg.fieldVisibility.showNote) {
         target.note = String(b.note).trim().slice(0, 1000);
+      }
+      const replacingMedia = Boolean(fileDoc) || Boolean(hasExternalUrl && externalUrl);
+      if (replacingMedia) {
+        const existingMedia = await StageAuditionMedia.find({ signupId: signup._id, itemId: target._id }).sort({ version: -1 }).lean();
+        const nextVer = Math.max(existingMedia[0]?.version ?? 0, target.currentAuditionVersion ?? 0) + 1;
+        archiveReviewsForNewAudition(target, nextVer);
+      } else if (keyChanged && target.status === 'approved') {
+        target.needsReapproval = true;
       }
       if (fileDoc) {
         target.auditionUrl = '';

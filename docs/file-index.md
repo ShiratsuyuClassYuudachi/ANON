@@ -26,7 +26,7 @@
 | 仪表盘/聚合 | routes/dashboard.ts、services/dashboard.ts、models/DashboardPreference.ts | project/DashboardTab.tsx | tests/dashboard.test.ts |
 | 风险预警 | routes/risks.ts、models/RiskInstance.ts、services/risk.ts | DashboardTab.tsx（内嵌展示） | tests/dashboard.test.ts |
 | 现场模式/工作模块/任务单 | routes/{onsite,workModules,workSheet}.ts、models/{WorkModule,Incident}.ts、services/workModules.ts | pages/{OnsitePage,WorkSheetPrint}.tsx、project/WorkTab.tsx、lib/offlineQueue.ts | tests/{onsite,workModules}.test.ts |
-| 舞台工具（编排/报名/阶段/执行/大屏） | routes/{stageRundowns,stageSignups,publicStage,stages}.ts、models/{StageRundown,StageScreenShare,StageSignup,StageSignupImportPreview,StageSignupImportReceipt,StagePublicToken,StageAuditionMedia,StageSubmissionReceipt}.ts、services/{stageAccess,stageSignups,stagePublic,chunkUploads}.ts | project/tools/*.tsx、components/stage/*.tsx、project/{ToolsTab,StageManager,StageStepper}.tsx、pages/{RundownScreenPage,PublicStageForm,PublicStageReceipt}.tsx、pages/OnsitePage.tsx（舞台执行卡） | tests/{stageRundowns,stageExecution,stageSignups,stageSignupGrid,stagePublicSignup}.test.ts |
+| 舞台工具（编排/报名/阶段/执行/大屏） | routes/{stageRundowns,stageSignups,publicStage,stages}.ts、models/{StageRundown,StageScreenShare,StageSignup,StageSignupImportPreview,StageSignupImportReceipt,StagePublicToken,StageAuditionMedia,StageSubmissionReceipt}.ts、services/{stageAccess,stageSignups,stagePublic,chunkUploads}.ts | project/tools/*.{ts,tsx}、components/stage/*.tsx、project/{ToolsTab,StageManager,StageStepper}.tsx、pages/{RundownScreenPage,PublicStageForm,PublicStageReceipt}.tsx、pages/OnsitePage.tsx（舞台执行卡） | tests/{stageRundowns,stageExecution,stageSignups,stageSignupGrid,stagePublicSignup,stageReviewDecision}.test.ts |
 | 失物招领/公开查找页 | routes/lostFound.ts、models/{LostFoundItem,LostFoundShare}.ts、services/permissions.ts（迁移） | project/tools/LostFound*.tsx、pages/PublicLostFound.tsx、pages/OnsitePage.tsx（现场录入入口） | tests/lostFound.test.ts |
 | 自定义工具/OpenAPI（API 密钥） | routes/{customTools,open}.ts、models/{CustomTool,ApiKey}.ts、middleware/auth.ts（anonk_ 分流 + rejectApiKey 围栏）、middleware/projectAccess.ts（项目绑定 + scopes 收窄）、utils/jwt.ts（kind 隔离 + tool-launch） | project/ToolsTab.tsx、project/tools/{CustomToolEmbed,CustomToolDialog}.tsx、lib/toolLaunch.ts（启动令牌 postMessage 握手投递）、components/ApiKeysCard.tsx（Me 页）、lib/permissions.ts（共享权限清单） | tests/{customTools,open}.test.ts |
 | 里程碑 | routes/milestones.ts、models/Milestone.ts | project/MilestoneSection.tsx | — |
@@ -87,7 +87,7 @@
 - `workSheet.ts` — GET / 本人任务单、GET /:userId、GET /external/:memberId（work:manage）
 - `stages.ts` — 阶段 CRUD、PATCH /reorder
 - `stageRundowns.ts` — 流程单 CRUD、节目 items、reorder（执行中仅未执行节目槽位可重排，动已演/在演位置 409）、execution 执行控制（start/advance/jump/shift/finish/reset）、screen-share 开关、publicRundownScreenRouter 公开大屏（token + 白名单）
-- `stageSignups.ts` — 报名批次/节目、批次级委派（assignments，禁 API 密钥）、稳定编号补齐（assign-codes）、表格粘贴预览与幂等应用（import-table/*）、字段级脱敏、expectedItemRev 乐观锁 409、PUT|DELETE review 投票、PATCH status（含候补）、PUT form-config、POST receipt/reissue、GET auditions、POST /:sid/import
+- `stageSignups.ts` — 报名批次/节目、批次级委派（assignments，禁 API 密钥）、稳定编号补齐（assign-codes）、表格粘贴预览与幂等应用（import-table/*）、字段级脱敏、expectedItemRev 乐观锁 409、按版本投票与防过期（review，409 audition_version_stale）、试演片标坏催补（mark-broken）、拍板/候补/撤销/退演审计与吊销（decision + 兼容 status）、双口径脱敏/内部 CSV 导出（export）、PUT form-config、POST receipt/reissue、GET auditions、POST /:sid/import
 - `publicStage.ts` — 免登录公开自助报名表（stage-forms）、8 MB 断点续传分片接口（stage-uploads）、单条目私人回执查看/修改/本人 Range 播放（stage-submissions），独立限流
 - `customTools.ts` — 自定义工具 CRUD（tools:manage；DELETE 级联删该工具 ApiKey）、POST /:toolId/launch（成员可用，passToken 工具签发 5 分钟启动令牌）
 - `open.ts` — OpenAPI 模式：POST /exchange（launch token 换 30 天 API 密钥，限流 60/15min，同 user+tool 顶替）、GET /me（apikey 自查身份/权限交集/有效期）、keys CRUD（自助生成 30 天或永久，一次性返回原文；authRequired+rejectApiKey 防密钥造密钥）
@@ -138,7 +138,7 @@
 - `personalInvites.ts` / `personBinding.ts` — 专属邀请签发、配额、绑定锁、提交恢复与清扫
 - `roleDelegation.ts` / `trialIdentity.ts` — 角色委派与试用来源校验
 - `stageAccess.ts` — 舞台报名批次级双轨权限判定与断言（角色权限 + managerUserIds/reviewerUserIds/deciderUserIds 委派）
-- `stageSignups.ts` — 网页与机器人共用节目校验、稳定编号原子分配与补齐、权限裁剪序列化、expectedItemRev 乐观锁更新、表格粘贴导入预览与 clientOpId 幂等应用
+- `stageSignups.ts` — 网页与机器人共用节目校验、稳定编号原子分配与补齐、权限裁剪序列化、expectedItemRev 乐观锁更新、按版本归档旧票与活跃票数摘要、表格粘贴导入预览与 clientOpId 幂等应用、UTF-8 BOM 防公式注入脱敏/内部 CSV 导出
 - `stagePublic.ts` — 舞台公开令牌签发/校验/吊销、表单配置标准化、回执可编辑判定与白名单序列化、试演媒体版本追加与外链校验
 - `chunkUploads.ts` — 8 MB 公开试演音视频断点续传分片引擎（白名单、单文件/批次配额、IP/token 并发限制、sha256、令牌作废中止、24h 清扫）
 - `qqMaterials.ts` — QQ 物料会话：项目/可见分类选择、附件暂存、结束保存资源与首版、取消/到期清理及实时权限复核
@@ -180,7 +180,7 @@
 - `security.test.ts` — API 禁止缓存、无效和超限 JSON 安全错误响应
 - `setup.ts` / `helpers.ts` — 内存 Mongo 基建 / 造号工具（createSuperAdmin/registerUser）
 - `finance-rules.test.ts` 验证规则接口。`finance-kernel.test.ts`、`finance-demo.test.ts` 在无数据库测试项目中运行，算例见 `fixtures/finance-golden.json`
-- 每域一个 `*.test.ts`：auth/admin/me/projects/invites/todos/todo-complete/todo-updates/template/finance/materials/files/physical/accounts/announcements/dashboard/onsite/workModules/stageRundowns/stageExecution/stageSignups/stageSignupGrid/stagePublicSignup/customTools/open/lostFound/notifications/push/cron/trial/onboarding/qq/qq-help/qq-todo/qq-stage-signup/qq-materials-finance/qq-attachments/ai-intake/qq-webhook/qqExport/qqExportFailure/qqCollect/health
+- 每域一个 `*.test.ts`：auth/admin/me/projects/invites/todos/todo-complete/todo-updates/template/finance/materials/files/physical/accounts/announcements/dashboard/onsite/workModules/stageRundowns/stageExecution/stageSignups/stageSignupGrid/stagePublicSignup/stageReviewDecision/customTools/open/lostFound/notifications/push/cron/trial/onboarding/qq/qq-help/qq-todo/qq-stage-signup/qq-materials-finance/qq-attachments/ai-intake/qq-webhook/qqExport/qqExportFailure/qqCollect/health
 
 ## 前端 `frontend/`
 
@@ -254,7 +254,7 @@
 - `ToolsTab.tsx` — 工具箱容器（URL query 同步内置工具：舞台时间编排/舞台报名审核/失物招领卡片；自定义工具卡片网格 + ⋯ 管理菜单 + 添加自定义工具卡）
 - `tools/CustomToolEmbed.tsx` / `tools/CustomToolDialog.tsx` — 自定义工具页内 iframe 视图（开放页眉+返回全部工具；sandbox + postMessage 握手）/ 新建编辑弹层
 - `tools/StageRundownTool.tsx` + `ProgramFormDialog.tsx` + `ExecutionPanel.tsx` + `ScreenShareDialog.tsx` — 流程单编排（细线分栏与开放页眉）/节目表单/导出/执行控台/大屏分享管理
-- `tools/StageSignupTool.tsx` + `SignupGridView.tsx` + `SignupTableImportDialog.tsx` + `SignupBatchAccessDialog.tsx` + `StageFormConfigDialog.tsx` + `SignupItemDialog.tsx` + `SignupReviewDialog.tsx` — 负责人总表（冻结列/排序/方向键/内联编辑/409 冲突对照）、表格粘贴列映射导入、批次委派、自助报名配置与重发回执、试演视频预览/下载、移动端卡片与只读详情抽屉、投票与拍板
+- `tools/StageSignupTool.tsx` + `SignupGridView.tsx` + `SignupTableImportDialog.tsx` + `SignupBatchAccessDialog.tsx` + `StageFormConfigDialog.tsx` + `SignupItemDialog.tsx` + `SignupReviewDialog.tsx` + `SignupReviewWorkbench.tsx` + `SignupDecisionDialog.tsx` + `stageConflicts.ts` — 负责人总表（冻结列/排序/方向键/内联编辑/409 冲突对照/换台与冲突定位）、表格粘贴列映射导入、批次委派、自助报名配置与重发回执、一屏审片工作台（按版本投票/历史归档/标坏催补模板）、拍板/候补/撤销/退演弹窗（422 无试演片强确认）、双口径 CSV 导出、移动端卡片与只读详情抽屉
 - `components/stage/{StageMediaUploader.tsx,stageDuration.ts}` — 公开报名与回执共用的 8 MB 断点续传音视频上传器及 `mm:ss` / 小数分钟待确认解析工具
 - `tools/SwipeRow.tsx` — 触屏侧滑操作行；`tools/rundownExport.ts` — 时间推算/文本/PNG 导出（纯前端）；`tools/rundownExecution.ts` — 执行态推算纯函数（延误/超时/预计时间/实时级联推算开始与结束）
 - `tools/LostFoundTool.tsx` + `LostFoundItemDialog.tsx` + `LostFoundClaimDialog.tsx` — 失物列表/登记表单(multipart 单照片)/认领备注弹层 + 公开分享开关卡
@@ -262,7 +262,7 @@
 ### 演示站 `src/demo/`（`npm run build:demo`，浏览器内 mock 全部 /api）
 - `install.ts` — installDemo：包装 window.fetch 拦截 /api/*；恢复 sessionStorage 内存库并清理会话遗留文件；resetDemo 等待在途请求及文件回收后清除会话
 - `router.ts` — def/route：`:param` 模板路由 + 80ms 延迟；Ctx 透传 Authorization 头（open/me 识别 anonk_demo_*）
-- `seed.ts` — buildSeed（DB_VERSION=13）：相对当前时刻生成演示数据（含两层物料类别、未注册成员档案、舞台报名稳定编号/委派与自助报名体验令牌 demo-stage-form / demo-stage-receipt、两条自定义工具种子）
+- `seed.ts` — buildSeed（DB_VERSION=14）：相对当前时刻生成演示数据（含两层物料类别、未注册成员档案、舞台报名稳定编号/委派、归档历史票数与候补 #1、自助报名体验令牌 demo-stage-form / demo-stage-receipt、两条自定义工具种子）
 - `types.ts` / `helpers.ts` — Db/Ctx/Handler 类型 / 错误信封·权限·文件存取；大文件 IndexedDB 持久化、共享锁保护活跃标签页、删除与孤立文件回收
 - `aggregate.ts` — R1–R7 聚合（注释标注移植自后端哪个服务）
 - `handlers/*.ts`（16 个）— 按域复刻后端路由：auth/projects/externalMembers/todos/finance/materials/physical/accounts/dashboard/work/stageRundowns/stageSignups/customTools/open/lostFound + index.ts 合并路由表

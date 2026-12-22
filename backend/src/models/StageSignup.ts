@@ -71,7 +71,26 @@ export interface IStageSignupReview {
   userId: Types.ObjectId;
   decision: 'approve' | 'reject';
   comment: string;
+  auditionVersion: number;
+  archived: boolean;
   updatedAt: Date;
+}
+
+export type StageDecisionAction =
+  | 'approve'
+  | 'waitlist'
+  | 'reject'
+  | 'revoke_approve'
+  | 'withdraw'
+  | 'reset_pending';
+
+export interface IStageDecisionLog {
+  action: StageDecisionAction;
+  fromStatus: string;
+  toStatus: string;
+  reason: string;
+  operatorUserId: Types.ObjectId;
+  at: Date;
 }
 
 export interface IStageSignupItem {
@@ -87,15 +106,19 @@ export interface IStageSignupItem {
   constraints: IStageSignupConstraints;
   completeness: StageSignupCompleteness;
   isWaitlist: boolean;
+  waitlistOrder: number | null;
   withdrawnAt: Date | null;
   withdrawnReason: string;
   reopenUntil: Date | null;
+  currentAuditionVersion: number;
+  needsReapproval: boolean;
   source: StageSignupSource;
   createdByUserId: Types.ObjectId | null;
   formVersion: number;
   note: string;
   status: 'pending' | 'approved' | 'rejected';
   reviews: IStageSignupReview[];
+  decisionLogs: IStageDecisionLog[];
 }
 
 export interface IStageSignup {
@@ -210,9 +233,12 @@ const schema = new Schema<IStageSignup>(
             default: 'draft_incomplete',
           },
           isWaitlist: { type: Boolean, default: false },
+          waitlistOrder: { type: Number, default: null },
           withdrawnAt: { type: Date, default: null },
           withdrawnReason: { type: String, default: '' },
           reopenUntil: { type: Date, default: null },
+          currentAuditionVersion: { type: Number, default: 0 },
+          needsReapproval: { type: Boolean, default: false },
           source: {
             type: String,
             enum: ['manual', 'table_import', 'public_form', 'qq'],
@@ -229,7 +255,27 @@ const schema = new Schema<IStageSignup>(
                 userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
                 decision: { type: String, enum: ['approve', 'reject'], required: true },
                 comment: { type: String, default: '' },
+                auditionVersion: { type: Number, default: 0 },
+                archived: { type: Boolean, default: false },
                 updatedAt: { type: Date, default: Date.now },
+              },
+            ],
+            default: [],
+          },
+          decisionLogs: {
+            type: [
+              {
+                _id: false,
+                action: {
+                  type: String,
+                  enum: ['approve', 'waitlist', 'reject', 'revoke_approve', 'withdraw', 'reset_pending'],
+                  required: true,
+                },
+                fromStatus: { type: String, default: '' },
+                toStatus: { type: String, default: '' },
+                reason: { type: String, default: '' },
+                operatorUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+                at: { type: Date, default: Date.now },
               },
             ],
             default: [],

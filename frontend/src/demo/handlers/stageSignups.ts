@@ -172,6 +172,12 @@ function defaultCompleteness(it: DbStageSignupItem) {
 function itemJson(db: Db, it: DbStageSignupItem, access: StageSignupBatchAccess) {
   const latestAudition = latestDemoAudition(it.id);
   const count = (demoAuditions.get(it.id) ?? []).length;
+  const currentVer = Math.max(it.currentAuditionVersion ?? 0, latestAudition?.version ?? 0, it.auditionUrl?.trim() ? 1 : 0);
+  const activeReviews = it.reviews.filter((r) => !r.archived);
+  const archivedCount = it.reviews.length - activeReviews.length;
+  const approveCount = activeReviews.filter((r) => r.decision === 'approve').length;
+  const rejectCount = activeReviews.filter((r) => r.decision === 'reject').length;
+  const needsReReview = archivedCount > 0 && approveCount === 0 && rejectCount === 0;
   return {
     id: it.id,
     code: it.code ?? '',
@@ -187,27 +193,41 @@ function itemJson(db: Db, it: DbStageSignupItem, access: StageSignupBatchAccess)
     auditionUrl: it.auditionUrl ?? '',
     latestAudition,
     auditionMediaCount: count,
+    currentAuditionVersion: currentVer,
+    needsReapproval: Boolean(it.needsReapproval),
     constraints: {
       unavailableSlots: it.constraints?.unavailableSlots ?? [],
       minChangeoverMin: it.constraints?.minChangeoverMin ?? null,
       propsNote: it.constraints?.propsNote ?? '',
       venueNote: it.constraints?.venueNote ?? '',
     },
-    completeness: latestAudition ? 'complete' : defaultCompleteness(it),
+    completeness: latestAudition && latestAudition.status !== 'broken' ? 'complete' : defaultCompleteness(it),
     isWaitlist: Boolean(it.isWaitlist && it.status === 'pending'),
+    waitlistOrder: it.isWaitlist && it.status === 'pending' ? (it.waitlistOrder ?? null) : null,
     withdrawnAt: it.withdrawnAt ?? null,
     withdrawnReason: it.withdrawnReason ?? '',
     reopenUntil: it.reopenUntil ?? null,
     source: it.source ?? 'manual',
     note: it.note,
     status: it.status,
+    activeReviewSummary: access.canSeeReviews
+      ? { currentVersion: currentVer, approveCount, rejectCount, archivedCount, needsReReview }
+      : { currentVersion: currentVer, approveCount: 0, rejectCount: 0, archivedCount: 0, needsReReview: false },
     reviews: access.canSeeReviews
       ? it.reviews.map((r) => ({
           userId: r.userId,
           userName: nameOf(db, r.userId),
           decision: r.decision,
           comment: r.comment,
+          auditionVersion: r.auditionVersion ?? currentVer,
+          archived: Boolean(r.archived),
           updatedAt: r.updatedAt,
+        }))
+      : [],
+    decisionLogs: access.canSeeReviews
+      ? [...(it.decisionLogs ?? [])].reverse().map((l) => ({
+          ...l,
+          operatorName: nameOf(db, l.operatorUserId),
         }))
       : [],
   };
@@ -787,6 +807,102 @@ export const stageSignupRoutes: Route[] = [
     return json({ signup: signupJson(ctx.db, s) });
   }),
 
+  def('POST', '/api/projects/:pid/stage-signups/:sid/items/:itemId/decision', async (ctx) => {
+    requireProject(ctx);
+    const s = findSignup(ctx);
+    const item = findItem(s, ctx.params.itemId);
+    const b = bodyObj(ctx);
+    const action = String(b.action ?? '') as 'approve' | 'waitlist' | 'reject' | 'revoke_approve' | 'withdraw' | 'reset_pending';
+    const reason = String(b.reason ?? '').trim();
+    const fromStatus = item.withdrawnAt ? 'withdrawn' : item.isWaitlist ? 'waitlist' : item.status;
+    if (action === 'approve') {
+      const latest = latestDemoAudition(item.id);
+      const hasUsable = (latest && latest.status === 'active') || (!latest && Boolean(item.auditionUrl?.trim()));
+      if (!hasUsable && b.forceWithoutAudition !== true) {
+        return err(422, 'audition_required', '该节目尚无可用试演视频，无法直接录用');
+      }
+      item.status = 'approved';
+      item.isWaitlist = false;
+      item.waitlistOrder = null;
+      item.withdrawnAt = null;
+      item.withdrawnReason = '';
+      item.needsReapproval = false;
+    } else if (action === 'waitlist') {
+      item.status = 'pending';
+      item.isWaitlist = true;
+      item.withdrawnAt = null;
+      item.needsReapproval = false;
+      item.waitlistOrder = b.waitlistOrder ? Number(b.waitlistOrder) : (s.items.filter((x) => x.isWaitlist && x.id !== item.id).length + 1);
+    } else if (action === 'reject') {
+      item.status = 'rejected';
+      item.isWaitlist = false;
+      item.waitlistOrder = null;
+      item.needsReapproval = false;
+    } else if (action === 'revoke_approve') {
+      item.status = 'pending';
+      item.isWaitlist = false;
+      item.waitlistOrder = null;
+      item.needsReapproval = false;
+    } else if (action === 'withdraw') {
+      item.withdrawnAt = nowIso();
+      item.withdrawnReason = reason;
+      item.isWaitlist = false;
+      item.waitlistOrder = null;
+      item.needsReapproval = false;
+      for (const t of demoItemReceiptTokens.values()) if (t.signupId === s.id && t.itemId === item.id) t.revoked = true;
+    } else {
+      item.status = 'pending';
+      item.isWaitlist = false;
+      item.waitlistOrder = null;
+      item.withdrawnAt = null;
+      item.withdrawnReason = '';
+      item.needsReapproval = false;
+    }
+    const toStatus = item.withdrawnAt ? 'withdrawn' : item.isWaitlist ? 'waitlist' : item.status;
+    item.decisionLogs = [...(item.decisionLogs ?? []), { action, fromStatus, toStatus, reason, operatorUserId: currentUser(ctx.db).id, at: nowIso() }];
+    item.rev = (item.rev ?? 1) + 1;
+    s.rev = (s.rev ?? 1) + 1;
+    s.updatedAt = nowIso();
+    return json({ signup: signupJson(ctx.db, s) });
+  }),
+
+  def('POST', '/api/projects/:pid/stage-signups/:sid/items/:itemId/audition/:ver/mark-broken', async (ctx) => {
+    requireProject(ctx);
+    const s = findSignup(ctx);
+    const item = findItem(s, ctx.params.itemId);
+    const ver = Number(ctx.params.ver);
+    const reason = String(bodyObj(ctx).reason ?? '').trim();
+    if (!reason) throw badRequest('请填写打不开的原因');
+    const list = demoAuditions.get(item.id) ?? [];
+    let media = list.find((a) => a.version === ver);
+    if (!media) {
+      media = appendDemoAudition(item.id, {
+        kind: 'external_link', fileId: null, filename: '', mime: '', size: 0,
+        sha256: '', externalUrl: item.auditionUrl ?? '', externalNote: '', submittedSource: 'manual',
+      });
+    }
+    media.status = 'broken';
+    media.brokenReason = reason;
+    item.completeness = 'need_fix';
+    item.rev = (item.rev ?? 1) + 1;
+    s.rev = (s.rev ?? 1) + 1;
+    s.updatedAt = nowIso();
+    const proj = ctx.db.projects.find((p) => p.id === s.projectId);
+    return json({
+      signup: signupJson(ctx.db, s),
+      brokenMedia: media,
+      reminder: {
+        projectName: proj?.name ?? '演示项目',
+        batchName: s.name,
+        itemCode: item.code ?? '',
+        itemName: item.name,
+        reason,
+        deadlineAt: getDemoFormConfig(s).submitDeadlineAt,
+        groupNotice: '部分节目审核视频打不开，已私聊对接人，请查收',
+      },
+    });
+  }),
+
   def('PUT', '/api/projects/:pid/stage-signups/:sid/items/:itemId/review', async (ctx) => {
     requireProject(ctx);
     const s = findSignup(ctx);
@@ -795,13 +911,17 @@ export const stageSignupRoutes: Route[] = [
     const decision = b.decision;
     if (decision !== 'approve' && decision !== 'reject') throw badRequest('无效的投票');
     const comment = String(b.comment ?? '').trim();
-    const existing = item.reviews.find((r) => r.userId === currentUser(ctx.db).id);
+    const currentVer = Math.max(item.currentAuditionVersion ?? 0, latestDemoAudition(item.id)?.version ?? 0, item.auditionUrl?.trim() ? 1 : 0);
+    if (b.auditionVersion !== undefined && Number(b.auditionVersion) !== currentVer) {
+      return err(409, 'audition_version_stale', `试演视频已更新至 v${currentVer}，请查看最新版本后再投票`);
+    }
+    const existing = item.reviews.find((r) => !r.archived && r.userId === currentUser(ctx.db).id && (r.auditionVersion ?? currentVer) === currentVer);
     if (existing) {
       existing.decision = decision;
       existing.comment = comment;
       existing.updatedAt = nowIso();
     } else {
-      item.reviews.push({ userId: currentUser(ctx.db).id, decision, comment, updatedAt: nowIso() });
+      item.reviews.push({ userId: currentUser(ctx.db).id, decision, comment, auditionVersion: currentVer, archived: false, updatedAt: nowIso() });
     }
     item.rev = (item.rev ?? 1) + 1;
     s.rev = (s.rev ?? 1) + 1;
@@ -813,11 +933,30 @@ export const stageSignupRoutes: Route[] = [
     requireProject(ctx);
     const s = findSignup(ctx);
     const item = findItem(s, ctx.params.itemId);
-    item.reviews = item.reviews.filter((r) => r.userId !== currentUser(ctx.db).id);
+    item.reviews = item.reviews.filter((r) => r.archived || r.userId !== currentUser(ctx.db).id);
     item.rev = (item.rev ?? 1) + 1;
     s.rev = (s.rev ?? 1) + 1;
     s.updatedAt = nowIso();
     return json({ signup: signupJson(ctx.db, s) });
+  }),
+
+  def('GET', '/api/projects/:pid/stage-signups/:sid/export', async (ctx) => {
+    requireProject(ctx);
+    const s = findSignup(ctx);
+    const scope = ctx.query.get('scope') === 'internal' ? 'internal' : 'onsite';
+    const header = scope === 'internal'
+      ? '编号,节目名,类型,时长(分钟),录用结论,主要对接人,主要联系方式'
+      : '编号,节目名,类型,时长(分钟),公开演员CN,录用结论';
+    const rows = s.items.map((it) => {
+      const dec = it.withdrawnAt ? '已退演' : it.status === 'approved' ? '录用' : it.status === 'rejected' ? '不通过' : it.isWaitlist ? `候补 #${it.waitlistOrder ?? ''}` : '待审';
+      return scope === 'internal'
+        ? `${it.code ?? ''},${it.name},${it.programType ?? ''},${it.durationMin},${dec},${it.primaryContact?.name ?? ''},${it.primaryContact?.contact ?? ''}`
+        : `${it.code ?? ''},${it.name},${it.programType ?? ''},${it.durationMin},${it.participants.map((p) => p.cn).join('、')},${dec}`;
+    });
+    return new Response(`\uFEFF${[header, ...rows].join('\r\n')}\r\n`, {
+      status: 200,
+      headers: { 'Content-Type': 'text/csv; charset=utf-8' },
+    });
   }),
 
   def('POST', '/api/projects/:pid/stage-signups/:sid/import', async (ctx) => {
