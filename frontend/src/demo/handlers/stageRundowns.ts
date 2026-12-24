@@ -1,6 +1,14 @@
 import { currentUser, badRequest, bodyObj, err, form, formFiles, formStr, json, notFound, nowIso, requireProject, storeUpload, uid } from '../helpers';
 import { def, type Route } from '../router';
-import type { Ctx, Db, DbScreenShare, DbStageRundown, DbStageRundownItem } from '../types';
+import type {
+  Ctx,
+  Db,
+  DbScreenShare,
+  DbStageRundown,
+  DbStageRundownItem,
+  DbStageRundownRelease,
+  DbStageRundownReleaseItem,
+} from '../types';
 
 function itemJson(db: Db, it: DbStageRundownItem) {
   return {
@@ -51,6 +59,8 @@ function rundownJson(db: Db, r: DbStageRundown) {
     postAssignments: r.postAssignments ?? { consoleUserIds: [], stagehandUserIds: [] },
     items: r.items.map((it) => itemJson(db, it)),
     execution: r.execution,
+    latestReleaseId: r.latestReleaseId ?? null,
+    latestReleaseVersion: r.latestReleaseVersion ?? 0,
     createdBy: r.createdBy,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
@@ -68,6 +78,8 @@ function summaryJson(r: DbStageRundown) {
     linkedCount: r.items.filter((it) => Boolean(it.origin)).length,
     totalDurationMin: r.items.reduce((sum, it) => sum + it.durationMin, 0),
     executionStatus: r.execution.status,
+    latestReleaseId: r.latestReleaseId ?? null,
+    latestReleaseVersion: r.latestReleaseVersion ?? 0,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
   };
@@ -542,6 +554,202 @@ export const stageRundownRoutes: Route[] = [
     return json({ rundown: rundownJson(ctx.db, r) });
   }),
 
+  // ---------- 岗位委派与定稿快照发布（A6 演示站镜像） ----------
+
+  def('PATCH', '/api/projects/:pid/stage-rundowns/:rid/post-assignments', async (ctx) => {
+    requireProject(ctx);
+    const r = findRundown(ctx);
+    const b = bodyObj(ctx);
+    r.postAssignments = {
+      consoleUserIds: Array.isArray(b.consoleUserIds) ? [...new Set(b.consoleUserIds.map(String))] : [],
+      stagehandUserIds: Array.isArray(b.stagehandUserIds) ? [...new Set(b.stagehandUserIds.map(String))] : [],
+    };
+    r.rev = (r.rev ?? 1) + 1;
+    r.updatedAt = nowIso();
+    return json({ postAssignments: r.postAssignments, rundown: rundownJson(ctx.db, r) });
+  }),
+
+  def('GET', '/api/projects/:pid/stage-rundowns/:rid/releases', async (ctx) => {
+    requireProject(ctx);
+    const r = findRundown(ctx);
+    const list = (ctx.db.stageRundownReleases ?? [])
+      .filter((x) => x.rundownId === r.id && x.status === 'published')
+      .sort((a, b) => b.releaseVersion - a.releaseVersion)
+      .map((x) => demoRelSummary(ctx.db, x));
+    return json({ latestReleaseVersion: r.latestReleaseVersion ?? 0, releases: list });
+  }),
+
+  def('POST', '/api/projects/:pid/stage-rundowns/:rid/releases/preview', async (ctx) => {
+    requireProject(ctx);
+    const r = findRundown(ctx);
+    const b = bodyObj(ctx);
+    const basedOn = b.basedOnReleaseVersion ? Number(b.basedOnReleaseVersion) : null;
+    const built = demoBuildReleasePreview(ctx.db, r, basedOn);
+    return json({
+      rundownId: r.id,
+      rundownName: r.name,
+      rundownRev: r.rev ?? 1,
+      latestReleaseVersion: built.latestReleaseVersion,
+      nextReleaseVersion: built.latestReleaseVersion + 1,
+      basedOnReleaseVersion: basedOn,
+      canPublish: built.blockers.length === 0,
+      blockers: built.blockers,
+      warnings: built.warnings,
+      changes: built.changes,
+      suggestedNotifyPosts: built.suggestedNotifyPosts,
+      affectedFollowingCount: built.affectedFollowingCount,
+      itemCount: built.items.length,
+      totalFileCount: built.items.reduce((s, it) => s + it.deliverables.length + it.manualAttachments.length, 0),
+    });
+  }),
+
+  def('POST', '/api/projects/:pid/stage-rundowns/:rid/releases', async (ctx) => {
+    requireProject(ctx);
+    const r = findRundown(ctx);
+    const b = bodyObj(ctx);
+    const opId = String(b.clientOpId ?? '').trim();
+    if (!opId) throw badRequest('缺少 clientOpId');
+    if (!ctx.db.stageRundownReleases) ctx.db.stageRundownReleases = [];
+    const dup = ctx.db.stageRundownReleases.find((x) => x.rundownId === r.id && x.clientOpId === opId);
+    if (dup) {
+      return json({ deduplicated: true, release: demoRelSummary(ctx.db, dup), latestReleaseVersion: r.latestReleaseVersion ?? dup.releaseVersion });
+    }
+    if (Number(b.expectedRundownRev ?? b.rundownRev) !== (r.rev ?? 1)) {
+      return json({ error: { code: 'release_stale', message: '流程单草稿已更新，请刷新预检差异后再发布' } }, 409);
+    }
+    const basedOn = b.basedOnReleaseVersion ? Number(b.basedOnReleaseVersion) : null;
+    const built = demoBuildReleasePreview(ctx.db, r, basedOn);
+    if (built.blockers.length > 0) {
+      return json({ error: { code: 'release_blocked', message: `存在 ${built.blockers.length} 项发布阻断` }, blockers: built.blockers }, 422);
+    }
+    const warningAck = String(b.warningAck ?? '').trim();
+    if (built.warnings.length > 0 && !warningAck) {
+      return json({ error: { code: 'warning_ack_required', message: `存在 ${built.warnings.length} 项警告` }, warnings: built.warnings }, 422);
+    }
+    const nextVer = built.latestReleaseVersion + 1;
+    const me = currentUser(ctx.db);
+    const created: DbStageRundownRelease = {
+      id: `srr-${uid()}`,
+      projectId: r.projectId,
+      rundownId: r.id,
+      releaseVersion: nextVer,
+      status: 'published',
+      clientOpId: opId,
+      sourceRundownRev: r.rev ?? 1,
+      rundownName: r.name,
+      startAt: r.startAt,
+      note: r.note,
+      releaseNote: String(b.releaseNote ?? '').trim(),
+      warningAck,
+      notifyPosts: Array.isArray(b.notifyPosts) ? b.notifyPosts : built.suggestedNotifyPosts,
+      basedOnReleaseVersion: basedOn,
+      items: built.items,
+      changes: built.changes,
+      affectedFollowingCount: built.affectedFollowingCount,
+      publishedBy: me.id,
+      publishedAt: nowIso(),
+    };
+    ctx.db.stageRundownReleases.push(created);
+    r.latestReleaseId = created.id;
+    r.latestReleaseVersion = nextVer;
+    return json({ deduplicated: false, release: demoRelSummary(ctx.db, created), latestReleaseVersion: nextVer }, 201);
+  }),
+
+  def('GET', '/api/projects/:pid/stage-rundowns/:rid/releases/:ver/media-pack', async (ctx) => {
+    requireProject(ctx);
+    const r = findRundown(ctx);
+    const rels = (ctx.db.stageRundownReleases ?? []).filter((x) => x.rundownId === r.id && x.status === 'published');
+    const cur = ctx.params.ver === 'latest'
+      ? rels.sort((a, b) => b.releaseVersion - a.releaseVersion)[0]
+      : rels.find((x) => x.releaseVersion === Number(ctx.params.ver));
+    if (!cur) throw notFound('未找到指定定稿版本');
+    const cmpParam = ctx.query.get('compareTo');
+    const cmpVer = cmpParam !== null && cmpParam !== '' ? Number(cmpParam) : cur.releaseVersion > 1 ? cur.releaseVersion - 1 : null;
+    const prev = cmpVer ? rels.find((x) => x.releaseVersion === cmpVer && x.releaseVersion !== cur.releaseVersion) ?? null : null;
+    const prevByHash = new Map<string, string>();
+    if (prev) {
+      for (const it of prev.items) {
+        for (const d of it.deliverables) prevByHash.set(d.sha256 || d.fileId, d.packFilename);
+        for (const a of it.manualAttachments) prevByHash.set(a.sha256 || a.fileId, a.packFilename);
+      }
+    }
+    const files = cur.items.flatMap((it) => [
+      ...it.deliverables.map((d) => {
+        const key = d.sha256 || d.fileId;
+        const prevName = prevByHash.get(key) ?? null;
+        const syncAction: 'download' | 'rename_only' | 'unchanged' = !prev ? 'download' : prevName === null ? 'download' : prevName === d.packFilename ? 'unchanged' : 'rename_only';
+        return {
+          order: it.order, signupCode: it.signupCode, itemName: it.name, entryType: 'deliverable' as const,
+          title: d.title, version: d.version, fileId: d.fileId, filename: d.filename, packFilename: d.packFilename,
+          previousPackFilename: prevName, mime: d.mime, size: d.size, sha256: d.sha256,
+          cueStart: it.productionSpec.cueStart, fadeOut: it.productionSpec.fadeOut, syncAction,
+        };
+      }),
+      ...it.manualAttachments.map((a) => {
+        const key = a.sha256 || a.fileId;
+        const prevName = prevByHash.get(key) ?? null;
+        const syncAction: 'download' | 'rename_only' | 'unchanged' = !prev ? 'download' : prevName === null ? 'download' : prevName === a.packFilename ? 'unchanged' : 'rename_only';
+        return {
+          order: it.order, signupCode: it.signupCode, itemName: it.name, entryType: 'attachment' as const,
+          title: a.filename, version: null, fileId: a.fileId, filename: a.filename, packFilename: a.packFilename,
+          previousPackFilename: prevName, mime: a.mime, size: a.size, sha256: a.sha256,
+          cueStart: it.productionSpec.cueStart, fadeOut: it.productionSpec.fadeOut, syncAction,
+        };
+      }),
+    ]);
+    const renames = files.filter((f) => f.syncAction === 'rename_only' && f.previousPackFilename);
+    return json({
+      rundownId: r.id, rundownName: r.name, releaseVersion: cur.releaseVersion, compareToVersion: prev?.releaseVersion ?? null,
+      summary: {
+        totalFiles: files.length,
+        downloadCount: files.filter((f) => f.syncAction === 'download').length,
+        renameOnlyCount: renames.length,
+        unchangedCount: files.filter((f) => f.syncAction === 'unchanged').length,
+        downloadBytes: files.filter((f) => f.syncAction === 'download').reduce((s, f) => s + f.size, 0),
+      },
+      files,
+      renameScripts: {
+        sh: ['#!/usr/bin/env bash', ...renames.map((x) => `[ -f '${x.previousPackFilename}' ] && mv -n '${x.previousPackFilename}' '${x.packFilename}'`)].join('\n') + '\n',
+        bat: ['@echo off', ...renames.map((x) => `if exist "${x.previousPackFilename}" ren "${x.previousPackFilename}" "${x.packFilename}"`)].join('\r\n') + '\r\n',
+      },
+      endpointHint: 'media-pack',
+    });
+  }),
+
+  def('GET', '/api/projects/:pid/stage-rundowns/:rid/releases/:ver', async (ctx) => {
+    requireProject(ctx);
+    const r = findRundown(ctx);
+    const rels = (ctx.db.stageRundownReleases ?? []).filter((x) => x.rundownId === r.id && x.status === 'published');
+    const cur = ctx.params.ver === 'latest'
+      ? rels.sort((a, b) => b.releaseVersion - a.releaseVersion)[0]
+      : rels.find((x) => x.releaseVersion === Number(ctx.params.ver));
+    if (!cur) throw notFound('未找到指定定稿版本');
+    const rawView = ctx.query.get('view') || 'public_summary';
+    const view = rawView === 'console' || rawView === 'stagehand' || rawView === 'public_summary' ? rawView : 'public_summary';
+    const items = cur.items.map((it, idx) => {
+      const nextIt = cur.items[idx + 1] ?? null;
+      if (view === 'public_summary') {
+        return { order: it.order, rundownItemId: it.rundownItemId, signupCode: it.signupCode, name: it.name, durationMin: it.durationMin, changeoverMin: it.changeoverMin, plannedStartAt: it.plannedStartAt, plannedEndAt: it.plannedEndAt, participantCns: it.participantCns };
+      }
+      if (view === 'stagehand') {
+        return { order: it.order, rundownItemId: it.rundownItemId, signupCode: it.signupCode, name: it.name, programType: it.programType, durationMin: it.durationMin, changeoverMin: it.changeoverMin, plannedStartAt: it.plannedStartAt, plannedEndAt: it.plannedEndAt, participantCns: it.participantCns, entryDirection: it.productionSpec.entryDirection, changeoverNote: it.productionSpec.changeoverNote, nextItemName: nextIt?.name ?? '', deliverableReadyCount: it.deliverableReadyCount, deliverableRequiredCount: it.deliverableRequiredCount };
+      }
+      return { order: it.order, rundownItemId: it.rundownItemId, signupCode: it.signupCode, name: it.name, programType: it.programType, durationMin: it.durationMin, changeoverMin: it.changeoverMin, plannedStartAt: it.plannedStartAt, plannedEndAt: it.plannedEndAt, participantCns: it.participantCns, cueNote: it.cueNote, productionSpec: it.productionSpec, deliverables: it.deliverables, manualAttachments: it.manualAttachments };
+    });
+    const pub = ctx.db.users.find((u) => u.id === cur.publishedBy);
+    return json({
+      release: {
+        id: cur.id, rundownId: cur.rundownId, rundownName: cur.rundownName, startAt: cur.startAt,
+        releaseVersion: cur.releaseVersion, releaseNote: cur.releaseNote, warningAck: cur.warningAck,
+        notifyPosts: cur.notifyPosts, basedOnReleaseVersion: cur.basedOnReleaseVersion,
+        publishedByName: pub?.name ?? '未知用户', publishedAt: cur.publishedAt,
+        changes: cur.changes, affectedFollowingCount: cur.affectedFollowingCount,
+      },
+      view,
+      items,
+    });
+  }),
+
   // ---------- 现场大屏分享 ----------
 
   def('GET', '/api/projects/:pid/stage-rundowns/:rid/screen-share', async (ctx) => {
@@ -579,21 +787,153 @@ export const stageRundownRoutes: Route[] = [
       )
       .slice(0, 5)
       .map((a) => ({ id: a.id, title: a.title, content: a.content, publishedAt: a.publishedAt }));
+    const pubRel = r.latestReleaseId
+      ? (ctx.db.stageRundownReleases ?? []).find((x) => x.id === r.latestReleaseId && x.status === 'published')
+      : null;
     return json({
       projectName: project.name,
       now: nowIso(),
-      rundown: {
-        name: r.name,
-        startAt: r.startAt,
-        items: r.items.map((it) => ({
-          id: it.id,
-          name: it.name,
-          durationMin: it.durationMin,
-          participants: it.participants.map((p) => ({ cn: p.cn })),
-        })),
-        execution: r.execution,
-      },
+      rundown: pubRel
+        ? {
+            name: pubRel.rundownName,
+            startAt: pubRel.startAt,
+            releaseVersion: pubRel.releaseVersion,
+            publishedAt: pubRel.publishedAt,
+            items: pubRel.items.map((it) => ({
+              id: it.rundownItemId,
+              name: it.name,
+              durationMin: it.durationMin,
+              participants: it.participantCns.map((cn) => ({ cn })),
+            })),
+            execution: r.execution,
+          }
+        : {
+            name: r.name,
+            startAt: r.startAt,
+            releaseVersion: null,
+            publishedAt: null,
+            items: r.items.map((it) => ({
+              id: it.id,
+              name: it.name,
+              durationMin: it.durationMin,
+              participants: it.participants.map((p) => ({ cn: p.cn })),
+            })),
+            execution: r.execution,
+          },
       announcements,
     });
   }),
 ];
+
+function demoRelSummary(db: Db, d: DbStageRundownRelease) {
+  const pub = db.users.find((u) => u.id === d.publishedBy);
+  return {
+    id: d.id, releaseVersion: d.releaseVersion, releaseNote: d.releaseNote, warningAck: d.warningAck,
+    notifyPosts: d.notifyPosts, basedOnReleaseVersion: d.basedOnReleaseVersion,
+    itemCount: d.items.length,
+    fileCount: d.items.reduce((s, it) => s + it.deliverables.length + it.manualAttachments.length, 0),
+    changeCount: d.changes.length, affectedFollowingCount: d.affectedFollowingCount,
+    publishedBy: d.publishedBy, publishedByName: pub?.name ?? '未知用户', publishedAt: d.publishedAt,
+  };
+}
+
+function demoPackName(order: number, code: string, name: string, title: string, ver: number | null, orig: string) {
+  const ext = orig.includes('.') ? `.${orig.split('.').pop()!.toLowerCase()}` : '.bin';
+  const parts = [String(order).padStart(2, '0'), code, name, title].filter(Boolean);
+  if (ver !== null) parts.push(`v${ver}`);
+  return `${parts.join('_').replace(/[\\/:*?"<>|\s]+/g, '_')}${ext}`;
+}
+
+function demoBuildReleasePreview(db: Db, r: DbStageRundown, basedOn: number | null) {
+  const rels = (db.stageRundownReleases ?? []).filter((x) => x.rundownId === r.id && x.status === 'published').sort((a, b) => b.releaseVersion - a.releaseVersion);
+  const prev = rels[0] ?? null;
+  const blockers: Array<{ code: string; rundownItemId: string | null; signupCode: string; itemName: string; message: string }> = [];
+  const warnings: Array<{ code: string; rundownItemId: string | null; signupCode: string; itemName: string; message: string }> = [];
+  let items: DbStageRundownReleaseItem[] = [];
+
+  if (basedOn) {
+    const src = rels.find((x) => x.releaseVersion === basedOn);
+    if (!src) throw notFound(`未找到第 ${basedOn} 版定稿`);
+    items = src.items.map((x) => ({ ...x }));
+  } else {
+    let cursor = new Date(r.startAt).getTime();
+    items = r.items.map((it, idx) => {
+      if (idx > 0) cursor += (r.items[idx - 1].changeoverMin ?? 0) * 60_000;
+      const start = new Date(cursor);
+      const end = new Date(cursor + it.durationMin * 60_000);
+      cursor = end.getTime();
+      const signup = it.origin ? db.stageSignups.find((s) => s.id === it.origin!.signupId) : null;
+      const si = signup && it.origin ? signup.items.find((x) => x.id === it.origin!.signupItemId) : null;
+      const delivs = it.origin ? (db.stageDeliverables ?? []).filter((d) => d.signupItemId === it.origin!.signupItemId) : [];
+      const lockedDelivs: DbStageRundownReleaseItem['deliverables'] = [];
+      let readyCnt = 0;
+      let reqCnt = 0;
+      if (it.origin && si) {
+        if (si.withdrawnAt || si.status !== 'approved') {
+          blockers.push({ code: 'withdrawn_or_revoked', rundownItemId: it.id, signupCode: it.origin.signupCode, itemName: it.name, message: '关联节目已退演或撤销录用' });
+        }
+        for (const d of delivs) {
+          if (d.required) reqCnt++;
+          if (d.status === 'waived') { if (d.required) readyCnt++; continue; }
+          if (d.status !== 'adopted' || d.adoptedVersion === null) {
+            if (d.required) blockers.push({ code: 'missing_required_deliverable', rundownItemId: it.id, signupCode: it.origin.signupCode, itemName: it.name, message: `必交正式件「${d.title}」尚未采纳通过` });
+            continue;
+          }
+          const v = d.versions.find((x) => x.version === d.adoptedVersion);
+          if (!v || v.checkStatus !== 'passed') continue;
+          if (d.required) readyCnt++;
+          lockedDelivs.push({
+            deliverableId: d.id, kind: d.kind, title: d.title, version: v.version,
+            fileId: v.fileId, filename: v.filename, mime: v.mime, size: v.size, sha256: v.sha256,
+            packFilename: demoPackName(idx + 1, it.origin.signupCode, it.name, d.title, v.version, v.filename),
+          });
+        }
+        if (si.durationMin !== it.origin.lastSyncedSource.durationMin) {
+          warnings.push({ code: 'pending_sync_diff', rundownItemId: it.id, signupCode: it.origin.signupCode, itemName: it.name, message: `报名侧时长已改为 ${si.durationMin} 分钟，尚有未处理同步差异` });
+        }
+      }
+      return {
+        order: idx + 1, rundownItemId: it.id, signupId: it.origin?.signupId ?? null, signupItemId: it.origin?.signupItemId ?? null,
+        signupCode: it.origin?.signupCode ?? '', name: it.name, programType: si?.programType ?? '',
+        durationMin: it.durationMin, changeoverMin: it.changeoverMin ?? 0,
+        plannedStartAt: start.toISOString(), plannedEndAt: end.toISOString(),
+        participantCns: it.participants.map((p) => p.cn), cueNote: it.cueNote ?? '',
+        productionSpec: si?.productionSpec ?? { cueStart: '', fadeOut: '', micCount: null, entryDirection: '', changeoverNote: '' },
+        deliverables: lockedDelivs, manualAttachments: [], deliverableReadyCount: readyCnt, deliverableRequiredCount: reqCnt,
+      };
+    });
+  }
+
+  const changes: DbStageRundownRelease['changes'] = [];
+  if (prev) {
+    const pMap = new Map(prev.items.map((x) => [x.rundownItemId, x]));
+    for (const cur of items) {
+      const old = pMap.get(cur.rundownItemId);
+      if (!old) {
+        changes.push({ kind: 'added', rundownItemId: cur.rundownItemId, signupCode: cur.signupCode, itemName: cur.name, summary: `新增 #${cur.order} ${cur.name}`, affectedPosts: ['console', 'stagehand'], oldOrder: null, newOrder: cur.order, detail: '' });
+        continue;
+      }
+      const oldSig = old.deliverables.map((d) => `${d.title}:v${d.version}`).join('|');
+      const curSig = cur.deliverables.map((d) => `${d.title}:v${d.version}`).join('|');
+      if (oldSig !== curSig) {
+        changes.push({
+          kind: 'media_replaced', rundownItemId: cur.rundownItemId, signupCode: cur.signupCode, itemName: cur.name,
+          summary: `正式件更新：${old.deliverables.map((d) => `${d.title} v${d.version}`).join('、') || '无'} → ${cur.deliverables.map((d) => `${d.title} v${d.version}`).join('、') || '无'}`,
+          affectedPosts: ['console'], oldOrder: old.order, newOrder: cur.order, detail: '需控台按增量清单核对并更新文件',
+        });
+      }
+      if (old.order !== cur.order) {
+        changes.push({ kind: 'reordered', rundownItemId: cur.rundownItemId, signupCode: cur.signupCode, itemName: cur.name, summary: `出场序 #${old.order} → #${cur.order}`, affectedPosts: ['console', 'stagehand'], oldOrder: old.order, newOrder: cur.order, detail: '仅需重命名，无需重下' });
+      }
+    }
+  }
+  return {
+    latestReleaseVersion: prev?.releaseVersion ?? 0,
+    items,
+    blockers,
+    warnings,
+    changes,
+    suggestedNotifyPosts: [...new Set(changes.flatMap((c) => c.affectedPosts))] as ('console' | 'stagehand')[],
+    affectedFollowingCount: changes.some((c) => c.kind === 'added' || c.kind === 'reordered') ? items.length : 0,
+  };
+}

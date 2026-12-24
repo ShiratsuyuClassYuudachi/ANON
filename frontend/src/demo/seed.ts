@@ -3,7 +3,7 @@ import { encryptWithPassphrase } from '../crypto';
 import type { Db, DbProject, DbStage, DbUser } from './types';
 
 /** 种子结构版本：变更时递增，旧会话数据自动作废重种，防 schema 漂移 */
-export const DB_VERSION = 16;
+export const DB_VERSION = 17;
 
 // 种子数据：全部日期相对构建时刻（new Date()）计算，保证演示站任何时候打开都「正在进行中」。
 
@@ -452,6 +452,8 @@ export async function buildSeed(): Promise<Db> {
     {
       id: 'sr-01', projectId: 'p-demo', name: 'Day1 主舞台', startAt: dayAt(21, 10), note: '主舞台 A 区，提前 30 分钟候场',
       rev: 1,
+      latestReleaseId: 'srr-01',
+      latestReleaseVersion: 1,
       postAssignments: { consoleUserIds: ['u-demo'], stagehandUserIds: ['u-04'] },
       items: [
         { id: 'sri-01', name: '开场舞《跃动晴空》', durationMin: 12, changeoverMin: 2, cueNote: '开场灯光全开', participants: [{ cn: '阿喵', contact: 'QQ 11001001' }, { cn: '露露', contact: '微信 lulu_dance' }], attachmentIds: [], note: '开场即满功率，音响推满', origin: null },
@@ -651,6 +653,89 @@ export async function buildSeed(): Promise<Db> {
     },
   ];
 
+  const stageRundownReleases: NonNullable<Db['stageRundownReleases']> = [
+    {
+      id: 'srr-01',
+      projectId: 'p-demo',
+      rundownId: 'sr-01',
+      releaseVersion: 1,
+      status: 'published',
+      clientOpId: 'demo-rel-op-1',
+      sourceRundownRev: 1,
+      rundownName: 'Day1 主舞台',
+      startAt: dayAt(21, 10),
+      note: '主舞台 A 区，提前 30 分钟候场',
+      releaseNote: '彩排前首版定稿（S1 暂锁定伴奏 v1）',
+      warningAck: '',
+      notifyPosts: ['console', 'stagehand'],
+      basedOnReleaseVersion: null,
+      affectedFollowingCount: 0,
+      publishedBy: 'u-demo',
+      publishedAt: rel(-1, -6),
+      items: [
+        {
+          order: 1, rundownItemId: 'sri-01', signupId: null, signupItemId: null, signupCode: '',
+          name: '开场舞《跃动晴空》', programType: '舞蹈', durationMin: 12, changeoverMin: 2,
+          plannedStartAt: dayAt(21, 10, 0), plannedEndAt: dayAt(21, 10, 12),
+          participantCns: ['阿喵', '露露'], cueNote: '开场灯光全开',
+          productionSpec: { cueStart: '', fadeOut: '', micCount: null, entryDirection: '', changeoverNote: '' },
+          deliverables: [], manualAttachments: [], deliverableReadyCount: 0, deliverableRequiredCount: 0,
+        },
+        {
+          order: 2, rundownItemId: 'sri-02', signupId: 'ss-01', signupItemId: 'ssi-01', signupCode: 'S1',
+          name: '宅歌连唱', programType: '演唱', durationMin: 20, changeoverMin: 2,
+          plannedStartAt: dayAt(21, 10, 14), plannedEndAt: dayAt(21, 10, 34),
+          participantCns: ['千羽'], cueNote: '手持麦 2 支',
+          productionSpec: { cueStart: '演员上台定格后起播', fadeOut: '结尾 3 秒淡出', micCount: 2, entryDirection: '左上右退', changeoverNote: '手持麦提前测音' },
+          deliverables: [
+            {
+              deliverableId: 'sd-01', kind: 'audio_track', title: '正式伴奏音频', version: 1,
+              fileId: 'df-sd-01', filename: '宅歌连唱_伴奏_v1.mp3', mime: 'audio/mpeg', size: 4_120_320,
+              sha256: 'demo-sha-sd01-v1', packFilename: '02_S1_宅歌连唱_正式伴奏音频_v1.mp3',
+            },
+          ],
+          manualAttachments: [], deliverableReadyCount: 1, deliverableRequiredCount: 1,
+        },
+        {
+          order: 3, rundownItemId: 'sri-03', signupId: 'ss-01', signupItemId: 'ssi-02', signupCode: 'S2',
+          name: 'COS 走秀（社团专场）', programType: '走秀', durationMin: 22, changeoverMin: 3,
+          plannedStartAt: dayAt(21, 10, 36), plannedEndAt: dayAt(21, 10, 58),
+          participantCns: ['老白', '苏苏'], cueNote: '大道具提前置侧台',
+          productionSpec: { cueStart: '', fadeOut: '', micCount: null, entryDirection: '右侧候场', changeoverNote: '道具剑预置' },
+          deliverables: [], manualAttachments: [], deliverableReadyCount: 0, deliverableRequiredCount: 2,
+        },
+        {
+          order: 4, rundownItemId: 'sri-04', signupId: null, signupItemId: null, signupCode: '',
+          name: '嘉宾见面会 · 签售', programType: '', durationMin: 40, changeoverMin: 5,
+          plannedStartAt: dayAt(21, 11, 1), plannedEndAt: dayAt(21, 11, 41),
+          participantCns: ['星野（特邀）'], cueNote: '',
+          productionSpec: { cueStart: '', fadeOut: '', micCount: null, entryDirection: '', changeoverNote: '' },
+          deliverables: [], manualAttachments: [], deliverableReadyCount: 0, deliverableRequiredCount: 0,
+        },
+        {
+          order: 5, rundownItemId: 'sri-05', signupId: null, signupItemId: null, signupCode: '',
+          name: '随机宅舞', programType: '', durationMin: 30, changeoverMin: 2,
+          plannedStartAt: dayAt(21, 11, 46), plannedEndAt: dayAt(21, 12, 16),
+          participantCns: ['全场自由上台'], cueNote: '歌单 B 盘',
+          productionSpec: { cueStart: '', fadeOut: '', micCount: null, entryDirection: '', changeoverNote: '' },
+          deliverables: [], manualAttachments: [], deliverableReadyCount: 0, deliverableRequiredCount: 0,
+        },
+        {
+          order: 6, rundownItemId: 'sri-06', signupId: null, signupItemId: null, signupCode: '',
+          name: '闭幕合唱《给明天的信》', programType: '', durationMin: 10, changeoverMin: 0,
+          plannedStartAt: dayAt(21, 12, 18), plannedEndAt: dayAt(21, 12, 28),
+          participantCns: ['全体成员'], cueNote: '',
+          productionSpec: { cueStart: '', fadeOut: '', micCount: null, entryDirection: '', changeoverNote: '' },
+          deliverables: [], manualAttachments: [], deliverableReadyCount: 0, deliverableRequiredCount: 0,
+        },
+      ],
+      changes: [
+        { kind: 'added', rundownItemId: 'sri-01', signupCode: '', itemName: '开场舞《跃动晴空》', summary: '首次定稿纳入 #1 开场舞《跃动晴空》', affectedPosts: ['console', 'stagehand'], oldOrder: null, newOrder: 1, detail: '12 分钟' },
+        { kind: 'added', rundownItemId: 'sri-02', signupCode: 'S1', itemName: '宅歌连唱', summary: '首次定稿纳入 #2 宅歌连唱', affectedPosts: ['console', 'stagehand'], oldOrder: null, newOrder: 2, detail: '20 分钟 · 正式件 1 份' },
+      ],
+    },
+  ];
+
   const dashboardPreferences: Db['dashboardPreferences'] = [
     { userId: 'u-demo', projectId: 'p-demo', defaultView: 'project', collapsedCards: [], hiddenCards: [], scheduleRange: 7, cardOrder: [] },
   ];
@@ -738,6 +823,7 @@ export async function buildSeed(): Promise<Db> {
     stageSyncReceipts: [],
     stageDeliverables,
     stageDeliverableTokens,
+    stageRundownReleases,
     lostFoundItems,
     lostFoundShares,
     screenShares,

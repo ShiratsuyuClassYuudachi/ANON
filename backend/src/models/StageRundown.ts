@@ -72,6 +72,8 @@ export interface IStageRundown {
   postAssignments: IStagePostAssignments;
   items: Types.DocumentArray<IStageRundownItem>;
   execution: IStageExecution;
+  latestReleaseId: Types.ObjectId | null;
+  latestReleaseVersion: number;
   createdBy: Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
@@ -176,6 +178,8 @@ const schema = new Schema<IStageRundown>(
       ),
       default: () => ({ status: 'idle', currentItemId: null, startedAt: null, finishedAt: null, shiftMin: 0, actuals: [] }),
     },
+    latestReleaseId: { type: Schema.Types.ObjectId, ref: 'StageRundownRelease', default: null },
+    latestReleaseVersion: { type: Number, default: 0 },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
   { timestamps: true },

@@ -1,16 +1,30 @@
 import crypto from 'crypto';
 import { Router } from 'express';
 import { Types } from 'mongoose';
-import { authRequired } from '../middleware/auth';
+import { authRequired, rejectApiKey } from '../middleware/auth';
 import { loadMembership, requirePermission } from '../middleware/projectAccess';
 import { upload } from '../middleware/upload';
 import { Announcement } from '../models/Announcement';
 import { File } from '../models/File';
+import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
 import { Project } from '../models/Project';
 import { StageRundown, type IStageExecution, type IStageParticipant, type IStageRundownItem } from '../models/StageRundown';
+import { StageRundownRelease } from '../models/StageRundownRelease';
 import { StageScreenShare, type StageScreenShareDoc } from '../models/StageScreenShare';
 import { StageSyncProposal } from '../models/StageSyncProposal';
-import { User } from '../models/User';
+import { ACTIVE_USER_FILTER, User } from '../models/User';
+import {
+  buildStageReleaseMediaPack,
+  findProtectedReleaseFileIds,
+  getStageReleaseView,
+  listStageReleases,
+  previewStageRelease,
+  publishStageRelease,
+  ReleaseBlockedError,
+  resolvePublishedReleaseForScreen,
+  WarningAckRequiredError,
+  type StageReleaseViewKind,
+} from '../services/stageReleases';
 import { assertNotRunning, buildFileMap, execOf, executionJson, itemJson, rundownJson, summaryJson } from '../services/stageRundowns';
 import { applyClaimLinks, listClaimCandidates } from '../services/stageSync';
 import { deleteStored, persistUploads } from '../services/storage';
@@ -85,12 +99,45 @@ async function loadRundown(rid: string, projectId: Types.ObjectId) {
   return doc;
 }
 
-/** 删除存储对象与 File 文档；存储删除失败不阻断 */
+/** 删除存储对象与 File 文档；被已发布/归档定稿引用的文件严禁物理删除 */
 async function deleteFiles(ids: Types.ObjectId[]) {
   if (ids.length === 0) return;
-  const files = await File.find({ _id: { $in: ids } });
+  const protectedSet = await findProtectedReleaseFileIds(ids);
+  const deletable = ids.filter((id) => !protectedSet.has(id.toString()));
+  if (deletable.length === 0) return;
+  const files = await File.find({ _id: { $in: deletable } });
   for (const f of files) await deleteStored(f.path).catch(() => {});
   await File.deleteMany({ _id: { $in: files.map((f) => f._id) } });
+}
+
+function parseUserIdArray(v: unknown, field: string): Types.ObjectId[] {
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) throw new AppError(400, 'bad_request', `${field} 必须为数组`);
+  const seen = new Set<string>();
+  const out: Types.ObjectId[] = [];
+  for (const raw of v) {
+    const id = String(raw ?? '').trim();
+    if (!id) continue;
+    if (!Types.ObjectId.isValid(id)) throw new AppError(400, 'bad_request', `${field} 含无效用户 ID`);
+    if (!seen.has(id)) {
+      seen.add(id);
+      out.push(new Types.ObjectId(id));
+    }
+  }
+  return out;
+}
+
+async function assertValidProjectUsers(projectId: Types.ObjectId, userIds: Types.ObjectId[]) {
+  if (userIds.length === 0) return;
+  const uniqueIds = [...new Set(userIds.map((id) => id.toString()))];
+  const [members, superAdmins] = await Promise.all([
+    Membership.find({ ...ACTIVE_MEMBERSHIP_FILTER, projectId, userId: { $in: uniqueIds } }, { userId: 1 }).lean(),
+    User.find({ ...ACTIVE_USER_FILTER, _id: { $in: uniqueIds }, isSuperAdmin: true }, { _id: 1 }).lean(),
+  ]);
+  const valid = new Set([...members.map((m) => m.userId.toString()), ...superAdmins.map((u) => u._id.toString())]);
+  for (const id of uniqueIds) {
+    if (!valid.has(id)) throw new AppError(400, 'bad_request', '岗位委派成员必须为当前活动的有效成员');
+  }
 }
 
 // ---------- Rundown ----------
@@ -207,10 +254,161 @@ stageRundownsRouter.delete(
   ah(async (req, res) => {
     const doc = await loadRundown(req.params.rid, req.project!._id);
     assertNotRunning(doc);
+    const hasRelease = await StageRundownRelease.exists({
+      projectId: req.project!._id,
+      rundownId: doc._id,
+      status: 'published',
+    });
+    if (hasRelease) {
+      throw new AppError(409, 'has_published_releases', '该流程单已发布过定稿快照，禁止直接删除以保留审计与文件保护');
+    }
     await deleteFiles(doc.items.flatMap((it) => it.attachmentIds));
     await StageScreenShare.deleteOne({ rundownId: doc._id });
     await doc.deleteOne();
     res.json({ ok: true });
+  }),
+);
+
+// ---------- 岗位委派与定稿快照发布（A6） ----------
+
+stageRundownsRouter.patch(
+  '/:rid/post-assignments',
+  rejectApiKey,
+  ...requirePermission('tools:manage'),
+  ah(async (req, res) => {
+    const doc = await loadRundown(req.params.rid, req.project!._id);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const consoleUserIds = parseUserIdArray(b.consoleUserIds, 'consoleUserIds');
+    const stagehandUserIds = parseUserIdArray(b.stagehandUserIds, 'stagehandUserIds');
+    await assertValidProjectUsers(req.project!._id, [...consoleUserIds, ...stagehandUserIds]);
+    doc.postAssignments = { consoleUserIds, stagehandUserIds };
+    doc.rev = (doc.rev ?? 1) + 1;
+    await doc.save();
+    res.json({
+      postAssignments: {
+        consoleUserIds: consoleUserIds.map((id) => id.toString()),
+        stagehandUserIds: stagehandUserIds.map((id) => id.toString()),
+      },
+      rundown: await rundownJson(doc),
+    });
+  }),
+);
+
+stageRundownsRouter.get(
+  '/:rid/releases',
+  ah(async (req, res) => {
+    const doc = await loadRundown(req.params.rid, req.project!._id);
+    res.json({
+      latestReleaseVersion: doc.latestReleaseVersion ?? 0,
+      releases: await listStageReleases(req.project!._id, doc._id),
+    });
+  }),
+);
+
+stageRundownsRouter.post(
+  '/:rid/releases/preview',
+  ...requirePermission('tools:manage'),
+  ah(async (req, res) => {
+    const doc = await loadRundown(req.params.rid, req.project!._id);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const basedOn =
+      b.basedOnReleaseVersion !== undefined && b.basedOnReleaseVersion !== null && String(b.basedOnReleaseVersion).trim() !== ''
+        ? Number(b.basedOnReleaseVersion)
+        : null;
+    res.json(
+      await previewStageRelease({
+        projectId: req.project!._id,
+        rundown: doc,
+        basedOnReleaseVersion: basedOn,
+      }),
+    );
+  }),
+);
+
+stageRundownsRouter.post(
+  '/:rid/releases',
+  ...requirePermission('tools:manage'),
+  ah(async (req, res) => {
+    const doc = await loadRundown(req.params.rid, req.project!._id);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const expectedRundownRev = Number(b.expectedRundownRev ?? b.rundownRev);
+    const basedOn =
+      b.basedOnReleaseVersion !== undefined && b.basedOnReleaseVersion !== null && String(b.basedOnReleaseVersion).trim() !== ''
+        ? Number(b.basedOnReleaseVersion)
+        : null;
+    try {
+      const result = await publishStageRelease({
+        projectId: req.project!._id,
+        rundown: doc,
+        userId: req.userId!,
+        userName: req.user!.name,
+        expectedRundownRev,
+        clientOpId: String(b.clientOpId ?? ''),
+        releaseNote: b.releaseNote !== undefined ? String(b.releaseNote) : '',
+        warningAck: b.warningAck !== undefined ? String(b.warningAck) : '',
+        notifyPosts: b.notifyPosts,
+        basedOnReleaseVersion: basedOn,
+      });
+      res.status(result.deduplicated ? 200 : 201).json(result);
+    } catch (err) {
+      if (err instanceof ReleaseBlockedError) {
+        res.status(422).json({
+          error: { code: err.code, message: err.message },
+          blockers: err.blockers,
+        });
+        return;
+      }
+      if (err instanceof WarningAckRequiredError) {
+        res.status(422).json({
+          error: { code: err.code, message: err.message },
+          warnings: err.warnings,
+        });
+        return;
+      }
+      throw err;
+    }
+  }),
+);
+
+stageRundownsRouter.get(
+  '/:rid/releases/:ver/media-pack',
+  ah(async (req, res) => {
+    const doc = await loadRundown(req.params.rid, req.project!._id);
+    const perms = req.myPermissions ?? new Set<string>();
+    const isStageAdmin = Boolean(req.user?.isSuperAdmin) || perms.has('project:manage') || perms.has('tools:manage');
+    const compareTo = req.query.compareTo !== undefined ? String(req.query.compareTo) : undefined;
+    res.json(
+      await buildStageReleaseMediaPack({
+        projectId: req.project!._id,
+        rundown: doc,
+        verParam: req.params.ver,
+        compareToParam: compareTo,
+        userId: req.userId!,
+        isStageAdmin,
+      }),
+    );
+  }),
+);
+
+stageRundownsRouter.get(
+  '/:rid/releases/:ver',
+  ah(async (req, res) => {
+    const doc = await loadRundown(req.params.rid, req.project!._id);
+    const rawView = String(req.query.view ?? 'public_summary');
+    const view: StageReleaseViewKind =
+      rawView === 'console' || rawView === 'stagehand' || rawView === 'public_summary' ? rawView : 'public_summary';
+    const perms = req.myPermissions ?? new Set<string>();
+    const isStageAdmin = Boolean(req.user?.isSuperAdmin) || perms.has('project:manage') || perms.has('tools:manage');
+    res.json(
+      await getStageReleaseView({
+        projectId: req.project!._id,
+        rundown: doc,
+        verParam: req.params.ver,
+        view,
+        userId: req.userId!,
+        isStageAdmin,
+      }),
+    );
   }),
 );
 
@@ -589,20 +787,37 @@ publicRundownScreenRouter.get(
       .sort({ isPinned: -1, publishedAt: -1 })
       .limit(5)
       .lean();
+    const publishedRelease = await resolvePublishedReleaseForScreen(doc);
     res.json({
       projectName: project.name,
       now: now.toISOString(),
-      rundown: {
-        name: doc.name,
-        startAt: doc.startAt.toISOString(),
-        items: doc.items.map((it) => ({
-          id: it._id.toString(),
-          name: it.name,
-          durationMin: it.durationMin,
-          participants: it.participants.map((p) => ({ cn: p.cn })),
-        })),
-        execution: executionJson(doc),
-      },
+      rundown: publishedRelease
+        ? {
+            name: publishedRelease.rundownName,
+            startAt: new Date(publishedRelease.startAt).toISOString(),
+            releaseVersion: publishedRelease.releaseVersion,
+            publishedAt: publishedRelease.publishedAt ? new Date(publishedRelease.publishedAt).toISOString() : null,
+            items: (publishedRelease.items ?? []).map((it) => ({
+              id: it.rundownItemId.toString(),
+              name: it.name,
+              durationMin: it.durationMin,
+              participants: (it.participantCns ?? []).map((cn) => ({ cn })),
+            })),
+            execution: executionJson(doc),
+          }
+        : {
+            name: doc.name,
+            startAt: doc.startAt.toISOString(),
+            releaseVersion: null,
+            publishedAt: null,
+            items: doc.items.map((it) => ({
+              id: it._id.toString(),
+              name: it.name,
+              durationMin: it.durationMin,
+              participants: it.participants.map((p) => ({ cn: p.cn })),
+            })),
+            execution: executionJson(doc),
+          },
       announcements: anns.map((a) => ({
         id: String(a._id),
         title: a.title,

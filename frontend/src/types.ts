@@ -334,6 +334,8 @@ export interface StageExecution {
 export interface StageRundown {
   id: string; name: string; startAt: string; note: string;
   rev?: number;
+  latestReleaseId?: string | null;
+  latestReleaseVersion?: number;
   postAssignments?: StagePostAssignments;
   items: StageRundownItem[]; execution: StageExecution;
   createdBy: string; createdAt: string; updatedAt: string;
@@ -341,8 +343,178 @@ export interface StageRundown {
 export interface StageRundownSummary {
   id: string; name: string; startAt: string; note: string;
   rev?: number;
+  latestReleaseId?: string | null;
+  latestReleaseVersion?: number;
   itemCount: number; linkedCount?: number; totalDurationMin: number; executionStatus: StageExecutionStatus;
   createdAt: string; updatedAt: string;
+}
+
+export type StageReleasePost = 'console' | 'stagehand';
+export type StageReleaseChangeKind =
+  | 'added'
+  | 'removed'
+  | 'reordered'
+  | 'media_replaced'
+  | 'duration_changed'
+  | 'cue_changed';
+export type StageReleaseViewKind = 'console' | 'stagehand' | 'public_summary';
+
+export interface StageReleaseCheckItem {
+  code: string;
+  rundownItemId: string | null;
+  signupCode: string;
+  itemName: string;
+  message: string;
+}
+
+export interface StageReleaseChange {
+  kind: StageReleaseChangeKind;
+  rundownItemId: string;
+  signupCode: string;
+  itemName: string;
+  summary: string;
+  affectedPosts: StageReleasePost[];
+  oldOrder: number | null;
+  newOrder: number | null;
+  detail: string;
+}
+
+export interface StageReleaseSummary {
+  id: string;
+  releaseVersion: number;
+  releaseNote: string;
+  warningAck: string;
+  notifyPosts: StageReleasePost[];
+  basedOnReleaseVersion: number | null;
+  itemCount: number;
+  fileCount: number;
+  changeCount: number;
+  affectedFollowingCount: number;
+  publishedBy: string;
+  publishedByName: string;
+  publishedAt: string | null;
+}
+
+export interface StageReleasePreviewResponse {
+  rundownId: string;
+  rundownName: string;
+  rundownRev: number;
+  latestReleaseVersion: number;
+  nextReleaseVersion: number;
+  basedOnReleaseVersion: number | null;
+  canPublish: boolean;
+  blockers: StageReleaseCheckItem[];
+  warnings: StageReleaseCheckItem[];
+  changes: StageReleaseChange[];
+  suggestedNotifyPosts: StageReleasePost[];
+  affectedFollowingCount: number;
+  itemCount: number;
+  totalFileCount: number;
+}
+
+export interface StageReleaseDeliverableFile {
+  deliverableId: string;
+  kind: StageDeliverableKind;
+  title: string;
+  version: number;
+  fileId: string;
+  filename: string;
+  mime: string;
+  size: number;
+  sha256: string;
+  packFilename: string;
+}
+
+export interface StageReleaseAttachmentFile {
+  fileId: string;
+  filename: string;
+  mime: string;
+  size: number;
+  sha256: string;
+  packFilename: string;
+}
+
+export interface StageReleaseViewItem {
+  order: number;
+  rundownItemId: string;
+  signupCode: string;
+  name: string;
+  programType?: string;
+  durationMin: number;
+  changeoverMin: number;
+  plannedStartAt: string;
+  plannedEndAt: string;
+  participantCns: string[];
+  // console only
+  cueNote?: string;
+  productionSpec?: StageProductionSpec;
+  deliverables?: StageReleaseDeliverableFile[];
+  manualAttachments?: StageReleaseAttachmentFile[];
+  // stagehand only
+  entryDirection?: string;
+  changeoverNote?: string;
+  prevItemName?: string;
+  nextItemName?: string;
+  deliverableReadyCount?: number;
+  deliverableRequiredCount?: number;
+}
+
+export interface StageReleaseViewResponse {
+  release: {
+    id: string;
+    rundownId: string;
+    rundownName: string;
+    startAt: string;
+    releaseVersion: number;
+    releaseNote: string;
+    warningAck: string;
+    notifyPosts: StageReleasePost[];
+    basedOnReleaseVersion: number | null;
+    publishedByName: string;
+    publishedAt: string | null;
+    changes: StageReleaseChange[];
+    affectedFollowingCount: number;
+  };
+  view: StageReleaseViewKind;
+  items: StageReleaseViewItem[];
+}
+
+export interface StageReleaseMediaPackEntry {
+  order: number;
+  signupCode: string;
+  itemName: string;
+  entryType: 'deliverable' | 'attachment';
+  title: string;
+  version: number | null;
+  fileId: string;
+  filename: string;
+  packFilename: string;
+  previousPackFilename: string | null;
+  mime: string;
+  size: number;
+  sha256: string;
+  cueStart: string;
+  fadeOut: string;
+  syncAction: 'download' | 'rename_only' | 'unchanged';
+}
+
+export interface StageReleaseMediaPackResponse {
+  rundownId: string;
+  rundownName: string;
+  releaseVersion: number;
+  compareToVersion: number | null;
+  summary: {
+    totalFiles: number;
+    downloadCount: number;
+    renameOnlyCount: number;
+    unchangedCount: number;
+    downloadBytes: number;
+  };
+  files: StageReleaseMediaPackEntry[];
+  renameScripts: {
+    sh: string;
+    bat: string;
+  };
 }
 
 export type SyncDiffField = 'name' | 'durationMin' | 'participantCns';
@@ -486,7 +658,14 @@ export interface StageScreenShareInfo { enabled: boolean; token: string }
 // 现场大屏公开端点（白名单：无 contact/note/attachments）
 export interface PublicScreenParticipant { cn: string }
 export interface PublicScreenItem { id: string; name: string; durationMin: number; participants: PublicScreenParticipant[] }
-export interface PublicScreenRundown { name: string; startAt: string; items: PublicScreenItem[]; execution: StageExecution }
+export interface PublicScreenRundown {
+  name: string;
+  startAt: string;
+  releaseVersion?: number | null;
+  publishedAt?: string | null;
+  items: PublicScreenItem[];
+  execution: StageExecution;
+}
 export interface PublicScreenAnnouncement { id: string; title: string; content: string; publishedAt: string }
 export interface PublicRundownScreenResponse {
   projectName: string; now: string;
