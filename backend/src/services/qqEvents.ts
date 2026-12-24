@@ -11,6 +11,7 @@ import { clearQqIntake, handleQqIntake, hasQqIntake } from './qqIntake';
 import { qqControlText, serializeQqMessage, type QqMessage } from './qqContext';
 import { beginQqFinance, handleQqFinance, hasQqFinance } from './qqFinance';
 import { clearQqMaterials, handleQqMaterials, hasQqMaterials } from './qqMaterials';
+import { clearQqStageDeliverable, handleQqStageDeliverable } from './qqStageDeliverable';
 import { qqHelpMenu, qqHelpReply } from './qqHelp';
 
 /**
@@ -170,6 +171,7 @@ async function handleC2CMessage(d: C2CMessagePayload): Promise<void> {
   if (content === '开始导出' || content === '结束导出' || content === '取消导出') {
     clearQqIntake(d);
     await clearQqMaterials(d);
+    clearQqStageDeliverable(d);
     await handleC2cCollectMarker(content, openid, d.id);
     return;
   }
@@ -179,6 +181,7 @@ async function handleC2CMessage(d: C2CMessagePayload): Promise<void> {
     if (code) {
       clearQqIntake(d);
       await clearQqMaterials(d);
+      clearQqStageDeliverable(d);
       const bind = await consumeBindCode(code, 'user');
       if (!bind?.userId) {
         if (d.id) await sendC2CMessage(openid, INVALID_BIND_HINT, { msgId: d.id });
@@ -200,8 +203,15 @@ async function handleC2CMessage(d: C2CMessagePayload): Promise<void> {
       return;
     }
   }
+  if (await handleQqStageDeliverable(d)) {
+    clearQqIntake(d);
+    await clearQqMaterials(d);
+    cancelCollect(openid);
+    return;
+  }
   if (await handleQqMaterials(d)) {
     clearQqIntake(d);
+    clearQqStageDeliverable(d);
     cancelCollect(openid);
     return;
   }

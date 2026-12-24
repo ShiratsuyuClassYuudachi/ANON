@@ -10,6 +10,8 @@ import { Resource } from '../models/Resource';
 import { ResourceType } from '../models/ResourceType';
 import { ResourceVersion } from '../models/ResourceVersion';
 import { StageAuditionMedia } from '../models/StageAuditionMedia';
+import { StageDeliverable } from '../models/StageDeliverable';
+import { StageRundown } from '../models/StageRundown';
 import { StageSignup } from '../models/StageSignup';
 import { canSeeMaterialResource, indexMaterialCategories } from '../services/materialVisibility';
 import { persistUploads, sendStoredFile } from '../services/storage';
@@ -72,6 +74,44 @@ filesRouter.get(
             (id) => String(id) === req.userId,
           );
           if (!allowed) throw new AppError(403, 'forbidden', '没有权限访问该试演视频');
+        }
+      }
+      const inline = req.query.inline === '1';
+      await sendStoredFile(
+        res,
+        doc.path,
+        inline ? undefined : doc.filename,
+        inline ? { rangeHeader: req.headers.range, mime: doc.mime } : undefined,
+      );
+      return;
+    }
+    if (doc.purpose === 'stage_deliverable') {
+      if (!req.user!.isSuperAdmin) {
+        const member = doc.projectId
+          ? await Membership.findOne({ projectId: doc.projectId, userId: req.userId, ...ACTIVE_MEMBERSHIP_FILTER }).lean()
+          : null;
+        if (!member) throw new AppError(403, 'forbidden', '没有权限访问该正式交付件');
+        const project = await Project.findById(doc.projectId).lean();
+        const rolePerms = new Set(project?.roles.find((r) => r.name === member.roleName)?.permissions ?? []);
+        const isStageAdmin = rolePerms.has('project:manage') || rolePerms.has('tools:manage');
+        if (!isStageAdmin) {
+          const deliv = await StageDeliverable.findOne({ 'versions.fileId': doc._id }).lean();
+          const signupId = deliv?.signupId ?? doc.ownerEntityId;
+          const signup = signupId ? await StageSignup.findById(signupId, { assignments: 1 }).lean() : null;
+          const isBatchManager = Boolean(
+            signup?.assignments?.managerUserIds?.some((id) => String(id) === req.userId),
+          );
+          const isConsole = doc.projectId
+            ? Boolean(
+                await StageRundown.exists({
+                  projectId: doc.projectId,
+                  'postAssignments.consoleUserIds': req.userId,
+                }),
+              )
+            : false;
+          if (!isBatchManager && !isConsole) {
+            throw new AppError(403, 'forbidden', '没有权限访问该正式交付件');
+          }
         }
       }
       const inline = req.query.inline === '1';

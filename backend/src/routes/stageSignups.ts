@@ -2,10 +2,12 @@ import { Router } from 'express';
 import { Types } from 'mongoose';
 import { authRequired, rejectApiKey } from '../middleware/auth';
 import { loadMembership } from '../middleware/projectAccess';
-import { File } from '../models/File';
+import { fixFilename, materialUpload } from '../middleware/upload';
+import { File, type FileDoc } from '../models/File';
 import { ACTIVE_MEMBERSHIP_FILTER, Membership } from '../models/Membership';
 import { Project } from '../models/Project';
 import { StageAuditionMedia } from '../models/StageAuditionMedia';
+import { StageDeliverable, type StageDeliverableKind } from '../models/StageDeliverable';
 import { StagePublicToken } from '../models/StagePublicToken';
 import { StageRundown } from '../models/StageRundown';
 import { StageSignup, type StageDecisionAction, type StageSignupDoc } from '../models/StageSignup';
@@ -13,10 +15,30 @@ import { StageSubmissionReceipt } from '../models/StageSubmissionReceipt';
 import { StageSyncProposal } from '../models/StageSyncProposal';
 import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { logActivity } from '../services/activity';
-import { abortUploadsByToken } from '../services/chunkUploads';
+import {
+  abortUploadsByToken,
+  computeFileSha256,
+  resolveStageDeliverableMime,
+  stageDeliverableMaxBytes,
+} from '../services/chunkUploads';
+import {
+  addDeliverableCandidateVersion,
+  adoptDeliverableVersion,
+  buildDeliverableReminders,
+  checkDeliverableVersion,
+  closeDeliverablesForItem,
+  deleteDeliverablesForItems,
+  DuplicateDeliverableFileError,
+  ensureDefaultDeliverablesForApprovedItem,
+  issueDeliverableToken,
+  normalizeProductionSpec,
+  resolveDeliverableAccess,
+  revokeDeliverableTokens,
+  serializeDeliverableList,
+} from '../services/stageDeliverables';
 import { assertNotRunning, rundownJson as formatRundownJson } from '../services/stageRundowns';
 import { applyStageSync, previewStageSync } from '../services/stageSync';
-import { deleteStored } from '../services/storage';
+import { deleteStored, persistUploads } from '../services/storage';
 import {
   createOrRotateBatchFormToken,
   issueItemReceiptToken,
@@ -212,6 +234,7 @@ stageSignupsRouter.delete(
       StagePublicToken.deleteMany({ signupId: doc._id }),
       StageSubmissionReceipt.deleteMany({ signupId: doc._id }),
     ]);
+    await deleteDeliverablesForItems(req.project!._id, doc._id);
     await doc.deleteOne();
     res.json({ ok: true });
   }),
@@ -470,6 +493,7 @@ stageSignupsRouter.delete(
       StageAuditionMedia.deleteMany({ signupId: doc._id, itemId: item._id }),
       StagePublicToken.deleteMany({ signupId: doc._id, itemId: item._id }),
     ]);
+    await deleteDeliverablesForItems(req.project!._id, doc._id, [item._id]);
     doc.items.pull({ _id: item._id });
     doc.rev = (doc.rev ?? 1) + 1;
     await doc.save();
@@ -507,6 +531,11 @@ stageSignupsRouter.patch(
     item.rev = (item.rev ?? 1) + 1;
     doc.rev = (doc.rev ?? 1) + 1;
     await doc.save();
+    if (status === 'approved' && !item.withdrawnAt) {
+      await ensureDefaultDeliverablesForApprovedItem(doc, item);
+    } else if (fromStatus === 'approved') {
+      await closeDeliverablesForItem(req.project!._id, doc._id, item._id);
+    }
     res.json({ signup: await serializeSignupDetail(doc, access) });
   }),
 );
@@ -620,6 +649,12 @@ stageSignupsRouter.post(
     item.rev = (item.rev ?? 1) + 1;
     doc.rev = (doc.rev ?? 1) + 1;
     await doc.save();
+
+    if (action === 'approve') {
+      await ensureDefaultDeliverablesForApprovedItem(doc, item);
+    } else if (action === 'revoke_approve' || action === 'withdraw') {
+      await closeDeliverablesForItem(req.project!._id, doc._id, item._id);
+    }
 
     logActivity({
       projectId: req.project!._id,
@@ -931,5 +966,439 @@ stageSignupsRouter.post(
     rundown.rev = (rundown.rev ?? 1) + 1;
     await rundown.save();
     res.json({ rundown: await rundownJson(rundown._id), warnings });
+  }),
+);
+
+// ---------- 正式交付件管理（A5） ----------
+
+const DELIVERABLE_KINDS: StageDeliverableKind[] = [
+  'audio_track',
+  'bg_video',
+  'lighting_cue',
+  'stage_plot',
+  'other',
+];
+
+async function loadDeliverable(projectId: Types.ObjectId, signupId: Types.ObjectId, itemId: Types.ObjectId, did: string) {
+  if (!Types.ObjectId.isValid(did)) throw new AppError(404, 'not_found', '正式交付项不存在');
+  const deliv = await StageDeliverable.findOne({ _id: did, projectId, signupId, signupItemId: itemId });
+  if (!deliv) throw new AppError(404, 'not_found', '正式交付项不存在');
+  return deliv;
+}
+
+stageSignupsRouter.get(
+  '/:sid/deliverables/reminders',
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = await resolveDeliverableAccess(req, doc);
+    if (!access.canManage && !access.isConsole) {
+      throw new AppError(403, 'forbidden', '仅本批次负责人、控台或舞台管理者可查看正式件催补清单');
+    }
+    const result = await buildDeliverableReminders(req.project!._id, doc);
+    res.json(result);
+  }),
+);
+
+stageSignupsRouter.patch(
+  '/:sid/items/:itemId/production-spec',
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const delivAccess = await resolveDeliverableAccess(req, doc);
+    if (!delivAccess.canManage && !delivAccess.isConsole) {
+      throw new AppError(403, 'forbidden', '仅本批次负责人、控台或舞台管理者可编辑演出规格');
+    }
+    const item = loadItem(doc, req.params.itemId);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    if (b.productionSpec !== undefined) {
+      item.productionSpec = normalizeProductionSpec(b.productionSpec as Record<string, unknown>);
+    }
+    if (b.authorizedQqOpenIds !== undefined) {
+      if (!delivAccess.canManage) {
+        throw new AppError(403, 'forbidden', '仅本批次负责人或舞台管理者可维护 QQ 授权交件人');
+      }
+      if (!Array.isArray(b.authorizedQqOpenIds)) {
+        throw new AppError(400, 'bad_request', 'authorizedQqOpenIds 须为数组');
+      }
+      item.authorizedQqOpenIds = [
+        ...new Set(b.authorizedQqOpenIds.map((x) => String(x ?? '').trim()).filter(Boolean)),
+      ].slice(0, 20);
+    }
+    item.rev = (item.rev ?? 1) + 1;
+    doc.rev = (doc.rev ?? 1) + 1;
+    await doc.save();
+    const access = resolveSignupAccess(req, doc);
+    res.json({
+      productionSpec: item.productionSpec,
+      authorizedQqOpenIds: delivAccess.canManage ? item.authorizedQqOpenIds ?? [] : [],
+      signup: await serializeSignupDetail(doc, access),
+    });
+  }),
+);
+
+stageSignupsRouter.get(
+  '/:sid/items/:itemId/deliverables',
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = await resolveDeliverableAccess(req, doc);
+    if (!access.canView) {
+      throw new AppError(403, 'forbidden', '仅本批次负责人、控台或舞台管理者可查看正式交付件');
+    }
+    const item = loadItem(doc, req.params.itemId);
+    const rows = await StageDeliverable.find({
+      projectId: req.project!._id,
+      signupId: doc._id,
+      signupItemId: item._id,
+    }).sort({ required: -1, createdAt: 1 });
+    res.json({
+      deliverables: await serializeDeliverableList(rows),
+      access,
+      productionSpec: item.productionSpec ?? {
+        cueStart: '',
+        fadeOut: '',
+        micCount: null,
+        entryDirection: '',
+        changeoverNote: '',
+      },
+      authorizedQqOpenIds: access.canManage ? item.authorizedQqOpenIds ?? [] : [],
+    });
+  }),
+);
+
+stageSignupsRouter.post(
+  '/:sid/items/:itemId/deliverables',
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = await resolveDeliverableAccess(req, doc);
+    if (!access.canManage) {
+      throw new AppError(403, 'forbidden', '仅本批次负责人或舞台管理者可新增交付项');
+    }
+    const item = loadItem(doc, req.params.itemId);
+    if (item.status !== 'approved' || item.withdrawnAt) {
+      throw new AppError(400, 'bad_request', '仅已录用且未退演的节目可新增正式交付项');
+    }
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const title = String(b.title ?? '').trim().slice(0, 80);
+    if (!title) throw new AppError(400, 'bad_request', '请填写交付项名称');
+    const kind = DELIVERABLE_KINDS.includes(b.kind as StageDeliverableKind)
+      ? (b.kind as StageDeliverableKind)
+      : 'other';
+    let dueAt: Date | null = null;
+    if (b.dueAt !== undefined && b.dueAt !== null && String(b.dueAt).trim() !== '') {
+      dueAt = parseTime(b.dueAt, '截止时间');
+    }
+    let assigneeUserId: Types.ObjectId | null = null;
+    if (b.assigneeUserId !== undefined && b.assigneeUserId !== null && String(b.assigneeUserId).trim() !== '') {
+      const uid = String(b.assigneeUserId).trim();
+      if (!Types.ObjectId.isValid(uid)) throw new AppError(400, 'bad_request', '负责人 ID 无效');
+      assigneeUserId = new Types.ObjectId(uid);
+      await assertValidProjectUsers(req.project!._id, [assigneeUserId]);
+    }
+    const created = await StageDeliverable.create({
+      projectId: req.project!._id,
+      signupId: doc._id,
+      signupItemId: item._id,
+      kind,
+      title,
+      required: b.required !== false,
+      assigneeUserId,
+      dueAt,
+      specNote: String(b.specNote ?? '').trim().slice(0, 500),
+      status: 'pending',
+      adoptedVersion: null,
+      adoptedBy: null,
+      adoptedAt: null,
+      waivedReason: '',
+      waivedBy: null,
+      waivedAt: null,
+      versions: [],
+      rev: 1,
+    });
+    const rows = await StageDeliverable.find({
+      projectId: req.project!._id,
+      signupId: doc._id,
+      signupItemId: item._id,
+    }).sort({ required: -1, createdAt: 1 });
+    const serialized = await serializeDeliverableList(rows);
+    res.status(201).json({
+      deliverable: serialized.find((x) => x.id === created._id.toString()) ?? null,
+      deliverables: serialized,
+    });
+  }),
+);
+
+stageSignupsRouter.patch(
+  '/:sid/items/:itemId/deliverables/:did',
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = await resolveDeliverableAccess(req, doc);
+    if (!access.canManage) {
+      throw new AppError(403, 'forbidden', '仅本批次负责人或舞台管理者可修改交付项');
+    }
+    const item = loadItem(doc, req.params.itemId);
+    const deliv = await loadDeliverable(req.project!._id, doc._id, item._id, req.params.did);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    if (b.title !== undefined) {
+      const title = String(b.title).trim().slice(0, 80);
+      if (!title) throw new AppError(400, 'bad_request', '交付项名称不能为空');
+      deliv.title = title;
+    }
+    if (b.kind !== undefined && DELIVERABLE_KINDS.includes(b.kind as StageDeliverableKind)) {
+      deliv.kind = b.kind as StageDeliverableKind;
+    }
+    if (b.required !== undefined) deliv.required = b.required === true;
+    if (b.specNote !== undefined) deliv.specNote = String(b.specNote).trim().slice(0, 500);
+    if (b.dueAt !== undefined) {
+      if (b.dueAt === null || String(b.dueAt).trim() === '') deliv.dueAt = null;
+      else deliv.dueAt = parseTime(b.dueAt, '截止时间');
+    }
+    if (b.assigneeUserId !== undefined) {
+      if (b.assigneeUserId === null || String(b.assigneeUserId).trim() === '') {
+        deliv.assigneeUserId = null;
+      } else {
+        const uid = String(b.assigneeUserId).trim();
+        if (!Types.ObjectId.isValid(uid)) throw new AppError(400, 'bad_request', '负责人 ID 无效');
+        const oid = new Types.ObjectId(uid);
+        await assertValidProjectUsers(req.project!._id, [oid]);
+        deliv.assigneeUserId = oid;
+      }
+    }
+    deliv.rev = (deliv.rev ?? 1) + 1;
+    await deliv.save();
+    const rows = await StageDeliverable.find({
+      projectId: req.project!._id,
+      signupId: doc._id,
+      signupItemId: item._id,
+    }).sort({ required: -1, createdAt: 1 });
+    const serialized = await serializeDeliverableList(rows);
+    res.json({
+      deliverable: serialized.find((x) => x.id === deliv._id.toString()) ?? null,
+      deliverables: serialized,
+    });
+  }),
+);
+
+stageSignupsRouter.post(
+  '/:sid/items/:itemId/deliverables/:did/versions',
+  materialUpload.single('file'),
+  ah(async (req, res) => {
+    const uploaded = req.file;
+    let fileDoc: FileDoc | null = null;
+    let persisted = false;
+    try {
+      const doc = await loadSignup(req.params.sid, req.project!._id);
+      const access = await resolveDeliverableAccess(req, doc);
+      if (!access.canManage && !access.isConsole) {
+        throw new AppError(403, 'forbidden', '仅本批次负责人、控台或舞台管理者可上传正式件候选版');
+      }
+      const item = loadItem(doc, req.params.itemId);
+      const deliv = await loadDeliverable(req.project!._id, doc._id, item._id, req.params.did);
+      if (deliv.status === 'closed') {
+        throw new AppError(410, 'deliverable_closed', '该节目已退演或撤销录用，不再接收正式件');
+      }
+      if (deliv.status === 'waived') {
+        throw new AppError(409, 'deliverable_waived', '该交付项已标记免交，如需接收请先取消免交');
+      }
+      if (!uploaded) throw new AppError(400, 'bad_request', '请上传正式交付文件');
+      const maxBytes = stageDeliverableMaxBytes();
+      if (uploaded.size <= 0 || uploaded.size > maxBytes) {
+        throw new AppError(
+          400,
+          'file_too_large',
+          `文件大小须在 1 字节至 ${Math.round(maxBytes / 1024 / 1024)} MB 之间`,
+        );
+      }
+      const originalName = fixFilename(uploaded.originalname);
+      const normalizedMime = resolveStageDeliverableMime(originalName, uploaded.mimetype);
+      uploaded.mimetype = normalizedMime;
+      const sha256 = await computeFileSha256(uploaded.path);
+      const allowDuplicate = req.body?.allowDuplicate === true || req.body?.allowDuplicate === 'true';
+      if (sha256 && !allowDuplicate) {
+        const dup = (deliv.versions ?? []).find((v) => v.sha256 && v.sha256 === sha256);
+        if (dup) {
+          throw new DuplicateDeliverableFileError(dup.version, dup.filename);
+        }
+      }
+      const [created] = await persistUploads([uploaded], req.project!._id, req.userId!, {
+        purpose: 'stage_deliverable',
+        ownerEntityId: doc._id,
+        sourceType: 'member',
+        uploaderLabel: req.user!.name,
+        sha256,
+      });
+      persisted = true;
+      fileDoc = created;
+      const durationSec =
+        req.body?.durationSec !== undefined && String(req.body.durationSec).trim() !== ''
+          ? Number(req.body.durationSec)
+          : null;
+      const version = await addDeliverableCandidateVersion({
+        deliverable: deliv,
+        fileId: fileDoc._id,
+        filename: fileDoc.filename,
+        mime: fileDoc.mime,
+        size: fileDoc.size,
+        sha256,
+        source: 'member',
+        submittedByUserId: req.userId!,
+        submittedByLabel: req.user!.name,
+        durationSec: durationSec !== null && Number.isFinite(durationSec) ? durationSec : null,
+        allowDuplicate,
+      });
+      const rows = await StageDeliverable.find({
+        projectId: req.project!._id,
+        signupId: doc._id,
+        signupItemId: item._id,
+      }).sort({ required: -1, createdAt: 1 });
+      const serialized = await serializeDeliverableList(rows);
+      res.status(201).json({
+        version,
+        deliverable: serialized.find((x) => x.id === deliv._id.toString()) ?? null,
+        deliverables: serialized,
+      });
+    } catch (err) {
+      if (uploaded && !persisted) {
+        await deleteStored(uploaded.path).catch(() => {});
+      }
+      if (fileDoc) {
+        await deleteStored(fileDoc.path).catch(() => {});
+        await File.deleteOne({ _id: fileDoc._id }).catch(() => {});
+      }
+      if (err instanceof DuplicateDeliverableFileError) {
+        res.status(409).json({
+          error: { code: err.code, message: err.message },
+          data: err.data,
+        });
+        return;
+      }
+      throw err;
+    }
+  }),
+);
+
+stageSignupsRouter.post(
+  '/:sid/items/:itemId/deliverables/:did/check',
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = await resolveDeliverableAccess(req, doc);
+    if (!access.canCheck) {
+      throw new AppError(403, 'forbidden', '仅控台或舞台管理者可记录试播核验结论');
+    }
+    const item = loadItem(doc, req.params.itemId);
+    const deliv = await loadDeliverable(req.project!._id, doc._id, item._id, req.params.did);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const checkStatus = b.checkStatus;
+    if (checkStatus !== 'passed' && checkStatus !== 'failed') {
+      throw new AppError(400, 'bad_request', 'checkStatus 须为 passed 或 failed');
+    }
+    const version = Number(b.version);
+    if (!Number.isInteger(version) || version < 1) {
+      throw new AppError(400, 'bad_request', '版本号无效');
+    }
+    await checkDeliverableVersion({
+      deliverable: deliv,
+      version,
+      checkStatus,
+      checkNote: String(b.checkNote ?? ''),
+      checkedBy: req.userId!,
+      durationSec: b.durationSec !== undefined && b.durationSec !== null ? Number(b.durationSec) : null,
+    });
+    const rows = await StageDeliverable.find({
+      projectId: req.project!._id,
+      signupId: doc._id,
+      signupItemId: item._id,
+    }).sort({ required: -1, createdAt: 1 });
+    const serialized = await serializeDeliverableList(rows);
+    res.json({
+      deliverable: serialized.find((x) => x.id === deliv._id.toString()) ?? null,
+      deliverables: serialized,
+    });
+  }),
+);
+
+stageSignupsRouter.post(
+  '/:sid/items/:itemId/deliverables/:did/adopt',
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = await resolveDeliverableAccess(req, doc);
+    if (!access.canAdopt) {
+      throw new AppError(403, 'forbidden', '仅舞台管理者可采纳正式版或标记免交');
+    }
+    const item = loadItem(doc, req.params.itemId);
+    const deliv = await loadDeliverable(req.project!._id, doc._id, item._id, req.params.did);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    await adoptDeliverableVersion({
+      deliverable: deliv,
+      userId: req.userId!,
+      version: b.version !== undefined ? Number(b.version) : undefined,
+      waive: b.waive === true,
+      unwaive: b.unwaive === true,
+      reason: b.reason !== undefined ? String(b.reason) : '',
+    });
+    const rows = await StageDeliverable.find({
+      projectId: req.project!._id,
+      signupId: doc._id,
+      signupItemId: item._id,
+    }).sort({ required: -1, createdAt: 1 });
+    const serialized = await serializeDeliverableList(rows);
+    res.json({
+      deliverable: serialized.find((x) => x.id === deliv._id.toString()) ?? null,
+      deliverables: serialized,
+    });
+  }),
+);
+
+stageSignupsRouter.post(
+  '/:sid/items/:itemId/deliverables/:did/token',
+  rejectApiKey,
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = await resolveDeliverableAccess(req, doc);
+    if (!access.canManage) {
+      throw new AppError(403, 'forbidden', '仅本批次负责人或舞台管理者可签发补交链接');
+    }
+    const item = loadItem(doc, req.params.itemId);
+    const deliv = await loadDeliverable(req.project!._id, doc._id, item._id, req.params.did);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const { rawToken, tokenDoc } = await issueDeliverableToken({
+      deliverable: deliv,
+      createdBy: req.userId!,
+      maxUploads: b.maxUploads !== undefined ? Number(b.maxUploads) : undefined,
+      expiresInDays: b.expiresInDays !== undefined ? Number(b.expiresInDays) : undefined,
+    });
+    const rows = await StageDeliverable.find({
+      projectId: req.project!._id,
+      signupId: doc._id,
+      signupItemId: item._id,
+    }).sort({ required: -1, createdAt: 1 });
+    const serialized = await serializeDeliverableList(rows);
+    res.status(201).json({
+      token: rawToken,
+      expiresAt: tokenDoc.expiresAt,
+      maxUploads: tokenDoc.maxUploads,
+      usedUploads: tokenDoc.usedUploads,
+      deliverable: serialized.find((x) => x.id === deliv._id.toString()) ?? null,
+      deliverables: serialized,
+    });
+  }),
+);
+
+stageSignupsRouter.delete(
+  '/:sid/items/:itemId/deliverables/:did/token',
+  rejectApiKey,
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = await resolveDeliverableAccess(req, doc);
+    if (!access.canManage) {
+      throw new AppError(403, 'forbidden', '仅本批次负责人或舞台管理者可吊销补交链接');
+    }
+    const item = loadItem(doc, req.params.itemId);
+    const deliv = await loadDeliverable(req.project!._id, doc._id, item._id, req.params.did);
+    await revokeDeliverableTokens(deliv._id);
+    const rows = await StageDeliverable.find({
+      projectId: req.project!._id,
+      signupId: doc._id,
+      signupItemId: item._id,
+    }).sort({ required: -1, createdAt: 1 });
+    res.json({ ok: true, deliverables: await serializeDeliverableList(rows) });
   }),
 );

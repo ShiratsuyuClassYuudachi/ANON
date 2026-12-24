@@ -238,7 +238,7 @@ export default function SignupGridView({
   const nameOrCodeAriaSort =
     sortKey === 'code' || sortKey === 'name' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined;
 
-  const minWidth = canSeeReviews ? 1236 : 1164;
+  const minWidth = canSeeReviews ? 1276 : 1204;
 
   return (
     <div className="space-y-1.5">
@@ -264,7 +264,7 @@ export default function SignupGridView({
             <col style={{ width: '248px' }} />
             <col style={{ width: '80px' }} />
             <col style={{ width: '76px' }} />
-            <col style={{ width: '206px' }} />
+            <col style={{ width: '246px' }} />
             <col style={{ width: '76px' }} />
             <col style={{ width: '156px' }} />
             {canSeeReviews && <col style={{ width: '72px' }} />}
@@ -369,7 +369,7 @@ export default function SignupGridView({
                     {renderEditableCell(it, rowIdx, 'durationMin', `${it.durationMin} 分`, 'whitespace-nowrap')}
                   </td>
                   <td className="border-b px-3 py-2">
-                    <div className="flex flex-nowrap items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1">
                       <Badge variant={dec.variant} className="shrink-0 whitespace-nowrap">
                         {dec.label}
                       </Badge>
@@ -380,6 +380,25 @@ export default function SignupGridView({
                         <Badge variant="warning-soft" className="shrink-0 whitespace-nowrap">
                           待复核
                         </Badge>
+                      )}
+                      {it.status === 'approved' && !it.withdrawnAt && it.deliverableSummary && (
+                        it.deliverableSummary.failedCount > 0 ? (
+                          <Badge variant="destructive" className="shrink-0 whitespace-nowrap">
+                            正式件失败 {it.deliverableSummary.failedCount}
+                          </Badge>
+                        ) : it.deliverableSummary.state === 'ready' ? (
+                          <Badge variant="success" className="shrink-0 whitespace-nowrap">
+                            正式件齐
+                          </Badge>
+                        ) : it.deliverableSummary.missingCount > 0 ? (
+                          <Badge variant="warning-soft" className="shrink-0 whitespace-nowrap">
+                            缺正式件 {it.deliverableSummary.missingCount}
+                          </Badge>
+                        ) : it.deliverableSummary.pendingCheckCount > 0 ? (
+                          <Badge variant="secondary" className="shrink-0 whitespace-nowrap">
+                            待试播 {it.deliverableSummary.pendingCheckCount}
+                          </Badge>
+                        ) : null
                       )}
                       {it.syncSummary?.state === 'diff_pending' && (
                         <Badge variant="warning-soft" className="shrink-0 whitespace-nowrap">

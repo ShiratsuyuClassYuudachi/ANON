@@ -13,6 +13,8 @@ import {
   Plus,
   KeyRound,
   Link2,
+  BellRing,
+  PackageCheck,
   Download,
   Play,
   Copy,
@@ -73,6 +75,8 @@ import SignupReviewWorkbench from './SignupReviewWorkbench';
 import SignupTableImportDialog from './SignupTableImportDialog';
 import StageFormConfigDialog from './StageFormConfigDialog';
 import StageSyncPreviewDialog from './StageSyncPreviewDialog';
+import DeliverablesDrawer from './DeliverablesDrawer';
+import DeliverableRemindersDialog from './DeliverableRemindersDialog';
 import { computeSelectionSchedule, detectSelectionConflicts } from './stageConflicts';
 import { hhmm } from './rundownExport';
 
@@ -91,6 +95,7 @@ type FilterKey =
   | 'need_my_review'
   | 'needs_reapproval'
   | 'approved_unscheduled'
+  | 'deliverable_missing'
   | 'sync_diff'
   | 'waitlist'
   | 'approved'
@@ -105,6 +110,7 @@ const FILTER_OPTIONS: { key: FilterKey; label: string; alwaysShow?: boolean }[] 
   { key: 'needs_reapproval', label: '待复核' },
   { key: 'approved', label: '已录用', alwaysShow: true },
   { key: 'approved_unscheduled', label: '已录用未排' },
+  { key: 'deliverable_missing', label: '已录用缺正式件' },
   { key: 'sync_diff', label: '同步有差异' },
   { key: 'duplicate', label: '撞名', alwaysShow: true },
   { key: 'need_fix', label: '待补改' },
@@ -186,6 +192,14 @@ function matchesFilter(
   if (key === 'waitlist') return it.isWaitlist;
   if (key === 'approved') return it.status === 'approved' && !it.withdrawnAt;
   if (key === 'approved_unscheduled') return it.status === 'approved' && !it.withdrawnAt && (!it.syncSummary || it.syncSummary.state === 'unscheduled');
+  if (key === 'deliverable_missing') {
+    return (
+      it.status === 'approved' &&
+      !it.withdrawnAt &&
+      it.deliverableSummary !== undefined &&
+      it.deliverableSummary.state !== 'ready'
+    );
+  }
   if (key === 'sync_diff') return it.syncSummary?.state === 'diff_pending';
   if (key === 'duplicate') return duplicateIds.has(it.id);
   if (key === 'withdrawn') return !!it.withdrawnAt;
@@ -385,6 +399,8 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
   const scrollRestoredRef = useRef<string | null>(null);
 
   const [syncOpen, setSyncOpen] = useState(false);
+  const [remindersOpen, setRemindersOpen] = useState(false);
+  const [deliverablesTarget, setDeliverablesTarget] = useState<{ itemId: string; itemCode: string; itemName: string } | null>(null);
 
   const checkedStorageKey = selected ? `anon-signup-checked:${project.id}:${selected}` : null;
   const scrollStorageKey = selected ? `anon-signup-scroll:${project.id}:${selected}` : null;
@@ -618,6 +634,7 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
       need_my_review: 0,
       needs_reapproval: 0,
       approved_unscheduled: 0,
+      deliverable_missing: 0,
       sync_diff: 0,
       waitlist: 0,
       approved: 0,
@@ -885,13 +902,22 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
               </DropdownMenuContent>
             </DropdownMenu>
             {(access.canManageBatch || access.isStageAdmin) && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setSyncOpen(true)}
-              >
-                <Import className="size-4" /> 同步到流程单
-              </Button>
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setRemindersOpen(true)}
+                >
+                  <BellRing className="size-4" /> 催补正式件
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setSyncOpen(true)}
+                >
+                  <Import className="size-4" /> 同步到流程单
+                </Button>
+              </>
             )}
             {access.isStageAdmin && (
               <Button variant="outline" size="sm" onClick={() => setAccessOpen(true)}>
@@ -1091,6 +1117,25 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
                         {it.syncSummary?.state === 'synced' && (
                           <Badge variant="outline" className="shrink-0 whitespace-nowrap">已排</Badge>
                         )}
+                        {it.status === 'approved' && !it.withdrawnAt && it.deliverableSummary && (
+                          it.deliverableSummary.failedCount > 0 ? (
+                            <Badge variant="destructive" className="shrink-0 whitespace-nowrap">
+                              正式件失败 {it.deliverableSummary.failedCount}
+                            </Badge>
+                          ) : it.deliverableSummary.state === 'ready' ? (
+                            <Badge variant="success" className="shrink-0 whitespace-nowrap">
+                              正式件齐
+                            </Badge>
+                          ) : it.deliverableSummary.missingCount > 0 ? (
+                            <Badge variant="warning-soft" className="shrink-0 whitespace-nowrap">
+                              缺正式件 {it.deliverableSummary.missingCount}
+                            </Badge>
+                          ) : it.deliverableSummary.pendingCheckCount > 0 ? (
+                            <Badge variant="secondary" className="shrink-0 whitespace-nowrap">
+                              待试播 {it.deliverableSummary.pendingCheckCount}
+                            </Badge>
+                          ) : null
+                        )}
                         <span className="whitespace-nowrap tabular-nums text-muted-foreground">{it.durationMin} 分钟</span>
                         {it.programType && <span className="whitespace-nowrap text-muted-foreground">· {it.programType}</span>}
                       </div>
@@ -1168,9 +1213,42 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
 
                   <dl className="space-y-3 text-sm">
                     <div>
-                      <dt className="text-xs text-muted-foreground">正式件 / 排期</dt>
-                      <dd className="mt-0.5">
-                        {drawerItem.status === 'approved' && !drawerItem.withdrawnAt ? '正式件待收' : '未开放'} · 未排期
+                      <dt className="text-xs text-muted-foreground">正式交付件</dt>
+                      <dd className="mt-1 flex flex-wrap items-center gap-2">
+                        {drawerItem.status === 'approved' && !drawerItem.withdrawnAt ? (
+                          <>
+                            {drawerItem.deliverableSummary?.failedCount ? (
+                              <Badge variant="destructive">试播失败 {drawerItem.deliverableSummary.failedCount}</Badge>
+                            ) : drawerItem.deliverableSummary?.state === 'ready' ? (
+                              <Badge variant="success">正式件已齐</Badge>
+                            ) : drawerItem.deliverableSummary?.missingCount ? (
+                              <Badge variant="warning-soft">缺必交件 {drawerItem.deliverableSummary.missingCount}</Badge>
+                            ) : drawerItem.deliverableSummary?.pendingCheckCount ? (
+                              <Badge variant="secondary">待试播 {drawerItem.deliverableSummary.pendingCheckCount}</Badge>
+                            ) : (
+                              <Badge variant="outline">待收件</Badge>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2.5 text-xs"
+                              onClick={() =>
+                                setDeliverablesTarget({
+                                  itemId: drawerItem.id,
+                                  itemCode: drawerItem.code,
+                                  itemName: drawerItem.name,
+                                })
+                              }
+                            >
+                              <PackageCheck className="size-3.5" /> 正式件管理
+                            </Button>
+                          </>
+                        ) : (
+                          <span className="text-muted-foreground">
+                            {drawerItem.withdrawnAt ? '已退演（不再接收正式件）' : '录用后自动开放'}
+                          </span>
+                        )}
                       </dd>
                     </div>
                     <div>
@@ -1501,6 +1579,21 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
                       </Button>
                     </>
                   )}
+                  {drawerItem.status === 'approved' && !drawerItem.withdrawnAt && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        setDeliverablesTarget({
+                          itemId: drawerItem.id,
+                          itemCode: drawerItem.code,
+                          itemName: drawerItem.name,
+                        })
+                      }
+                    >
+                      <PackageCheck className="size-4" /> 正式件管理
+                    </Button>
+                  )}
                   {access.canManageBatch && (
                     <>
                       <Button
@@ -1777,6 +1870,30 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
           onSynced={() => void loadDetail(detail.id)}
           onNavigateToRundown={navigateToRundown}
         />
+
+        <DeliverableRemindersDialog
+          open={remindersOpen}
+          onOpenChange={setRemindersOpen}
+          projectId={project.id}
+          signupId={detail.id}
+          onOpenItemDeliverables={(itemId, itemCode, itemName) =>
+            setDeliverablesTarget({ itemId, itemCode, itemName })
+          }
+        />
+
+        {deliverablesTarget && (
+          <DeliverablesDrawer
+            open={!!deliverablesTarget}
+            onOpenChange={(o) => { if (!o) setDeliverablesTarget(null); }}
+            projectId={project.id}
+            signupId={detail.id}
+            itemId={deliverablesTarget.itemId}
+            itemCode={deliverablesTarget.itemCode}
+            itemName={deliverablesTarget.itemName}
+            members={members}
+            onChanged={() => void loadDetail(detail.id)}
+          />
+        )}
       </div>
     );
   }
