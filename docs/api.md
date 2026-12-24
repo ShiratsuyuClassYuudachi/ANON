@@ -1005,7 +1005,7 @@ interface WorkSheetData {
 
 ### GET /api/projects/:id/onsite（成员）
 
-现场模式聚合接口。响应 200：`{ now, myModules, emergency, contacts, incidents, rundowns, myPermissions }`——`myModules` 为指派给本人的模块（含 `myAssignee: { confirmedAt, checkedInAt, completedAt }`，state: current/upcoming/done）；`emergency` 为可见的紧急/重要公告（≤5 条）；`contacts` 为填写了联系方式的成员；`incidents` 按权限可见（work:manage 见全部，普通成员仅自己上报的）；`rundowns` 为舞台执行聚合（≤5 条：执行中的 Rundown 恒在列，未开始的仅取开始时间 ±24h 窗口内；元素 `{ id, name, status: 'idle'|'running', startAt, itemCount, currentIndex, currentItemId, currentItemName, currentPlannedStart, currentActualStart, shiftMin }`，idle 时 current* 全 null、shiftMin=0）；`myPermissions` 为本人权限点数组（前端据此显隐现场页「失物登记」等权限入口）。
+现场模式聚合接口。响应 200：`{ now, myModules, emergency, contacts, incidents, rundowns, publishedRundowns, myPermissions }`——`myModules` 为指派给本人的模块（含 `myAssignee: { confirmedAt, checkedInAt, completedAt }`，state: current/upcoming/done）；`emergency` 为可见的紧急/重要公告（≤5 条）；`contacts` 为填写了联系方式的成员；`incidents` 按权限可见（work:manage 见全部，普通成员仅自己上报的）；`rundowns` 为舞台执行聚合（≤5 条：执行中的 Rundown 恒在列，未开始的仅取开始时间 ±24h 窗口内；元素 `{ id, name, status: 'idle'|'running', startAt, itemCount, currentIndex, currentItemId, currentItemName, currentPlannedStart, currentActualStart, shiftMin }`，idle 时 current* 全 null、shiftMin=0）；`publishedRundowns` 为不受 ±24h 时间窗和执行态限制的全量流程单查表入口（≤30 条，含 `latestReleaseVersion`、`myPosts`、`canManage` 与双岗回执摘要 `ackSummary`）；`myPermissions` 为本人权限点数组（前端据此显隐现场页「失物登记」等权限入口）。
 
 ### 现场异常（incidents）
 
@@ -1154,8 +1154,10 @@ multipart/form-data，字段同 POST（均可选），另支持 `removeAttachmen
 - **GET /api/projects/:id/stage-rundowns/:rid/releases**：返回 `status === 'published'` 的定稿版本列表 `{ latestReleaseVersion, releases }`（倒序，绝不返回 `staging`）。
 - **POST /api/projects/:id/stage-rundowns/:rid/releases/preview**（`tools:manage`）：纯只读预检（可选 `{ basedOnReleaseVersion }` 回退预览），返回 `canPublish`、硬阻断 `blockers[]`（空单/退演撤销/缺必交正式件/文件缺失或未试播）、软警告 `warnings[]`（超批次时长/同演员换装不足/待处理同步差异）、结构化差异卡 `changes[]`、`suggestedNotifyPosts` 与 `affectedFollowingCount`。
 - **POST /api/projects/:id/stage-rundowns/:rid/releases**（`tools:manage`）：两阶段原子发布（`staging → published`），请求 `{ expectedRundownRev, clientOpId, releaseNote?, warningAck?, notifyPosts?, basedOnReleaseVersion? }`；同 `clientOpId` 幂等返回 `{ deduplicated: true, ... }`，过期返 `409 release_stale`，硬阻断返 `422 release_blocked`，未确认警告返 `422 warning_ack_required`。
-- **GET /api/projects/:id/stage-rundowns/:rid/releases/:ver?view=console|stagehand|public_summary**：`ver` 支持版本号或 `latest`。`console` 限控台/管理者，`stagehand` 限催场/控台/管理者（**不含 `fileId` 与下载直链**），`public_summary` 全项目成员可读；全部视图剔除联系方式、内部备注、评语与试演视频。
+- **GET /api/projects/:id/stage-rundowns/:rid/releases/:ver?view=console|stagehand|public_summary**：`ver` 支持版本号或 `latest`。`console` 限控台/管理者，`stagehand` 限催场/控台/管理者（**不含 `fileId` 与下载直链**），`public_summary` 全项目成员可读；全部视图剔除联系方式、内部备注、评语与试演视频，并附带 `ackSummary` 双岗回执汇总。
 - **GET /api/projects/:id/stage-rundowns/:rid/releases/:ver/media-pack?compareTo=**：限控台/管理者，按 `sha256` 对比基准版（默认上一版）标记 `download` / `rename_only` / `unchanged`，返回出场序命名 `packFilename` 及 0 字节重命名脚本 `renameScripts.{sh,bat}`。
+- **GET /api/projects/:id/stage-rundowns/:rid/releases/:ver/acks**（A7）：查询指定定稿（或 `latest`）的控台/催场双岗回执状态（`confirmed` / `pending` / `carried_over` 沿用上版 / `pending_previous` / `not_affected`）、`pendingPosts`、`myPosts`、`canProxyAck` 与脱敏催确认文案 `reminderText`。
+- **POST /api/projects/:id/stage-rundowns/:rid/releases/:ver/acks**（A7，禁 API 密钥）：提交本人或代记岗位变更回执。请求 `{ post: 'console'|'stagehand', clientOpId, mode?: 'self'|'proxy', proxyChannel?: 'qq'|'intercom'|'onsite', actualResponderLabel?, note? }`。同一 `releaseId + post` 幂等计 1 次（首次 201，重放 200 `deduplicated: true` 不覆盖原确认时间）；`mode='proxy'` 限舞台管理者且必填渠道与回复人姓名；若该岗位存在更新的受影响定稿版本，返回 `409 release_superseded` 并附带最新版本号与差异卡，绝不消除新版待确认提醒；全程不触碰 `execution`/`actuals`。
 
 > **文件保护与流程单防误删**：被已发布/已归档定稿引用的 `File` 记录与存储对象在删除附件或报名正式件时自动跳过物理删除；存在已发布定稿的流程单调用 `DELETE /:rid` 返回 `409 has_published_releases`。
 

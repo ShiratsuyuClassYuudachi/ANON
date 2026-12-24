@@ -5870,7 +5870,7 @@ paths:
     get:
       tags: [ 现场任务单 ]
       summary: 现场模式聚合
-      description: 现场模式聚合接口（项目成员）。myModules 为指派给本人的模块（含本人确认/签到/完成状态与 state 流转）；emergency 为可见的紧急/重要公告（≤5 条）；contacts 为填写了联系方式的成员；incidents 按权限可见（work:manage 见全部，普通成员仅自己上报的）；rundowns 为舞台执行聚合（≤5 条，执行中的 Rundown 恒在列，未开始的仅取开始时间 ±24h 窗口内）；myPermissions 为本人权限点数组（前端据此显隐现场页权限入口）。
+      description: 现场模式聚合接口（项目成员）。myModules 为指派给本人的模块（含本人确认/签到/完成状态与 state 流转）；emergency 为可见的紧急/重要公告（≤5 条）；contacts 为填写了联系方式的成员；incidents 按权限可见（work:manage 见全部，普通成员仅自己上报的）；rundowns 为舞台执行聚合（≤5 条，执行中的 Rundown 恒在列，未开始的仅取开始时间 ±24h 窗口内）；publishedRundowns 为不受 ±24h 时间窗与执行态限制的全量流程单定稿查表入口（含最新定稿版本与双岗回执状态摘要）；myPermissions 为本人权限点数组（前端据此显隐现场页权限入口）。
       parameters:
         - name: id
           in: path
@@ -5969,6 +5969,10 @@ paths:
                         currentPlannedStart: { type: string, format: date-time, nullable: true }
                         currentActualStart: { type: string, format: date-time, nullable: true }
                         shiftMin: { type: integer, description: 整体偏移分钟数；idle 时为 0 }
+                  publishedRundowns:
+                    type: array
+                    description: 全量流程单现场定稿查表摘要（不受 ±24h 时间窗与执行态限制，含双岗回执状态）
+                    items: { $ref: "#/components/schemas/OnsiteStageLookupItem" }
                   myPermissions:
                     type: array
                     description: 本人权限点数组
@@ -6928,6 +6932,131 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-rundowns/{rid}/releases/{ver}/acks:
+    get:
+      tags: [舞台 Rundown]
+      summary: 查询指定定稿版本的双岗变更回执状态
+      description: ver 可为整数或 latest。返回控台/催场双岗状态（confirmed / pending / carried_over / pending_previous / not_affected）、待确认岗位列表、当前用户所属岗位与脱敏催确认文案。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: rid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: ver
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 双岗回执汇总
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StageReleaseAcksResponse' }
+        '404':
+          description: 定稿不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    post:
+      tags: [舞台 Rundown]
+      summary: 提交控台/催场岗位变更回执（支持本人确认与管理者代记，禁 API 密钥）
+      description: 同一 releaseId + post 幂等计 1 次（首次 201，重放 200 deduplicated=true 且不覆盖原确认时间）。若该岗位存在更新的受影响定稿版本，拒绝旧版回执并返回 409 release_superseded 与最新差异卡。全程不触碰 execution/actuals。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: rid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: ver
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [post, clientOpId]
+              properties:
+                post:
+                  type: string
+                  enum: [console, stagehand]
+                clientOpId: { type: string }
+                mode:
+                  type: string
+                  enum: [self, proxy]
+                  default: self
+                proxyChannel:
+                  type: string
+                  enum: [qq, intercom, onsite]
+                  description: mode=proxy 时必填
+                actualResponderLabel:
+                  type: string
+                  description: mode=proxy 时必填（实际回复人姓名）
+                note: { type: string }
+      responses:
+        '200':
+          description: 幂等重放，返回既有回执与最新双岗摘要
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deduplicated, ack, ackSummary]
+                properties:
+                  deduplicated: { type: boolean }
+                  ack: { $ref: '#/components/schemas/StageReleaseAckRecord' }
+                  ackSummary: { $ref: '#/components/schemas/StageReleaseAckSummary' }
+        '201':
+          description: 回执记录成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deduplicated, ack, ackSummary]
+                properties:
+                  deduplicated: { type: boolean }
+                  ack: { $ref: '#/components/schemas/StageReleaseAckRecord' }
+                  ackSummary: { $ref: '#/components/schemas/StageReleaseAckSummary' }
+        '400':
+          description: 参数缺失或该版本未影响此岗位（bad_request / post_not_affected）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无该岗位权限、非管理者代记或禁用 API 密钥（forbidden / api_key_forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 定稿不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 旧版回执已过期被拦截（release_superseded，附带最新版本号与差异卡）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { $ref: '#/components/schemas/Error' }
+                  latestReleaseVersion: { type: integer }
+                  latestAffectedVersion: { type: integer }
+                  latestReleaseNote: { type: string }
+                  latestChanges:
+                    type: array
+                    items: { type: object }
+                  latestAffectedChanges:
+                    type: array
+                    items: { type: object }
   /api/projects/{id}/stage-rundowns/{rid}/releases/{ver}/media-pack:
     get:
       tags: [舞台 Rundown]
@@ -12901,6 +13030,82 @@ components:
         items:
           type: array
           items: { type: object }
+        ackSummary: { $ref: '#/components/schemas/StageReleaseAckSummary' }
+
+    StageReleaseAckRecord:
+      type: object
+      required: [id, releaseId, releaseVersion, post, confirmedBy, confirmedByName, confirmedAt, mode]
+      properties:
+        id: { type: string }
+        releaseId: { type: string }
+        releaseVersion: { type: integer }
+        post:
+          type: string
+          enum: [console, stagehand]
+        confirmedBy: { type: string }
+        confirmedByName: { type: string }
+        confirmedAt: { type: string, format: date-time }
+        mode:
+          type: string
+          enum: [self, proxy]
+        proxyChannel: { type: string }
+        actualResponderLabel: { type: string }
+        note: { type: string }
+
+    StageReleaseAckSummary:
+      type: object
+      required: [releaseVersion, latestReleaseVersion, posts, pendingPosts, myPosts, canProxyAck, reminderText]
+      properties:
+        releaseVersion: { type: integer }
+        latestReleaseVersion: { type: integer }
+        posts: { type: object }
+        pendingPosts:
+          type: array
+          items: { type: string }
+        myPosts:
+          type: array
+          items: { type: string }
+        canProxyAck: { type: boolean }
+        reminderText: { type: string }
+
+    StageReleaseAcksResponse:
+      type: object
+      required: [rundownId, releaseId, releaseVersion, latestReleaseVersion, postAssignments, ackSummary]
+      properties:
+        rundownId: { type: string }
+        releaseId: { type: string }
+        releaseVersion: { type: integer }
+        latestReleaseVersion: { type: integer }
+        postAssignments: { type: object }
+        ackSummary: { $ref: '#/components/schemas/StageReleaseAckSummary' }
+
+    OnsiteStageLookupItem:
+      type: object
+      required: [id, name, startAt, itemCount, executionStatus, latestReleaseVersion, myPosts, canManage]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        startAt: { type: string, format: date-time }
+        itemCount: { type: integer }
+        executionStatus:
+          type: string
+          enum: [idle, running, finished]
+        latestReleaseId: { type: string, nullable: true }
+        latestReleaseVersion: { type: integer }
+        latestPublishedAt: { type: string, format: date-time, nullable: true }
+        latestReleaseNote: { type: string }
+        latestChangeCount: { type: integer }
+        notifyPosts:
+          type: array
+          items: { type: string }
+        myPosts:
+          type: array
+          items: { type: string }
+        canManage: { type: boolean }
+        ackSummary:
+          nullable: true
+          allOf:
+            - { $ref: '#/components/schemas/StageReleaseAckSummary' }
 
     StageReleaseMediaPackResponse:
       type: object
