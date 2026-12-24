@@ -16,6 +16,7 @@ import { StageSignup, type IStageSignupItem, type StageSignupDoc } from '../mode
 import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { logActivity } from './activity';
 import { notify } from './notifications';
+import { buildReleaseAckSummary } from './stageReleaseAcks';
 import { previewStageSync } from './stageSync';
 import { AppError } from '../utils/errors';
 
@@ -955,7 +956,20 @@ export async function getStageReleaseView(params: {
   const { projectId, rundown, verParam, view, userId, isStageAdmin } = params;
   assertReleasePostAccess(rundown, userId, isStageAdmin, view);
   const doc = await resolvePublishedRelease(projectId, rundown, verParam);
-  const publisher = await User.findById(doc.publishedBy, { name: 1 }).lean();
+  const [publisher, ackSummary] = await Promise.all([
+    User.findById(doc.publishedBy, { name: 1 }).lean(),
+    buildReleaseAckSummary({
+      projectId,
+      rundown,
+      release: {
+        _id: doc._id,
+        releaseVersion: doc.releaseVersion,
+        notifyPosts: doc.notifyPosts ?? [],
+      },
+      userId,
+      isStageAdmin,
+    }),
+  ]);
 
   const items = (doc.items ?? []).map((it, idx) => {
     const prevIt = idx > 0 ? doc.items[idx - 1] : null;
@@ -1047,6 +1061,7 @@ export async function getStageReleaseView(params: {
     },
     view,
     items,
+    ackSummary,
   };
 }
 

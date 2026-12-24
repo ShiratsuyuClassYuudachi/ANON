@@ -12,6 +12,7 @@ import type {
   ScheduleItem,
 } from '../types';
 import { canSee, currentStageOf, currentUser, membersJson, nameOf, err } from './helpers';
+import { computeDemoAckSummary } from './handlers/stageRundowns';
 import type { Db, DbAnnouncement, DbProject, DbRisk } from './types';
 
 // 聚合规则 R1–R7：逻辑移植自后端源码（出处见各函数注释），按 demo store 现算，
@@ -459,5 +460,37 @@ export function buildOnsite(db: Db, p: DbProject, membershipRole: string | null,
       };
     });
 
-  return { now: now.toISOString(), myModules, emergency, contacts, incidents, rundowns, myPermissions: [...permissions] };
+  const isStageAdmin = permissions.has('project:manage') || permissions.has('tools:manage');
+  const publishedRundowns = db.stageRundowns
+    .filter((r) => r.projectId === p.id)
+    .sort((a, b) => a.startAt.localeCompare(b.startAt) || a.createdAt.localeCompare(b.createdAt))
+    .slice(0, 30)
+    .map((r) => {
+      const rels = (db.stageRundownReleases ?? [])
+        .filter((x) => x.rundownId === r.id && x.status === 'published')
+        .sort((a, b) => b.releaseVersion - a.releaseVersion);
+      const latest = (r.latestReleaseId ? rels.find((x) => x.id === r.latestReleaseId) : undefined) ?? rels[0] ?? null;
+      const pa = r.postAssignments ?? { consoleUserIds: [], stagehandUserIds: [] };
+      const myPosts: ('console' | 'stagehand')[] = [];
+      if (pa.consoleUserIds.includes(me)) myPosts.push('console');
+      if (pa.stagehandUserIds.includes(me)) myPosts.push('stagehand');
+      return {
+        id: r.id,
+        name: r.name,
+        startAt: r.startAt,
+        itemCount: r.items.length,
+        executionStatus: r.execution.status,
+        latestReleaseId: latest ? latest.id : null,
+        latestReleaseVersion: latest ? latest.releaseVersion : 0,
+        latestPublishedAt: latest ? latest.publishedAt : null,
+        latestReleaseNote: latest ? latest.releaseNote : '',
+        latestChangeCount: latest ? latest.changes.length : 0,
+        notifyPosts: latest ? latest.notifyPosts : [],
+        myPosts,
+        canManage: isStageAdmin,
+        ackSummary: latest ? computeDemoAckSummary(db, r, latest, me, isStageAdmin) : null,
+      };
+    });
+
+  return { now: now.toISOString(), myModules, emergency, contacts, incidents, rundowns, publishedRundowns, myPermissions: [...permissions] };
 }

@@ -35,6 +35,7 @@ import { RiskInstance } from '../models/RiskInstance';
 import { StageAuditionMedia } from '../models/StageAuditionMedia';
 import { StageDeliverable } from '../models/StageDeliverable';
 import { StagePublicToken } from '../models/StagePublicToken';
+import { StageReleaseAck } from '../models/StageReleaseAck';
 import { StageRundown } from '../models/StageRundown';
 import { StageRundownRelease } from '../models/StageRundownRelease';
 import { StageScreenShare } from '../models/StageScreenShare';
@@ -519,7 +520,7 @@ async function deleteDemoProject(projectId: Types.ObjectId) {
     AnnouncementConfirmation, Activity, Milestone, RiskInstance, DashboardPreference,
     Incident, PhysicalCategory, PhysicalItem, PhysicalItemLog, ProjectInvite, WeeklyReportLog,
     StageRundown, StageScreenShare, StageSignup, StageSignupImportPreview, StageSignupImportReceipt,
-    StagePublicToken, StageAuditionMedia, StageDeliverable, StageRundownRelease, StageSubmissionReceipt, StageSyncReceipt, StageSyncProposal, LostFoundItem, LostFoundShare,
+    StagePublicToken, StageAuditionMedia, StageDeliverable, StageRundownRelease, StageReleaseAck, StageSubmissionReceipt, StageSyncReceipt, StageSyncProposal, LostFoundItem, LostFoundShare,
     CustomTool, ApiKey,
   ];
   for (const m of projectScoped) await m.deleteMany({ projectId });

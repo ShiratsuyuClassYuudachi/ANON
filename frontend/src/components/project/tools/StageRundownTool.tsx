@@ -21,6 +21,7 @@ import {
   ArrowLeft,
   ClipboardCopy,
   Download,
+  Eye,
   GripVertical,
   Image,
   Link2,
@@ -72,6 +73,7 @@ import DeliverablesDrawer from './DeliverablesDrawer';
 import PostAssignmentsDialog from './PostAssignmentsDialog';
 import ReleasePublishDialog from './ReleasePublishDialog';
 import ConsoleMediaPackDialog from './ConsoleMediaPackDialog';
+import StageLookupView from './StageLookupView';
 import { computeExecution, type ExecComputed } from './rundownExecution';
 import { computeSchedule, copyRundownText, exportRundownImage, exportRundownText, hhmm, RUNDOWN_COLUMNS, scheduleEndLabel } from './rundownExport';
 
@@ -334,6 +336,7 @@ export default function StageRundownTool({ project, members = [], myPermissions 
   const [publishOpen, setPublishOpen] = useState(false);
   const [rollbackFromVersion, setRollbackFromVersion] = useState<number | null>(null);
   const [mediaPackOpen, setMediaPackOpen] = useState(false);
+  const [lookupMode, setLookupMode] = useState(false);
   const [deliverablesTarget, setDeliverablesTarget] = useState<{
     signupId: string;
     itemId: string;
@@ -427,7 +430,10 @@ export default function StageRundownTool({ project, members = [], myPermissions 
     }
   };
 
-  const openDetail = (rid: string) => setSelected(rid);
+  const openDetail = (rid: string, enterLookup = false) => {
+    setLookupMode(enterLookup);
+    setSelected(rid);
+  };
 
   const removeRundown = async () => {
     if (!deleteRundown) return;
@@ -494,6 +500,22 @@ export default function StageRundownTool({ project, members = [], myPermissions 
 
   // ---------- 详情视图 ----------
   if (selected && detail) {
+    if (lookupMode) {
+      const myPosts: ('console' | 'stagehand')[] = [];
+      if (user && detail.postAssignments?.consoleUserIds?.includes(user.id)) myPosts.push('console');
+      if (user && detail.postAssignments?.stagehandUserIds?.includes(user.id)) myPosts.push('stagehand');
+      return (
+        <StageLookupView
+          projectId={project.id}
+          rundownId={detail.id}
+          rundownName={detail.name}
+          canManage={canManage}
+          myPosts={myPosts}
+          backLabel="返回编排视图"
+          onBack={() => setLookupMode(false)}
+        />
+      );
+    }
     const scheduled = computeSchedule(detail.startAt, detail.items);
     // 与 scheduled 同算法同序，按下标配对执行态（now 驱动实时级联）
     const execList = computeExecution(detail.startAt, detail.items, detail.execution, now);
@@ -670,6 +692,9 @@ export default function StageRundownTool({ project, members = [], myPermissions 
                 <PackageCheck className="size-4" /> 播放包 / 分岗导出
               </Button>
             )}
+            <Button variant="outline" size="sm" onClick={() => setLookupMode(true)}>
+              <Eye className="size-4" /> 查看定稿
+            </Button>
             {canManage && (
               <Button variant="outline" size="sm" onClick={() => setScreenOpen(true)}>
                 <MonitorPlay className="size-4" /> 现场大屏
@@ -981,40 +1006,53 @@ export default function StageRundownTool({ project, members = [], myPermissions 
                   {fmtLocal(r.startAt, true)} ｜ {r.itemCount} 个节目 · 共 {r.totalDurationMin} 分钟
                 </p>
               </div>
-              {canManage && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`流程单操作 ${r.name}`}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <MoreHorizontal className="size-4" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setEditingRundown(r);
-                        setFormOpen(true);
-                      }}
-                    >
-                      编辑信息
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      className="text-destructive"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setDeleteRundown(r);
-                      }}
-                    >
-                      删除
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 px-2.5 text-xs"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openDetail(r.id, true);
+                  }}
+                >
+                  <Eye className="mr-1 size-3.5" /> 查看定稿
+                </Button>
+                {canManage && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`流程单操作 ${r.name}`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <MoreHorizontal className="size-4" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditingRundown(r);
+                          setFormOpen(true);
+                        }}
+                      >
+                        编辑信息
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        className="text-destructive"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeleteRundown(r);
+                        }}
+                      >
+                        删除
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
+              </div>
             </div>
           ))}
         </div>

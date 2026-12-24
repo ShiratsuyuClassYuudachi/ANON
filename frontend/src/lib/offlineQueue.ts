@@ -1,7 +1,8 @@
-import { api } from '@/api/client';
+import { api, getSessionId } from '@/api/client';
 
 export interface QueuedRequest {
   id: string;
+  sessionId?: string | null;
   url: string;
   body?: unknown;
   queuedAt: number;
@@ -34,8 +35,16 @@ export function enqueueOffline(url: string, body?: unknown): void {
     typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  queue.push({ id, url, body, queuedAt: Date.now() });
+  queue.push({ id, sessionId: getSessionId(), url, body, queuedAt: Date.now() });
   save(queue);
+}
+
+export function clearOfflineQueue(): void {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // 忽略异常
+  }
 }
 
 export function pendingCount(): number {
@@ -52,12 +61,18 @@ export async function flushQueue(): Promise<number> {
   if (flushing) return 0;
   flushing = true;
   try {
+    const sessionId = getSessionId();
     const queue = load();
     if (queue.length === 0) return 0;
+    if (!sessionId) {
+      save([]);
+      return 0;
+    }
     const remaining: QueuedRequest[] = [];
     let succeeded = 0;
     for (let i = 0; i < queue.length; i++) {
       const req = queue[i];
+      if (req.sessionId !== undefined && req.sessionId !== sessionId) continue;
       try {
         await api(req.url, { method: 'POST', body: req.body });
         succeeded++;
@@ -65,7 +80,7 @@ export async function flushQueue(): Promise<number> {
         // 失败保留待重试；若已断网，后续请求一并保留，不再逐个打
         remaining.push(req);
         if (isOfflineError(e)) {
-          remaining.push(...queue.slice(i + 1));
+          remaining.push(...queue.slice(i + 1).filter((r) => r.sessionId === undefined || r.sessionId === sessionId));
           break;
         }
       }

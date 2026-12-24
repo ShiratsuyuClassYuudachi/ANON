@@ -1,14 +1,85 @@
-import { currentUser, badRequest, bodyObj, err, form, formFiles, formStr, json, notFound, nowIso, requireProject, storeUpload, uid } from '../helpers';
+import { currentUser, badRequest, bodyObj, err, form, formFiles, formStr, json, myPermissions, notFound, nowIso, requireProject, storeUpload, uid } from '../helpers';
 import { def, type Route } from '../router';
 import type {
   Ctx,
   Db,
   DbScreenShare,
+  DbStageReleaseAck,
   DbStageRundown,
   DbStageRundownItem,
   DbStageRundownRelease,
   DbStageRundownReleaseItem,
 } from '../types';
+import type { StageReleaseAckSummary, StageReleasePost } from '../../types';
+
+const DEMO_POST_LABEL: Record<StageReleasePost, string> = { console: '控台岗', stagehand: '催场岗' };
+
+export function computeDemoAckSummary(
+  db: Db,
+  r: DbStageRundown,
+  release: DbStageRundownRelease,
+  userId: string,
+  isStageAdmin: boolean,
+): StageReleaseAckSummary {
+  const allPublished = (db.stageRundownReleases ?? [])
+    .filter((x) => x.rundownId === r.id && x.status === 'published')
+    .sort((a, b) => b.releaseVersion - a.releaseVersion);
+  const latestReleaseVersion = allPublished[0]?.releaseVersion ?? release.releaseVersion;
+  const acks = (db.stageReleaseAcks ?? []).filter((a) => a.rundownId === r.id);
+  const ackByKey = new Map<string, DbStageReleaseAck>();
+  for (const a of acks) ackByKey.set(`${a.releaseId}:${a.post}`, a);
+
+  const serAck = (a: DbStageReleaseAck) => ({
+    id: a.id,
+    releaseId: a.releaseId,
+    releaseVersion: a.releaseVersion,
+    post: a.post,
+    confirmedBy: a.confirmedBy,
+    confirmedByName: db.users.find((u) => u.id === a.confirmedBy)?.name ?? '未知用户',
+    confirmedAt: a.confirmedAt,
+    mode: a.mode,
+    proxyChannel: a.proxyChannel,
+    actualResponderLabel: a.actualResponderLabel,
+    note: a.note,
+  });
+
+  const posts = {} as StageReleaseAckSummary['posts'];
+  const pendingPosts: StageReleasePost[] = [];
+  for (const post of ['console', 'stagehand'] as StageReleasePost[]) {
+    const affectedInRelease = release.notifyPosts.includes(post);
+    if (affectedInRelease) {
+      const hit = ackByKey.get(`${release.id}:${post}`);
+      if (hit) {
+        posts[post] = { post, affectedInRelease: true, status: 'confirmed', effectiveVersion: release.releaseVersion, pendingVersion: null, ack: serAck(hit) };
+      } else {
+        pendingPosts.push(post);
+        posts[post] = { post, affectedInRelease: true, status: 'pending', effectiveVersion: null, pendingVersion: release.releaseVersion, ack: null };
+      }
+    } else {
+      const prevAffected = allPublished.find((x) => x.releaseVersion < release.releaseVersion && x.notifyPosts.includes(post));
+      if (!prevAffected) {
+        posts[post] = { post, affectedInRelease: false, status: 'not_affected', effectiveVersion: null, pendingVersion: null, ack: null };
+      } else {
+        const prevAck = ackByKey.get(`${prevAffected.id}:${post}`);
+        if (prevAck) {
+          posts[post] = { post, affectedInRelease: false, status: 'carried_over', effectiveVersion: prevAffected.releaseVersion, pendingVersion: null, ack: serAck(prevAck) };
+        } else {
+          pendingPosts.push(post);
+          posts[post] = { post, affectedInRelease: false, status: 'pending_previous', effectiveVersion: null, pendingVersion: prevAffected.releaseVersion, ack: null };
+        }
+      }
+    }
+  }
+  const pa = r.postAssignments ?? { consoleUserIds: [], stagehandUserIds: [] };
+  const myPosts: StageReleasePost[] = [];
+  if (pa.consoleUserIds.includes(userId)) myPosts.push('console');
+  if (pa.stagehandUserIds.includes(userId)) myPosts.push('stagehand');
+  const reminderText =
+    release.releaseVersion === latestReleaseVersion && pendingPosts.length > 0
+      ? `【${r.name} · 第 ${release.releaseVersion} 版定稿】尚有${pendingPosts.map((p) => DEMO_POST_LABEL[p]).join('、')}未确认变更，请打开 ANON 现场查表核对并确认。`
+      : '';
+  return { releaseVersion: release.releaseVersion, latestReleaseVersion, posts, pendingPosts, myPosts, canProxyAck: isStageAdmin, reminderText };
+}
 
 function itemJson(db: Db, it: DbStageRundownItem) {
   return {
@@ -655,6 +726,97 @@ export const stageRundownRoutes: Route[] = [
     return json({ deduplicated: false, release: demoRelSummary(ctx.db, created), latestReleaseVersion: nextVer }, 201);
   }),
 
+  def('GET', '/api/projects/:pid/stage-rundowns/:rid/releases/:ver/acks', async (ctx) => {
+    const { project, membership } = requireProject(ctx);
+    const r = findRundown(ctx);
+    const perms = myPermissions(ctx.db, project, membership);
+    const isStageAdmin = perms.has('project:manage') || perms.has('tools:manage');
+    const rels = (ctx.db.stageRundownReleases ?? []).filter((x) => x.rundownId === r.id && x.status === 'published').sort((a, b) => b.releaseVersion - a.releaseVersion);
+    const cur = ctx.params.ver === 'latest' ? rels[0] : rels.find((x) => x.releaseVersion === Number(ctx.params.ver));
+    if (!cur) throw notFound('未找到指定定稿版本');
+    const ackSummary = computeDemoAckSummary(ctx.db, r, cur, currentUser(ctx.db).id, isStageAdmin);
+    return json({
+      rundownId: r.id,
+      releaseId: cur.id,
+      releaseVersion: cur.releaseVersion,
+      latestReleaseVersion: rels[0].releaseVersion,
+      postAssignments: r.postAssignments ?? { consoleUserIds: [], stagehandUserIds: [] },
+      ackSummary,
+    });
+  }),
+
+  def('POST', '/api/projects/:pid/stage-rundowns/:rid/releases/:ver/acks', async (ctx) => {
+    const { project, membership } = requireProject(ctx);
+    const r = findRundown(ctx);
+    const me = currentUser(ctx.db);
+    const perms = myPermissions(ctx.db, project, membership);
+    const isStageAdmin = perms.has('project:manage') || perms.has('tools:manage');
+    const b = bodyObj(ctx);
+    const post = String(b.post ?? '') as StageReleasePost;
+    if (post !== 'console' && post !== 'stagehand') throw badRequest('post 须为 console 或 stagehand');
+    const clientOpId = String(b.clientOpId ?? '').trim();
+    if (!clientOpId) throw badRequest('缺少 clientOpId');
+    const mode = String(b.mode ?? 'self');
+    if (mode === 'proxy') {
+      if (!isStageAdmin) throw err(403, 'forbidden', '仅舞台管理者可代记岗位回执');
+      if (!['qq', 'intercom', 'onsite'].includes(String(b.proxyChannel ?? ''))) throw badRequest('代记回执须选择回复渠道');
+      if (!String(b.actualResponderLabel ?? '').trim()) throw badRequest('代记回执须填写实际回复人姓名');
+    } else if (!isStageAdmin) {
+      const pa = r.postAssignments ?? { consoleUserIds: [], stagehandUserIds: [] };
+      if ((post === 'console' && !pa.consoleUserIds.includes(me.id)) || (post === 'stagehand' && !pa.stagehandUserIds.includes(me.id))) {
+        throw err(403, 'forbidden', `仅${DEMO_POST_LABEL[post]}成员或舞台管理者可确认该岗位回执`);
+      }
+    }
+    const rels = (ctx.db.stageRundownReleases ?? []).filter((x) => x.rundownId === r.id && x.status === 'published').sort((a, b) => b.releaseVersion - a.releaseVersion);
+    const cur = ctx.params.ver === 'latest' ? rels[0] : rels.find((x) => x.releaseVersion === Number(ctx.params.ver));
+    if (!cur) throw notFound('未找到指定定稿版本');
+    const latestAffected = rels.find((x) => x.notifyPosts.includes(post));
+    if (latestAffected && cur.releaseVersion < latestAffected.releaseVersion) {
+      return json({
+        error: {
+          code: 'release_superseded',
+          message: `第 ${cur.releaseVersion} 版回执已过期，${DEMO_POST_LABEL[post]}存在更新的第 ${latestAffected.releaseVersion} 版定稿变更`,
+        },
+        latestReleaseVersion: rels[0].releaseVersion,
+        latestAffectedVersion: latestAffected.releaseVersion,
+        latestReleaseNote: rels[0].releaseNote,
+        latestChanges: rels[0].changes,
+        latestAffectedChanges: latestAffected.changes,
+      }, 409);
+    }
+    if (!cur.notifyPosts.includes(post)) throw err(400, 'post_not_affected', `第 ${cur.releaseVersion} 版未涉及${DEMO_POST_LABEL[post]}变更`);
+    if (!ctx.db.stageReleaseAcks) ctx.db.stageReleaseAcks = [];
+    const existing = ctx.db.stageReleaseAcks.find((a) => a.releaseId === cur.id && a.post === post);
+    if (existing) {
+      return json({
+        deduplicated: true,
+        ack: { ...existing, confirmedByName: ctx.db.users.find((u) => u.id === existing.confirmedBy)?.name ?? '未知用户' },
+        ackSummary: computeDemoAckSummary(ctx.db, r, cur, me.id, isStageAdmin),
+      });
+    }
+    const created: DbStageReleaseAck = {
+      id: `sra-${uid()}`,
+      projectId: r.projectId,
+      rundownId: r.id,
+      releaseId: cur.id,
+      releaseVersion: cur.releaseVersion,
+      post,
+      clientOpId,
+      confirmedBy: me.id,
+      confirmedAt: nowIso(),
+      mode: mode === 'proxy' ? 'proxy' : 'self',
+      proxyChannel: mode === 'proxy' ? String(b.proxyChannel) : '',
+      actualResponderLabel: mode === 'proxy' ? String(b.actualResponderLabel).trim() : '',
+      note: String(b.note ?? '').trim(),
+    };
+    ctx.db.stageReleaseAcks.push(created);
+    return json({
+      deduplicated: false,
+      ack: { ...created, confirmedByName: me.name },
+      ackSummary: computeDemoAckSummary(ctx.db, r, cur, me.id, isStageAdmin),
+    }, 201);
+  }),
+
   def('GET', '/api/projects/:pid/stage-rundowns/:rid/releases/:ver/media-pack', async (ctx) => {
     requireProject(ctx);
     const r = findRundown(ctx);
@@ -717,8 +879,10 @@ export const stageRundownRoutes: Route[] = [
   }),
 
   def('GET', '/api/projects/:pid/stage-rundowns/:rid/releases/:ver', async (ctx) => {
-    requireProject(ctx);
+    const { project, membership } = requireProject(ctx);
     const r = findRundown(ctx);
+    const perms = myPermissions(ctx.db, project, membership);
+    const isStageAdmin = perms.has('project:manage') || perms.has('tools:manage');
     const rels = (ctx.db.stageRundownReleases ?? []).filter((x) => x.rundownId === r.id && x.status === 'published');
     const cur = ctx.params.ver === 'latest'
       ? rels.sort((a, b) => b.releaseVersion - a.releaseVersion)[0]
@@ -747,6 +911,7 @@ export const stageRundownRoutes: Route[] = [
       },
       view,
       items,
+      ackSummary: computeDemoAckSummary(ctx.db, r, cur, currentUser(ctx.db).id, isStageAdmin),
     });
   }),
 

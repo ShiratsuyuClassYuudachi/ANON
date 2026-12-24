@@ -1,6 +1,62 @@
 const TOKEN_KEY = 'anon-token';
 const REFRESH_KEY = 'anon-refresh-token';
 const SESSION_KEY = 'anon-session-id';
+export const STAGE_CACHE_INDEX_KEY = 'anon-stage-cache-index';
+const SESSION_CACHE_PREFIXES = [
+  'anon-stage-release-cache:',
+  'anon-stage-pinned:',
+  'anon-mediapack-synced:',
+];
+const SESSION_FIXED_CACHE_KEYS = [
+  'anon-stage-ack-queue',
+  'anon-offline-queue',
+];
+
+/** 清理全部与当前登录态绑定的离线定稿缓存、固定行与待同步队列（兼容无 length/key 的测试存储） */
+export function clearSessionScopedCaches() {
+  try {
+    const rawIdx = localStorage.getItem(STAGE_CACHE_INDEX_KEY);
+    if (rawIdx) {
+      const keys = JSON.parse(rawIdx) as unknown;
+      if (Array.isArray(keys)) {
+        for (const k of keys) {
+          if (typeof k === 'string') localStorage.removeItem(k);
+        }
+      }
+    }
+  } catch {
+    // 忽略损坏索引
+  }
+  localStorage.removeItem(STAGE_CACHE_INDEX_KEY);
+  for (const k of SESSION_FIXED_CACHE_KEYS) {
+    localStorage.removeItem(k);
+  }
+  if (typeof localStorage.length === 'number' && typeof localStorage.key === 'function') {
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && SESSION_CACHE_PREFIXES.some((p) => k.startsWith(p))) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) localStorage.removeItem(k);
+  }
+}
+
+/** 登记带前缀缓存键到固定索引，确保退出/换号时可精确清理 */
+export function registerSessionCacheKey(key: string) {
+  try {
+    const raw = localStorage.getItem(STAGE_CACHE_INDEX_KEY);
+    const list = raw ? (JSON.parse(raw) as unknown) : [];
+    const set = new Set<string>(Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : []);
+    if (!set.has(key)) {
+      set.add(key);
+      localStorage.setItem(STAGE_CACHE_INDEX_KEY, JSON.stringify([...set]));
+    }
+  } catch {
+    // 忽略存储异常
+  }
+}
 
 const newSessionId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 
@@ -16,6 +72,7 @@ function storeTokens(token: string | null, refreshToken: string | null) {
 
 /** 登录/退出才切换会话标识；刷新令牌保留标识，避免旧请求影响新账号。 */
 export function setTokens(token: string | null, refreshToken?: string | null) {
+  clearSessionScopedCaches();
   storeTokens(token, refreshToken ?? null);
   if (token) localStorage.setItem(SESSION_KEY, newSessionId());
   else localStorage.removeItem(SESSION_KEY);

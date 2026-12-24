@@ -3,7 +3,7 @@ import { encryptWithPassphrase } from '../crypto';
 import type { Db, DbProject, DbStage, DbUser } from './types';
 
 /** 种子结构版本：变更时递增，旧会话数据自动作废重种，防 schema 漂移 */
-export const DB_VERSION = 17;
+export const DB_VERSION = 18;
 
 // 种子数据：全部日期相对构建时刻（new Date()）计算，保证演示站任何时候打开都「正在进行中」。
 
@@ -454,7 +454,7 @@ export async function buildSeed(): Promise<Db> {
       rev: 1,
       latestReleaseId: 'srr-01',
       latestReleaseVersion: 1,
-      postAssignments: { consoleUserIds: ['u-demo'], stagehandUserIds: ['u-04'] },
+      postAssignments: { consoleUserIds: ['u-demo', 'u-02'], stagehandUserIds: ['u-demo', 'u-03'] },
       items: [
         { id: 'sri-01', name: '开场舞《跃动晴空》', durationMin: 12, changeoverMin: 2, cueNote: '开场灯光全开', participants: [{ cn: '阿喵', contact: 'QQ 11001001' }, { cn: '露露', contact: '微信 lulu_dance' }], attachmentIds: [], note: '开场即满功率，音响推满', origin: null },
         {
@@ -736,6 +736,24 @@ export async function buildSeed(): Promise<Db> {
     },
   ];
 
+  const stageReleaseAcks: NonNullable<Db['stageReleaseAcks']> = [
+    {
+      id: 'sra-01',
+      projectId: 'p-demo',
+      rundownId: 'sr-01',
+      releaseId: 'srr-01',
+      releaseVersion: 1,
+      post: 'console',
+      clientOpId: 'demo-ack-op-1',
+      confirmedBy: 'u-demo',
+      confirmedAt: rel(-1, -4),
+      mode: 'self',
+      proxyChannel: '',
+      actualResponderLabel: '',
+      note: '已核对 S1 伴奏 v1 与开场舞起播提示',
+    },
+  ];
+
   const dashboardPreferences: Db['dashboardPreferences'] = [
     { userId: 'u-demo', projectId: 'p-demo', defaultView: 'project', collapsedCards: [], hiddenCards: [], scheduleRange: 7, cardOrder: [] },
   ];
@@ -824,6 +842,7 @@ export async function buildSeed(): Promise<Db> {
     stageDeliverables,
     stageDeliverableTokens,
     stageRundownReleases,
+    stageReleaseAcks,
     lostFoundItems,
     lostFoundShares,
     screenShares,
