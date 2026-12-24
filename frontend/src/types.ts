@@ -233,6 +233,22 @@ export interface OnsiteRundown {
   currentIndex: number | null; currentItemId: string | null; currentItemName: string | null;
   currentPlannedStart: string | null; currentActualStart: string | null; shiftMin: number;
 }
+export interface OnsiteStageLookupItem {
+  id: string;
+  name: string;
+  startAt: string;
+  itemCount: number;
+  executionStatus: StageExecutionStatus;
+  latestReleaseId: string | null;
+  latestReleaseVersion: number;
+  latestPublishedAt: string | null;
+  latestReleaseNote: string;
+  latestChangeCount: number;
+  notifyPosts: StageReleasePost[];
+  myPosts: StageReleasePost[];
+  canManage: boolean;
+  ackSummary: StageReleaseAckSummary | null;
+}
 export interface OnsiteData {
   now: string;
   myModules: OnsiteModule[];
@@ -240,6 +256,7 @@ export interface OnsiteData {
   contacts: OnsiteContact[];
   incidents: OnsiteIncident[];
   rundowns: OnsiteRundown[];
+  publishedRundowns?: OnsiteStageLookupItem[];
   myPermissions: string[];
 }
 
@@ -459,6 +476,69 @@ export interface StageReleaseViewItem {
   deliverableRequiredCount?: number;
 }
 
+export type StageReleaseAckMode = 'self' | 'proxy';
+export type StageReleaseProxyChannel = 'qq' | 'intercom' | 'onsite';
+export type StageReleasePostAckStatus =
+  | 'confirmed'
+  | 'pending'
+  | 'carried_over'
+  | 'pending_previous'
+  | 'not_affected';
+
+export interface StageReleaseAckRecord {
+  id: string;
+  releaseId: string;
+  releaseVersion: number;
+  post: StageReleasePost;
+  confirmedBy: string;
+  confirmedByName: string;
+  confirmedAt: string;
+  mode: StageReleaseAckMode;
+  proxyChannel: string;
+  actualResponderLabel: string;
+  note: string;
+}
+
+export interface StageReleasePostAckState {
+  post: StageReleasePost;
+  affectedInRelease: boolean;
+  status: StageReleasePostAckStatus;
+  effectiveVersion: number | null;
+  pendingVersion: number | null;
+  ack: StageReleaseAckRecord | null;
+}
+
+export interface StageReleaseAckSummary {
+  releaseVersion: number;
+  latestReleaseVersion: number;
+  posts: Record<StageReleasePost, StageReleasePostAckState>;
+  pendingPosts: StageReleasePost[];
+  myPosts: StageReleasePost[];
+  canProxyAck: boolean;
+  reminderText: string;
+}
+
+export interface StageReleaseAcksResponse {
+  rundownId: string;
+  releaseId: string;
+  releaseVersion: number;
+  latestReleaseVersion: number;
+  postAssignments: StagePostAssignments;
+  ackSummary: StageReleaseAckSummary;
+}
+
+export interface StageReleaseSupersededData {
+  rundownId?: string;
+  post?: StageReleasePost;
+  targetVersion?: number;
+  latestReleaseVersion: number;
+  latestAffectedVersion: number;
+  latestReleaseNote: string;
+  latestChanges: StageReleaseChange[];
+  latestAffectedChanges: StageReleaseChange[];
+  message?: string;
+}
+
 export interface StageReleaseViewResponse {
   release: {
     id: string;
@@ -477,6 +557,7 @@ export interface StageReleaseViewResponse {
   };
   view: StageReleaseViewKind;
   items: StageReleaseViewItem[];
+  ackSummary?: StageReleaseAckSummary;
 }
 
 export interface StageReleaseMediaPackEntry {

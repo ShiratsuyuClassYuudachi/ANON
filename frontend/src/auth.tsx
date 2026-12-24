@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { api, getSessionId, getToken, setTokens } from './api/client';
+import { api, clearSessionScopedCaches, getSessionId, getToken, setTokens } from './api/client';
 import type { User } from './types';
 
 interface AuthState {
@@ -44,6 +44,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refresh();
     const syncSession = (event: StorageEvent) => {
       if (event.key !== 'anon-session-id' && event.key !== null) return;
+      if (event.newValue === null) clearSessionScopedCaches();
       setUser(null);
       setTrialExpiresAt(null);
       setLoading(true);
@@ -75,6 +76,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             redirect: 'error',
           }).catch(() => {});
           setTokens(null, null);
+          clearSessionScopedCaches();
           if ('caches' in window) void caches.delete('api-cache'); // 清历史残留缓存
           setUser(null);
           setTrialExpiresAt(null);

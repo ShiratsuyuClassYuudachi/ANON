@@ -14,6 +14,11 @@ import { StageScreenShare, type StageScreenShareDoc } from '../models/StageScree
 import { StageSyncProposal } from '../models/StageSyncProposal';
 import { ACTIVE_USER_FILTER, User } from '../models/User';
 import {
+  getStageReleaseAcks,
+  ReleaseSupersededError,
+  submitStageReleaseAck,
+} from '../services/stageReleaseAcks';
+import {
   buildStageReleaseMediaPack,
   findProtectedReleaseFileIds,
   getStageReleaseView,
@@ -362,6 +367,65 @@ stageRundownsRouter.post(
         res.status(422).json({
           error: { code: err.code, message: err.message },
           warnings: err.warnings,
+        });
+        return;
+      }
+      throw err;
+    }
+  }),
+);
+
+stageRundownsRouter.get(
+  '/:rid/releases/:ver/acks',
+  ah(async (req, res) => {
+    const doc = await loadRundown(req.params.rid, req.project!._id);
+    const perms = req.myPermissions ?? new Set<string>();
+    const isStageAdmin = Boolean(req.user?.isSuperAdmin) || perms.has('project:manage') || perms.has('tools:manage');
+    res.json(
+      await getStageReleaseAcks({
+        projectId: req.project!._id,
+        rundown: doc,
+        verParam: req.params.ver,
+        userId: req.userId!,
+        isStageAdmin,
+      }),
+    );
+  }),
+);
+
+stageRundownsRouter.post(
+  '/:rid/releases/:ver/acks',
+  rejectApiKey,
+  ah(async (req, res) => {
+    const doc = await loadRundown(req.params.rid, req.project!._id);
+    const perms = req.myPermissions ?? new Set<string>();
+    const isStageAdmin = Boolean(req.user?.isSuperAdmin) || perms.has('project:manage') || perms.has('tools:manage');
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    try {
+      const result = await submitStageReleaseAck({
+        projectId: req.project!._id,
+        rundown: doc,
+        verParam: req.params.ver,
+        userId: req.userId!,
+        userName: req.user!.name,
+        isStageAdmin,
+        post: b.post,
+        clientOpId: b.clientOpId,
+        mode: b.mode,
+        proxyChannel: b.proxyChannel,
+        actualResponderLabel: b.actualResponderLabel,
+        note: b.note,
+      });
+      res.status(result.deduplicated ? 200 : 201).json(result);
+    } catch (err) {
+      if (err instanceof ReleaseSupersededError) {
+        res.status(409).json({
+          error: { code: err.code, message: err.message },
+          latestReleaseVersion: err.latestReleaseVersion,
+          latestAffectedVersion: err.latestAffectedVersion,
+          latestReleaseNote: err.latestReleaseNote,
+          latestChanges: err.latestChanges,
+          latestAffectedChanges: err.latestAffectedChanges,
         });
         return;
       }

@@ -4,11 +4,19 @@ import { authRequired } from '../middleware/auth';
 import { loadMembership, requirePermission } from '../middleware/projectAccess';
 import { Announcement } from '../models/Announcement';
 import { Incident, INCIDENT_CATEGORIES, type IncidentCategory } from '../models/Incident';
+import { StageReleaseAck } from '../models/StageReleaseAck';
 import { StageRundown, type IStageExecution, type StageRundownDoc } from '../models/StageRundown';
+import { StageRundownRelease } from '../models/StageRundownRelease';
 import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { WorkModule } from '../models/WorkModule';
 import { logActivity } from '../services/activity';
 import { notify, projectManagerIds } from '../services/notifications';
+import {
+  computeReleaseAckSummary,
+  myPostsOfRundown,
+  type AckLean,
+  type PublishedReleaseLean,
+} from '../services/stageReleaseAcks';
 import { canSee, type Viewer } from '../services/visibility';
 import { loadProjectPeople } from '../services/projectPeople';
 import { ah } from '../utils/async';
@@ -94,7 +102,9 @@ onsiteRouter.get(
     const dayAhead = new Date(now.getTime() + 24 * 3600_000);
 
     const people = await loadProjectPeople(projectId);
-    const [moduleDocs, announcementDocs, incidents, rundownDocs] = await Promise.all([
+    const isStageAdmin =
+      Boolean(req.user?.isSuperAdmin) || permissions.has('project:manage') || permissions.has('tools:manage');
+    const [moduleDocs, announcementDocs, incidents, rundownDocs, allRundownDocs] = await Promise.all([
       WorkModule.find({ projectId, ...people.workFilter(userId) }).lean(),
       Announcement.find({
         projectId,
@@ -116,7 +126,80 @@ onsiteRouter.get(
           },
         ],
       }).sort({ startAt: 1 }),
+      // 现场定稿查表入口：不受 ±24h 时间窗和 execution.status 限制
+      StageRundown.find({ projectId }).sort({ startAt: 1, createdAt: 1 }).limit(30),
     ]);
+
+    const allRundownIds = allRundownDocs.map((d) => d._id);
+    const allPublishedReleases = allRundownIds.length
+      ? ((await StageRundownRelease.find(
+          { projectId, rundownId: { $in: allRundownIds }, status: 'published' },
+          { _id: 1, projectId: 1, rundownId: 1, releaseVersion: 1, status: 1, rundownName: 1, releaseNote: 1, notifyPosts: 1, changes: 1, publishedAt: 1 },
+        )
+          .sort({ releaseVersion: -1 })
+          .lean()) as unknown as PublishedReleaseLean[])
+      : [];
+    const relIds = allPublishedReleases.map((r) => r._id);
+    const allAcks = relIds.length
+      ? ((await StageReleaseAck.find({ projectId, releaseId: { $in: relIds } }).lean()) as unknown as AckLean[])
+      : [];
+    const ackUserIds = [...new Set(allAcks.map((a) => a.confirmedBy.toString()))];
+    const ackUsers = ackUserIds.length
+      ? await User.find({ ...ACTIVE_USER_FILTER, _id: { $in: ackUserIds } }, { name: 1 }).lean()
+      : [];
+    const ackUserMap = new Map(ackUsers.map((u) => [u._id.toString(), u.name]));
+
+    const relsByRundown = new Map<string, PublishedReleaseLean[]>();
+    for (const rel of allPublishedReleases) {
+      const k = rel.rundownId.toString();
+      const list = relsByRundown.get(k);
+      if (list) list.push(rel);
+      else relsByRundown.set(k, [rel]);
+    }
+    const acksByRundown = new Map<string, AckLean[]>();
+    for (const ack of allAcks) {
+      const rDoc = allPublishedReleases.find((r) => r._id.toString() === ack.releaseId.toString());
+      if (!rDoc) continue;
+      const k = rDoc.rundownId.toString();
+      const list = acksByRundown.get(k);
+      if (list) list.push(ack);
+      else acksByRundown.set(k, [ack]);
+    }
+
+    const publishedRundowns = allRundownDocs.map((d) => {
+      const k = d._id.toString();
+      const rels = relsByRundown.get(k) ?? [];
+      const latest = (d.latestReleaseId ? rels.find((r) => r._id.toString() === d.latestReleaseId!.toString()) : undefined) ?? rels[0] ?? null;
+      const ackSummary = latest
+        ? computeReleaseAckSummary({
+            rundownName: d.name,
+            postAssignments: d.postAssignments,
+            release: latest,
+            allPublishedReleases: rels,
+            acks: acksByRundown.get(k) ?? [],
+            userMap: ackUserMap,
+            userId,
+            isStageAdmin,
+          })
+        : null;
+      const execStatus = d.execution?.status ?? 'idle';
+      return {
+        id: k,
+        name: d.name,
+        startAt: d.startAt.toISOString(),
+        itemCount: d.items.length,
+        executionStatus: execStatus,
+        latestReleaseId: latest ? latest._id.toString() : null,
+        latestReleaseVersion: latest ? latest.releaseVersion : 0,
+        latestPublishedAt: latest?.publishedAt ? new Date(latest.publishedAt).toISOString() : null,
+        latestReleaseNote: latest ? (latest.releaseNote ?? '') : '',
+        latestChangeCount: latest ? (latest.changes?.length ?? 0) : 0,
+        notifyPosts: latest ? (latest.notifyPosts ?? []) : [],
+        myPosts: myPostsOfRundown(d.postAssignments, userId),
+        canManage: isStageAdmin,
+        ackSummary,
+      };
+    });
 
     const myModules = moduleDocs
       .map((m) => {
@@ -189,7 +272,7 @@ onsiteRouter.get(
       };
     });
 
-    res.json({ now: now.toISOString(), myModules, emergency, contacts, incidents, rundowns, myPermissions: [...permissions] });
+    res.json({ now: now.toISOString(), myModules, emergency, contacts, incidents, rundowns, publishedRundowns, myPermissions: [...permissions] });
   }),
 );
 

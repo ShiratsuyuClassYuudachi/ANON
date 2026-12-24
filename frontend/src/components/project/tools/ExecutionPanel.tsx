@@ -105,7 +105,7 @@ export default function ExecutionPanel({ projectId, rundown, canManage, onChange
       <div className="space-y-3">
         {e.status === 'idle' && (
           <>
-            <p className="text-sm text-muted-foreground">未开始执行</p>
+            <p className="text-sm text-muted-foreground">未开始执行（计时模式为可选功能，现场查表与双岗确认回执无需开启计时）</p>
             {canManage && (
               <Button disabled={rundown.items.length === 0} onClick={() => void post('start', {}, '已开始执行')}>
                 <Play className="size-4" /> 开始执行

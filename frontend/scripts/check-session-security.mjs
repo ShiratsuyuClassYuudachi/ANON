@@ -254,4 +254,46 @@ for (const status of [200, 401]) {
   });
 }
 
+await run('登出时清空离线定稿缓存、固定行与待同步队列', async (client) => {
+  client.setTokens('account-a', 'refresh-a');
+  const cacheKey = 'anon-stage-release-cache:u1:p1:r1:console';
+  const pinKey = 'anon-stage-pinned:u1:p1:r1';
+  localStorage.setItem(cacheKey, JSON.stringify({ savedAt: '2026-12-24T00:00:00Z' }));
+  client.registerSessionCacheKey(cacheKey);
+  localStorage.setItem(pinKey, 'item-1');
+  client.registerSessionCacheKey(pinKey);
+  localStorage.setItem('anon-stage-ack-queue', JSON.stringify([{ id: 'q1' }]));
+  localStorage.setItem('anon-offline-queue', JSON.stringify([{ id: 'o1' }]));
+  client.setTokens(null, null);
+  assert.equal(localStorage.getItem(cacheKey), null);
+  assert.equal(localStorage.getItem(pinKey), null);
+  assert.equal(localStorage.getItem('anon-stage-ack-queue'), null);
+  assert.equal(localStorage.getItem('anon-offline-queue'), null);
+  assert.equal(localStorage.getItem(client.STAGE_CACHE_INDEX_KEY), null);
+});
+
+await run('切换账号时清空前账号的离线定稿缓存与回执队列', async (client) => {
+  client.setTokens('account-a', 'refresh-a');
+  const cacheKey = 'anon-stage-release-cache:u1:p1:r1:stagehand';
+  localStorage.setItem(cacheKey, JSON.stringify({ savedAt: '2026-12-24T00:00:00Z' }));
+  client.registerSessionCacheKey(cacheKey);
+  localStorage.setItem('anon-stage-ack-queue', JSON.stringify([{ id: 'q1' }]));
+  client.setTokens('account-b', 'refresh-b');
+  assert.equal(localStorage.getItem(cacheKey), null);
+  assert.equal(localStorage.getItem('anon-stage-ack-queue'), null);
+});
+
+await run('普通令牌刷新保留会话标识且不误清离线定稿缓存', async (client) => {
+  client.setTokens('old', 'refresh-old');
+  const cacheKey = 'anon-stage-release-cache:u1:p1:r1:console';
+  localStorage.setItem(cacheKey, JSON.stringify({ ok: true }));
+  client.registerSessionCacheKey(cacheKey);
+  globalThis.fetch = async (path, init) => {
+    if (path === '/api/auth/refresh') return Response.json({ token: 'new', refreshToken: 'refresh-new' });
+    return init.headers.get('Authorization') === 'Bearer old' ? unauthorized() : Response.json({ ok: true });
+  };
+  assert.deepEqual(await client.api('/api/me'), { ok: true });
+  assert.equal(localStorage.getItem(cacheKey), JSON.stringify({ ok: true }));
+});
+
 console.log(`${passed}/${sequence} 通过`);

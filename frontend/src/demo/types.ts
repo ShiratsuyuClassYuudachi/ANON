@@ -685,6 +685,22 @@ export interface DbStageRundownRelease {
   publishedAt: string;
 }
 
+export interface DbStageReleaseAck {
+  id: string;
+  projectId: string;
+  rundownId: string;
+  releaseId: string;
+  releaseVersion: number;
+  post: 'console' | 'stagehand';
+  clientOpId: string;
+  confirmedBy: string;
+  confirmedAt: string;
+  mode: 'self' | 'proxy';
+  proxyChannel: string;
+  actualResponderLabel: string;
+  note: string;
+}
+
 export interface Db {
   version: number;
   currentUserId: string | null;
@@ -716,6 +732,7 @@ export interface Db {
   stageDeliverables?: DbStageDeliverable[];
   stageDeliverableTokens?: DbStageDeliverableToken[];
   stageRundownReleases?: DbStageRundownRelease[];
+  stageReleaseAcks?: DbStageReleaseAck[];
   lostFoundItems: DbLostFoundItem[];
   lostFoundShares: DbLostFoundShare[];
   screenShares: DbScreenShare[];

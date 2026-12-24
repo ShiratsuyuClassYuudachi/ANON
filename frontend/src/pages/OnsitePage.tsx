@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -7,6 +7,7 @@ import {
   CirclePlay,
   ClipboardCheck,
   Clock,
+  Eye,
   ListVideo,
   MapPin,
   Megaphone,
@@ -22,6 +23,7 @@ import { ModeToggle, StylePicker } from '../theme';
 import { hhmm } from '../components/project/tools/rundownExport';
 import type { IncidentCategory, OnsiteData, OnsiteModule, OnsiteRundown } from '../types';
 import LostFoundItemDialog from '../components/project/tools/LostFoundItemDialog';
+import StageLookupView from '../components/project/tools/StageLookupView';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -59,6 +61,8 @@ function fmtRange(startAt: string | null, endAt: string | null): string {
 export default function OnsitePage() {
   const { id } = useParams<{ id: string }>();
   const nav = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const lookupRundownId = searchParams.get('lookup');
   const [data, setData] = useState<OnsiteData | null>(null);
   const [err, setErr] = useState('');
   const [acting, setActing] = useState(false);
@@ -179,6 +183,33 @@ export default function OnsitePage() {
     data.myPermissions.includes('project:manage') || data.myPermissions.includes('lostfound:manage');
   const canManageTools =
     data.myPermissions.includes('project:manage') || data.myPermissions.includes('tools:manage');
+  const lookupList = data.publishedRundowns ?? [];
+  const openLookup = (rid: string | null) => {
+    setSearchParams(
+      (prev) => {
+        const sp = new URLSearchParams(prev);
+        if (rid) sp.set('lookup', rid);
+        else sp.delete('lookup');
+        return sp;
+      },
+      { replace: false },
+    );
+  };
+
+  if (lookupRundownId && id) {
+    const matched = lookupList.find((r) => r.id === lookupRundownId);
+    return (
+      <StageLookupView
+        projectId={id}
+        rundownId={lookupRundownId}
+        rundownName={matched?.name}
+        canManage={canManageTools}
+        myPosts={matched?.myPosts ?? []}
+        backLabel="返回现场模式"
+        onBack={() => openLookup(null)}
+      />
+    );
+  }
 
   return (
     <div className="mx-auto max-w-2xl space-y-4 pb-8">
@@ -220,6 +251,56 @@ export default function OnsitePage() {
           </div>
         </div>
       ))}
+
+      {/* 舞台定稿查表（不受 ±24h 与执行态限制） */}
+      {lookupList.length > 0 && (
+        <section className="editorial-section">
+          <header>
+            <h2 className="flex items-center gap-2 text-lg">
+              <Eye className="size-5 text-primary" /> 舞台定稿查表
+            </h2>
+            <p className="text-xs text-muted-foreground">免计时极速查表、变更差异核对与控台/催场双岗回执</p>
+          </header>
+          <div className="space-y-2">
+            {lookupList.map((r) => {
+              const pendingCount = r.ackSummary?.pendingPosts.length ?? 0;
+              return (
+                <article key={r.id} className="editorial-row flex flex-wrap items-center justify-between gap-2 border-t">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="wrap-anywhere text-base font-semibold">{r.name}</p>
+                      {r.latestReleaseVersion > 0 ? (
+                        <Badge variant="success">定稿 v{r.latestReleaseVersion}</Badge>
+                      ) : (
+                        <Badge variant="outline">尚未发布定稿</Badge>
+                      )}
+                      {pendingCount > 0 && (
+                        <Badge variant="destructive">
+                          待确认：{r.ackSummary!.pendingPosts.map((p) => (p === 'console' ? '控台' : '催场')).join('、')}
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {fmtLocal(r.startAt, true)} · {r.itemCount} 个节目
+                      {r.latestReleaseNote ? ` · ${r.latestReleaseNote}` : ''}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={r.latestReleaseVersion > 0 ? 'default' : 'outline'}
+                    className="h-10 shrink-0 px-3 text-sm"
+                    onClick={() => openLookup(r.id)}
+                  >
+                    <Eye className="mr-1 size-4" />
+                    {r.latestReleaseVersion > 0 ? '查看定稿' : canManageTools ? '预览草稿' : '查看定稿'}
+                  </Button>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* 当前岗位大卡 */}
       <Card className="border-primary">
@@ -279,6 +360,7 @@ export default function OnsitePage() {
             <h2 className="flex items-center gap-2 text-lg">
               <ListVideo className="size-5 text-primary" /> 舞台执行控台
             </h2>
+            <p className="text-xs text-muted-foreground">计时模式（可选）：仅查表与双岗确认回执无需开启计时</p>
           </header>
           <div className="space-y-3">
             {data.rundowns.map((r) => (
