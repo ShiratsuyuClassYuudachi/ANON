@@ -16,6 +16,7 @@ import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { abortUploadsByToken } from './chunkUploads';
 import { resolveSignupAccess } from './stageAccess';
 import { generatePublicToken } from './stagePublic';
+import { findProtectedReleaseFileIds } from './stageReleases';
 import { deleteStored } from './storage';
 import { AppError } from '../utils/errors';
 
@@ -201,9 +202,13 @@ export async function deleteDeliverablesForItems(
   await StagePublicToken.deleteMany(tokenFilter);
   await StageDeliverable.deleteMany(filter);
   if (fileIds.length > 0) {
-    const files = await File.find({ _id: { $in: fileIds }, purpose: 'stage_deliverable' });
-    for (const f of files) await deleteStored(f.path).catch(() => {});
-    await File.deleteMany({ _id: { $in: files.map((f) => f._id) } });
+    const protectedSet = await findProtectedReleaseFileIds(fileIds);
+    const deletableIds = fileIds.filter((fid) => !protectedSet.has(fid.toString()));
+    if (deletableIds.length > 0) {
+      const files = await File.find({ _id: { $in: deletableIds }, purpose: 'stage_deliverable' });
+      for (const f of files) await deleteStored(f.path).catch(() => {});
+      await File.deleteMany({ _id: { $in: files.map((f) => f._id) } });
+    }
   }
 }
 

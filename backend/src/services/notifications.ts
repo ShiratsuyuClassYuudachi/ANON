@@ -19,6 +19,7 @@ export type NotificationType =
   | 'announcement:published'
   | 'work:assigned'
   | 'incident:reported'
+  | 'stage:release_published'
   | 'weekly:report';
 
 export interface NotificationPayload {

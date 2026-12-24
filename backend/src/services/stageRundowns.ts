@@ -138,6 +138,8 @@ export async function rundownJson(doc: StageRundownDoc) {
       ),
     ),
     execution: executionJson(doc),
+    latestReleaseId: doc.latestReleaseId ? doc.latestReleaseId.toString() : null,
+    latestReleaseVersion: doc.latestReleaseVersion ?? 0,
     createdBy: doc.createdBy.toString(),
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
@@ -155,6 +157,8 @@ export function summaryJson(doc: StageRundownDoc) {
     linkedCount: doc.items.filter((it) => Boolean(it.origin)).length,
     totalDurationMin: doc.items.reduce((sum, it) => sum + it.durationMin, 0),
     executionStatus: execOf(doc).status,
+    latestReleaseId: doc.latestReleaseId ? doc.latestReleaseId.toString() : null,
+    latestReleaseVersion: doc.latestReleaseVersion ?? 0,
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
   };

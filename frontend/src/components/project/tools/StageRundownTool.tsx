@@ -29,9 +29,12 @@ import {
   PackageCheck,
   Paperclip,
   Plus,
+  Rocket,
+  ShieldCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, downloadFile } from '../../../api/client';
+import { useAuth } from '../../../auth';
 import { fmtLocal, toLocalInput } from '../../../lib/datetime';
 import type { Member, ProjectDetail, StageRundown, StageRundownItem, StageRundownSummary, StageSyncProposal } from '../../../types';
 import { FormOverlay } from '@/components/FormOverlay';
@@ -66,6 +69,9 @@ import ScreenShareDialog from './ScreenShareDialog';
 import StageClaimLinksDialog from './StageClaimLinksDialog';
 import StageSyncPreviewDialog from './StageSyncPreviewDialog';
 import DeliverablesDrawer from './DeliverablesDrawer';
+import PostAssignmentsDialog from './PostAssignmentsDialog';
+import ReleasePublishDialog from './ReleasePublishDialog';
+import ConsoleMediaPackDialog from './ConsoleMediaPackDialog';
 import { computeExecution, type ExecComputed } from './rundownExecution';
 import { computeSchedule, copyRundownText, exportRundownImage, exportRundownText, hhmm, RUNDOWN_COLUMNS, scheduleEndLabel } from './rundownExport';
 
@@ -298,6 +304,7 @@ function SortableProgramRow({
 }
 
 export default function StageRundownTool({ project, members = [], myPermissions }: Props) {
+  const { user } = useAuth();
   const canManage = myPermissions.includes('project:manage') || myPermissions.includes('tools:manage');
   const base = `/api/projects/${project.id}/stage-rundowns`;
   const [searchParams, setSearchParams] = useSearchParams();
@@ -323,6 +330,10 @@ export default function StageRundownTool({ project, members = [], myPermissions 
   const [proposals, setProposals] = useState<StageSyncProposal[]>([]);
   const [activeProposal, setActiveProposal] = useState<StageSyncProposal | null>(null);
   const [claimOpen, setClaimOpen] = useState(false);
+  const [postAssignOpen, setPostAssignOpen] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [rollbackFromVersion, setRollbackFromVersion] = useState<number | null>(null);
+  const [mediaPackOpen, setMediaPackOpen] = useState(false);
   const [deliverablesTarget, setDeliverablesTarget] = useState<{
     signupId: string;
     itemId: string;
@@ -530,7 +541,14 @@ export default function StageRundownTool({ project, members = [], myPermissions 
         <div className="space-y-3 border-b pb-4">
           <div className="flex items-start justify-between gap-2">
             <div className="space-y-1">
-              <h3 className="text-balance text-xl font-semibold tracking-tight">{detail.name}</h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-balance text-xl font-semibold tracking-tight">{detail.name}</h3>
+                {(detail.latestReleaseVersion ?? 0) > 0 ? (
+                  <Badge variant="success">定稿 v{detail.latestReleaseVersion}</Badge>
+                ) : (
+                  <Badge variant="outline">未发布定稿</Badge>
+                )}
+              </div>
               <p className="text-sm text-muted-foreground tabular-nums">
                 开始 {fmtLocal(detail.startAt, true)} ｜ 预计结束{' '}
                 {running && execList.length > 0
@@ -632,6 +650,27 @@ export default function StageRundownTool({ project, members = [], myPermissions 
               </Button>
             )}
             {canManage && (
+              <>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setRollbackFromVersion(null);
+                    setPublishOpen(true);
+                  }}
+                >
+                  <Rocket className="size-4" /> 发布定稿
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => setPostAssignOpen(true)}>
+                  <ShieldCheck className="size-4" /> 岗位委派
+                </Button>
+              </>
+            )}
+            {(detail.latestReleaseVersion ?? 0) > 0 && (
+              <Button variant="outline" size="sm" onClick={() => setMediaPackOpen(true)}>
+                <PackageCheck className="size-4" /> 播放包 / 分岗导出
+              </Button>
+            )}
+            {canManage && (
               <Button variant="outline" size="sm" onClick={() => setScreenOpen(true)}>
                 <MonitorPlay className="size-4" /> 现场大屏
               </Button>
@@ -721,7 +760,54 @@ export default function StageRundownTool({ project, members = [], myPermissions 
           }}
         />
 
-        <ScreenShareDialog open={screenOpen} onOpenChange={setScreenOpen} base={base} rundownId={detail.id} />
+        <ScreenShareDialog
+          open={screenOpen}
+          onOpenChange={setScreenOpen}
+          base={base}
+          rundownId={detail.id}
+          latestReleaseVersion={detail.latestReleaseVersion ?? 0}
+        />
+
+        <PostAssignmentsDialog
+          open={postAssignOpen}
+          onOpenChange={setPostAssignOpen}
+          base={base}
+          rundown={detail}
+          members={members}
+          onSaved={(next) => {
+            setDetail(next);
+            void loadList();
+          }}
+        />
+
+        <ReleasePublishDialog
+          open={publishOpen}
+          onOpenChange={(o) => {
+            setPublishOpen(o);
+            if (!o) setRollbackFromVersion(null);
+          }}
+          base={base}
+          rundownId={detail.id}
+          initialBasedOnVersion={rollbackFromVersion}
+          onPublished={() => {
+            void loadDetail(detail.id);
+            void loadList();
+          }}
+        />
+
+        <ConsoleMediaPackDialog
+          open={mediaPackOpen}
+          onOpenChange={setMediaPackOpen}
+          base={base}
+          rundownId={detail.id}
+          canManage={canManage}
+          isConsole={Boolean(user && detail.postAssignments?.consoleUserIds?.includes(user.id))}
+          isStagehand={Boolean(user && detail.postAssignments?.stagehandUserIds?.includes(user.id))}
+          onRequestRollback={(ver) => {
+            setRollbackFromVersion(ver);
+            setPublishOpen(true);
+          }}
+        />
 
         <StageClaimLinksDialog
           open={claimOpen}
@@ -881,8 +967,11 @@ export default function StageRundownTool({ project, members = [], myPermissions 
               }}
             >
               <div className="min-w-0 space-y-1">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <p className="text-balance font-medium">{r.name}</p>
+                  {(r.latestReleaseVersion ?? 0) > 0 && (
+                    <Badge variant="success">定稿 v{r.latestReleaseVersion}</Badge>
+                  )}
                   {r.executionStatus === 'running' && (
                     <Badge variant="success">执行中</Badge>
                   )}

@@ -30,10 +30,11 @@ interface Props {
   /** `/api/projects/:id/stage-rundowns` */
   base: string;
   rundownId: string;
+  latestReleaseVersion?: number;
 }
 
 /** 现场大屏公开链接管理（免登录只读投屏；无输入框，用 Dialog 而非 FormOverlay） */
-export default function ScreenShareDialog({ open, onOpenChange, base, rundownId }: Props) {
+export default function ScreenShareDialog({ open, onOpenChange, base, rundownId, latestReleaseVersion = 0 }: Props) {
   const [share, setShare] = useState<StageScreenShareInfo | null>(null);
   const [regenConfirm, setRegenConfirm] = useState(false);
 
@@ -80,6 +81,11 @@ export default function ScreenShareDialog({ open, onOpenChange, base, rundownId 
             开启后任何人无需登录即可查看大屏：当前节目、接下来安排与紧急公告（联系方式、备注与附件不公开），每 10 秒自动刷新。
           </DialogDescription>
         </DialogHeader>
+        <div className="rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+          {latestReleaseVersion > 0
+            ? `大屏数据来源：已发布的第 ${latestReleaseVersion} 版定稿快照（后续草稿改动不会误露大屏）。`
+            : '大屏数据来源：当前草稿（尚未发布定稿；发布定稿后将自动锁定仅展示最新定稿）。'}
+        </div>
         {share === null ? (
           <Skeleton className="h-16 w-full" />
         ) : (

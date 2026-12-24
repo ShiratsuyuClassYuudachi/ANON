@@ -357,6 +357,8 @@ export interface DbStageRundown {
   startAt: string;
   note: string;
   rev?: number;
+  latestReleaseId?: string | null;
+  latestReleaseVersion?: number;
   postAssignments?: { consoleUserIds: string[]; stagehandUserIds: string[] };
   items: DbStageRundownItem[];
   execution: DbStageExecution;
@@ -606,6 +608,83 @@ export interface DbStageDeliverableToken {
   createdAt: string;
 }
 
+export interface DbStageRundownReleaseItem {
+  order: number;
+  rundownItemId: string;
+  signupId: string | null;
+  signupItemId: string | null;
+  signupCode: string;
+  name: string;
+  programType: string;
+  durationMin: number;
+  changeoverMin: number;
+  plannedStartAt: string;
+  plannedEndAt: string;
+  participantCns: string[];
+  cueNote: string;
+  productionSpec: {
+    cueStart: string;
+    fadeOut: string;
+    micCount: number | null;
+    entryDirection: string;
+    changeoverNote: string;
+  };
+  deliverables: Array<{
+    deliverableId: string;
+    kind: 'audio_track' | 'bg_video' | 'lighting_cue' | 'stage_plot' | 'other';
+    title: string;
+    version: number;
+    fileId: string;
+    filename: string;
+    mime: string;
+    size: number;
+    sha256: string;
+    packFilename: string;
+  }>;
+  manualAttachments: Array<{
+    fileId: string;
+    filename: string;
+    mime: string;
+    size: number;
+    sha256: string;
+    packFilename: string;
+  }>;
+  deliverableReadyCount: number;
+  deliverableRequiredCount: number;
+}
+
+export interface DbStageRundownRelease {
+  id: string;
+  projectId: string;
+  rundownId: string;
+  releaseVersion: number;
+  status: 'published';
+  clientOpId: string;
+  sourceRundownRev: number;
+  rundownName: string;
+  startAt: string;
+  note: string;
+  releaseNote: string;
+  warningAck: string;
+  notifyPosts: ('console' | 'stagehand')[];
+  basedOnReleaseVersion: number | null;
+  items: DbStageRundownReleaseItem[];
+  changes: Array<{
+    kind: 'added' | 'removed' | 'reordered' | 'media_replaced' | 'duration_changed' | 'cue_changed';
+    rundownItemId: string;
+    signupCode: string;
+    itemName: string;
+    summary: string;
+    affectedPosts: ('console' | 'stagehand')[];
+    oldOrder: number | null;
+    newOrder: number | null;
+    detail: string;
+  }>;
+  affectedFollowingCount: number;
+  publishedBy: string;
+  publishedAt: string;
+}
+
 export interface Db {
   version: number;
   currentUserId: string | null;
@@ -636,6 +715,7 @@ export interface Db {
   stageSyncReceipts?: DbStageSyncReceipt[];
   stageDeliverables?: DbStageDeliverable[];
   stageDeliverableTokens?: DbStageDeliverableToken[];
+  stageRundownReleases?: DbStageRundownRelease[];
   lostFoundItems: DbLostFoundItem[];
   lostFoundShares: DbLostFoundShare[];
   screenShares: DbScreenShare[];
