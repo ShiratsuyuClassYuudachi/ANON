@@ -26,7 +26,7 @@
 | 仪表盘/聚合 | routes/dashboard.ts、services/dashboard.ts、models/DashboardPreference.ts | project/DashboardTab.tsx | tests/dashboard.test.ts |
 | 风险预警 | routes/risks.ts、models/RiskInstance.ts、services/risk.ts | DashboardTab.tsx（内嵌展示） | tests/dashboard.test.ts |
 | 现场模式/工作模块/任务单 | routes/{onsite,workModules,workSheet}.ts、models/{WorkModule,Incident}.ts、services/workModules.ts | pages/{OnsitePage,WorkSheetPrint}.tsx、project/WorkTab.tsx、lib/offlineQueue.ts | tests/{onsite,workModules}.test.ts |
-| 舞台工具（编排/报名/阶段/执行/大屏/正式件） | routes/{stageRundowns,stageSignups,publicStage,stages,files}.ts、models/{StageRundown,StageScreenShare,StageSignup,StageSignupImportPreview,StageSignupImportReceipt,StagePublicToken,StageAuditionMedia,StageSubmissionReceipt,StageSyncReceipt,StageSyncProposal,StageDeliverable}.ts、services/{stageAccess,stageRundowns,stageSignups,stageSync,stagePublic,stageDeliverables,qqStageDeliverable,chunkUploads}.ts | project/tools/*.{ts,tsx}、components/stage/*.tsx、project/{ToolsTab,StageManager,StageStepper}.tsx、pages/{RundownScreenPage,PublicStageForm,PublicStageReceipt,PublicDeliverableUpload}.tsx、pages/OnsitePage.tsx（舞台执行卡） | tests/{stageRundowns,stageExecution,stageSignups,stageSignupGrid,stagePublicSignup,stageReviewDecision,stageRundownSync,stageDeliverables}.test.ts |
+| 舞台工具（编排/报名/阶段/执行/大屏/正式件/定稿） | routes/{stageRundowns,stageSignups,publicStage,stages,files}.ts、models/{StageRundown,StageRundownRelease,StageScreenShare,StageSignup,StageSignupImportPreview,StageSignupImportReceipt,StagePublicToken,StageAuditionMedia,StageSubmissionReceipt,StageSyncReceipt,StageSyncProposal,StageDeliverable}.ts、services/{stageAccess,stageRundowns,stageReleases,stageSignups,stageSync,stagePublic,stageDeliverables,qqStageDeliverable,chunkUploads}.ts | project/tools/*.{ts,tsx}、components/stage/*.tsx、project/{ToolsTab,StageManager,StageStepper}.tsx、pages/{RundownScreenPage,PublicStageForm,PublicStageReceipt,PublicDeliverableUpload}.tsx、pages/OnsitePage.tsx（舞台执行卡） | tests/{stageRundowns,stageRundownRelease,stageExecution,stageSignups,stageSignupGrid,stagePublicSignup,stageReviewDecision,stageRundownSync,stageDeliverables}.test.ts |
 | 失物招领/公开查找页 | routes/lostFound.ts、models/{LostFoundItem,LostFoundShare}.ts、services/permissions.ts（迁移） | project/tools/LostFound*.tsx、pages/PublicLostFound.tsx、pages/OnsitePage.tsx（现场录入入口） | tests/lostFound.test.ts |
 | 自定义工具/OpenAPI（API 密钥） | routes/{customTools,open}.ts、models/{CustomTool,ApiKey}.ts、middleware/auth.ts（anonk_ 分流 + rejectApiKey 围栏）、middleware/projectAccess.ts（项目绑定 + scopes 收窄）、utils/jwt.ts（kind 隔离 + tool-launch） | project/ToolsTab.tsx、project/tools/{CustomToolEmbed,CustomToolDialog}.tsx、lib/toolLaunch.ts（启动令牌 postMessage 握手投递）、components/ApiKeysCard.tsx（Me 页）、lib/permissions.ts（共享权限清单） | tests/{customTools,open}.test.ts |
 | 里程碑 | routes/milestones.ts、models/Milestone.ts | project/MilestoneSection.tsx | — |
@@ -86,7 +86,7 @@
 - `workModules.ts` — 工作模块 CRUD、POST /:mid/confirm|unconfirm|checkin|finish
 - `workSheet.ts` — GET / 本人任务单、GET /:userId、GET /external/:memberId（work:manage）
 - `stages.ts` — 阶段 CRUD、PATCH /reorder
-- `stageRundowns.ts` — 流程单 CRUD（含 `rev`、`changeoverMin`、`cueNote`）、节目 items、reorder（执行中仅未执行节目槽位可重排，动已演/在演位置 409）、待接收同步选单（sync-proposals/dismiss）、老条目认领关联（claim-candidates/claim-links）、execution 执行控制（start/advance/jump/shift/finish/reset）、screen-share 开关、publicRundownScreenRouter 公开大屏（token + 白名单）
+- `stageRundowns.ts` — 流程单 CRUD（含 `rev`、`changeoverMin`、`cueNote`、`latestReleaseId`/`latestReleaseVersion`、已发布定稿防删 409 `has_published_releases`）、节目 items、reorder（执行中仅未执行节目槽位可重排，动已演/在演位置 409）、岗位委派（`post-assignments`，禁 API 密钥）、定稿快照预检/原子发布/列表/分岗脱敏读取与增量播放包（`releases*`）、待接收同步选单（sync-proposals/dismiss）、老条目认领关联（claim-candidates/claim-links）、execution 执行控制（start/advance/jump/shift/finish/reset）、screen-share 开关、publicRundownScreenRouter 公开大屏（有定稿优先读 `latestRelease` 白名单）
 - `stageSignups.ts` — 报名批次/节目、批次级委派（assignments，禁 API 密钥）、稳定编号补齐（assign-codes）、表格粘贴预览与幂等应用（import-table/*）、字段级脱敏、expectedItemRev 乐观锁 409、按版本投票与防过期（review，409 audition_version_stale）、试演片标坏催补（mark-broken）、拍板/候补/撤销/退演审计与吊销（decision + 兼容 status）、双口径脱敏/内部 CSV 导出（export）、PUT form-config、POST receipt/reissue、GET auditions、三向差异同步与待接收选单（sync/{preview,apply,proposals}）、收口旧入口 POST /:sid/import（409 use_sync_preview）、正式交付件管理（deliverables/reminders、production-spec、deliverables CRUD/versions/check/adopt/token）
 - `publicStage.ts` — 免登录公开自助报名表（stage-forms）、8 MB 断点续传分片接口（stage-uploads，支持 `batch_form`/`item_receipt`/`deliverable_upload`）、单条目私人回执查看/修改/本人 Range 播放（stage-submissions）、单交付项专属补交链（stage-deliverables），独立限流
 - `customTools.ts` — 自定义工具 CRUD（tools:manage；DELETE 级联删该工具 ApiKey）、POST /:toolId/launch（成员可用，passToken 工具签发 5 分钟启动令牌）
@@ -97,7 +97,7 @@
 - `push.ts` — GET /config(VAPID)、POST/DELETE /subscription
 - `cron.ts` — CRON_SECRET 鉴权：POST /reminders、POST /weekly-report
 
-### 模型 `src/models/`（37 个，Mongoose，`models.X ?? model(...)` 幂等注册）
+### 模型 `src/models/`（38 个，Mongoose，`models.X ?? model(...)` 幂等注册）
 - `User.ts` — 用户：email/name/passwordHash/isSuperAdmin/contacts/qqOpenId（QQ 单聊投递目标，publicUser 不导出）/qqUnionOpenId/qqMemberIds（群维度 member_openid 对照表，群@指派解析用）；导出 publicUser() 脱敏
 - `RefreshToken.ts` — 会话：tokenHash(sha256 唯一)、expiresAt
 - `InviteCode.ts` — 注册邀请码：code/createdBy/usedBy/usedAt
@@ -119,7 +119,7 @@
 - `Incident.ts` — 现场异常：category/note/status；导出 INCIDENT_CATEGORIES
 - `WorkModule.ts` — 现场工作模块：requiredCount/assignees(确认/签到)
 - `Milestone.ts` — 里程碑：title/date/completedAt
-- `StageRundown.ts` / `StageScreenShare.ts` / `StageSignup.ts` / `StageSignupImportPreview.ts` / `StageSignupImportReceipt.ts` / `StagePublicToken.ts` / `StageAuditionMedia.ts` / `StageSubmissionReceipt.ts` / `StageSyncReceipt.ts` / `StageSyncProposal.ts` / `StageDeliverable.ts` — 舞台流程单（含 `rev`、`postAssignments`、`changeoverMin`、`cueNote`、`origin` 来源锚点与 execution 子文档）/ 大屏对外分享 / 报名（含稳定编号/rev/批次委派/formConfig/reopenUntil/reviews/productionSpec/authorizedQqOpenIds）/ 表格导入预览与幂等回执 / 公开令牌（仅 sha256）/ 试演媒体版本 / 公开提交并发幂等表 / 三向同步幂等回执与双角色待接收选单 / 正式交付件与候选版本记录
+- `StageRundown.ts` / `StageRundownRelease.ts` / `StageScreenShare.ts` / `StageSignup.ts` / `StageSignupImportPreview.ts` / `StageSignupImportReceipt.ts` / `StagePublicToken.ts` / `StageAuditionMedia.ts` / `StageSubmissionReceipt.ts` / `StageSyncReceipt.ts` / `StageSyncProposal.ts` / `StageDeliverable.ts` — 舞台流程单（含 `rev`、`postAssignments`、`latestReleaseId`/`latestReleaseVersion`、`changeoverMin`、`cueNote`、`origin` 来源锚点与 execution 子文档）/ 不可变定稿快照（`staging`/`published`/`archived`、差异卡与锁定文件元信息）/ 大屏对外分享 / 报名（含稳定编号/rev/批次委派/formConfig/reopenUntil/reviews/productionSpec/authorizedQqOpenIds）/ 表格导入预览与幂等回执 / 公开令牌（仅 sha256）/ 试演媒体版本 / 公开提交并发幂等表 / 三向同步幂等回执与双角色待接收选单 / 正式交付件与候选版本记录
 - `LostFoundItem.ts` / `LostFoundShare.ts` — 失物（单照片+预览引用、认领状态）/ 对外分享（token 唯一、开关）
 - `Activity.ts` — 操作日志：type/message/sourceId（90 天 TTL）
 - `PushSubscription.ts` — WebPush 订阅：endpoint/p256dh/auth（端点唯一）
@@ -138,7 +138,8 @@
 - `personalInvites.ts` / `personBinding.ts` — 专属邀请签发、配额、绑定锁、提交恢复与清扫
 - `roleDelegation.ts` / `trialIdentity.ts` — 角色委派与试用来源校验
 - `stageAccess.ts` — 舞台报名批次级双轨权限判定与断言（角色权限 + managerUserIds/reviewerUserIds/deciderUserIds 委派）
-- `stageRundowns.ts` — 流程单共用执行态守卫（`execOf`/`assertNotRunning`）与序列化（`itemJson`/`rundownJson`/`summaryJson`，含已采纳正式件 `adoptedDeliverables`）
+- `stageRundowns.ts` — 流程单共用执行态守卫（`execOf`/`assertNotRunning`）与序列化（`itemJson`/`rundownJson`/`summaryJson`，含已采纳正式件 `adoptedDeliverables` 与 `latestRelease*`）
+- `stageReleases.ts` — 流程单定稿发布业务层：预检硬阻断与软警告、结构化差异卡、FerretDB 安全两阶段提交（`staging → published` + `beforeCommitHook`）、回退重发、三岗严格脱敏视图、`sha256` 增量播放包与 `.sh`/`.bat` 重命名脚本、被引用文件删除保护 `findProtectedReleaseFileIds` 与公开大屏定稿读取
 - `stageSync.ts` — 报名到流程单三向差异预览/应用（严格白名单、时长偏移推算、FerretDB 乐观锁、`clientOpId` 幂等、维度 4 `syncSummary` 聚合与老流程单认领关联）
 - `stageDeliverables.ts` — 正式交付件业务层：双轨权限（管理者/负责人/控台）、录用幂等建默认清单、退演关闭并吊销补交链、候选版去重追加不覆盖已采纳版、试播核验与采纳/免交、按对接人合并催补清单与流程单已采纳正式件映射
 - `qqStageDeliverable.ts` — C2C 私聊正式件收件会话（触发「交件」/「取消交件」），支持绑定管理员与 `authorizedQqOpenIds` 双轨鉴权及 20 MB 超限引导
@@ -184,7 +185,7 @@
 - `security.test.ts` — API 禁止缓存、无效和超限 JSON 安全错误响应
 - `setup.ts` / `helpers.ts` — 内存 Mongo 基建 / 造号工具（createSuperAdmin/registerUser）
 - `finance-rules.test.ts` 验证规则接口。`finance-kernel.test.ts`、`finance-demo.test.ts` 在无数据库测试项目中运行，算例见 `fixtures/finance-golden.json`
-- 每域一个 `*.test.ts`：auth/admin/me/projects/invites/todos/todo-complete/todo-updates/template/finance/materials/files/physical/accounts/announcements/dashboard/onsite/workModules/stageRundowns/stageExecution/stageSignups/stageSignupGrid/stagePublicSignup/stageReviewDecision/stageRundownSync/stageDeliverables/customTools/open/lostFound/notifications/push/cron/trial/onboarding/qq/qq-help/qq-todo/qq-stage-signup/qq-materials-finance/qq-attachments/ai-intake/qq-webhook/qqExport/qqExportFailure/qqCollect/health
+- 每域一个 `*.test.ts`：auth/admin/me/projects/invites/todos/todo-complete/todo-updates/template/finance/materials/files/physical/accounts/announcements/dashboard/onsite/workModules/stageRundowns/stageRundownRelease/stageExecution/stageSignups/stageSignupGrid/stagePublicSignup/stageReviewDecision/stageRundownSync/stageDeliverables/customTools/open/lostFound/notifications/push/cron/trial/onboarding/qq/qq-help/qq-todo/qq-stage-signup/qq-materials-finance/qq-attachments/ai-intake/qq-webhook/qqExport/qqExportFailure/qqCollect/health
 
 ## 前端 `frontend/`
 
@@ -258,16 +259,16 @@
 - `VisibilityPicker.tsx` — 可见范围选择器（成员+角色勾选，多 Tab 复用）
 - `ToolsTab.tsx` — 工具箱容器（URL query 同步内置工具：舞台时间编排/舞台报名审核/失物招领卡片；自定义工具卡片网格 + ⋯ 管理菜单 + 添加自定义工具卡）
 - `tools/CustomToolEmbed.tsx` / `tools/CustomToolDialog.tsx` — 自定义工具页内 iframe 视图（开放页眉+返回全部工具；sandbox + postMessage 握手）/ 新建编辑弹层
-- `tools/StageRundownTool.tsx` + `ProgramFormDialog.tsx` + `ExecutionPanel.tsx` + `ScreenShareDialog.tsx` + `StageClaimLinksDialog.tsx` — 流程单编排（URL `rid`、来源编号/换台/控台备注、已采纳正式版徽章与快捷正式件入口、待接收选单横幅与老条目认领关联）/节目表单/导出/执行控台/大屏分享管理
+- `tools/StageRundownTool.tsx` + `ProgramFormDialog.tsx` + `ExecutionPanel.tsx` + `ScreenShareDialog.tsx` + `StageClaimLinksDialog.tsx` + `PostAssignmentsDialog.tsx` + `ReleasePublishDialog.tsx` + `ConsoleMediaPackDialog.tsx` — 流程单编排（URL `rid`、`定稿 vN` 徽章、来源编号/换台/控台备注、已采纳正式版徽章与快捷正式件入口、岗位委派、定稿预检差异发布与回退重发、增量播放包与三岗脱敏导出、待接收选单横幅与老条目认领关联）/节目表单/导出/执行控台/大屏分享管理
 - `tools/StageSignupTool.tsx` + `SignupGridView.tsx` + `SignupTableImportDialog.tsx` + `SignupBatchAccessDialog.tsx` + `StageFormConfigDialog.tsx` + `SignupItemDialog.tsx` + `SignupReviewDialog.tsx` + `SignupReviewWorkbench.tsx` + `SignupDecisionDialog.tsx` + `StageSyncPreviewDialog.tsx` + `DeliverablesDrawer.tsx` + `DeliverableRemindersDialog.tsx` + `stageConflicts.ts` — 负责人总表（冻结列/排序/方向键/内联编辑/409 冲突对照/换台与冲突定位/正式件与排期状态筛选）、表格粘贴列映射导入、批次委派、自助报名配置与重发回执、一屏审片工作台（按版本投票/历史归档/标坏催补模板）、拍板/候补/撤销/退演弹窗（422 无试演片强确认）、三向差异同步与双角色待接收选单、正式交付件管理抽屉（规格/QQ授权/试播/采纳/免交/补交链）、催补清单弹窗、双口径 CSV 导出、移动端卡片与只读详情抽屉
 - `components/stage/{StageMediaUploader.tsx,stageDuration.ts}` — 公开报名与回执共用的 8 MB 断点续传音视频上传器及 `mm:ss` / 小数分钟待确认解析工具
-- `tools/SwipeRow.tsx` — 触屏侧滑操作行；`tools/rundownExport.ts` — 时间推算/文本/PNG 导出（纯前端）；`tools/rundownExecution.ts` — 执行态推算纯函数（延误/超时/预计时间/实时级联推算开始与结束）
+- `tools/SwipeRow.tsx` — 触屏侧滑操作行；`tools/rundownExport.ts` — 时间推算/文本/PNG 导出及三岗脱敏定稿导出、播放包清单与 `.sh`/`.bat` 下载（纯前端）；`tools/rundownExecution.ts` — 执行态推算纯函数（延误/超时/预计时间/实时级联推算开始与结束）
 - `tools/LostFoundTool.tsx` + `LostFoundItemDialog.tsx` + `LostFoundClaimDialog.tsx` — 失物列表/登记表单(multipart 单照片)/认领备注弹层 + 公开分享开关卡
 
 ### 演示站 `src/demo/`（`npm run build:demo`，浏览器内 mock 全部 /api）
 - `install.ts` — installDemo：包装 window.fetch 拦截 /api/*；恢复 sessionStorage 内存库并清理会话遗留文件；resetDemo 等待在途请求及文件回收后清除会话
 - `router.ts` — def/route：`:param` 模板路由 + 80ms 延迟；Ctx 透传 Authorization 头（open/me 识别 anonk_demo_*）
-- `seed.ts` — buildSeed（DB_VERSION=16）：相对当前时刻生成演示数据（含两层物料类别、未注册成员档案、舞台报名稳定编号/委派、归档历史票数与候补 #1、自助报名体验令牌 demo-stage-form / demo-stage-receipt、S1 无变化 / S2 三向冲突与待接收选单 ssp-01、S1 正式件已采纳 v2 + 失败 v3 / S2 待试播与缺件及补交链令牌 demo-deliverable-token、两条自定义工具种子）
+- `seed.ts` — buildSeed（DB_VERSION=17）：相对当前时刻生成演示数据（含两层物料类别、未注册成员档案、舞台报名稳定编号/委派、归档历史票数与候补 #1、自助报名体验令牌 demo-stage-form / demo-stage-receipt、S1 无变化 / S2 三向冲突与待接收选单 ssp-01、S1 正式件已采纳 v2 + 失败 v3 / S2 待试播与缺件及补交链令牌 demo-deliverable-token、`sr-01` 已发布定稿 v1 演示实时 `media_replaced` 差异与增量播放包、两条自定义工具种子）
 - `types.ts` / `helpers.ts` — Db/Ctx/Handler 类型 / 错误信封·权限·文件存取；大文件 IndexedDB 持久化、共享锁保护活跃标签页、删除与孤立文件回收
 - `aggregate.ts` — R1–R7 聚合（注释标注移植自后端哪个服务）
 - `handlers/*.ts`（16 个）— 按域复刻后端路由：auth/projects/externalMembers/todos/finance/materials/physical/accounts/dashboard/work/stageRundowns/stageSignups/customTools/open/lostFound + index.ts 合并路由表

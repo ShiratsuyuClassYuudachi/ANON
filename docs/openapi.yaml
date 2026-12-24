@@ -6750,6 +6750,260 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-rundowns/{rid}/post-assignments:
+    patch:
+      tags: [舞台 Rundown]
+      summary: 更新流程单岗位委派（控台/催场）
+      description: 需 tools:manage 权限且禁用 API 密钥；仅允许委派当前项目的有效成员或超管。递增 rev。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: rid
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                consoleUserIds:
+                  type: array
+                  items: { type: string }
+                stagehandUserIds:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          description: 岗位委派已更新
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [postAssignments, rundown]
+                properties:
+                  postAssignments: { type: object }
+                  rundown: { type: object }
+        '400':
+          description: 参数错误或非项目成员（bad_request）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限或 API 密钥禁用
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-rundowns/{rid}/releases:
+    get:
+      tags: [舞台 Rundown]
+      summary: 列出已发布的流程单定稿版本
+      description: 仅返回 status=published 的不可变定稿快照（按版本号倒序，不含 staging）。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: rid
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 定稿版本列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [latestReleaseVersion, releases]
+                properties:
+                  latestReleaseVersion: { type: integer }
+                  releases:
+                    type: array
+                    items: { $ref: '#/components/schemas/StageReleaseSummary' }
+        '404':
+          description: 流程单不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    post:
+      tags: [舞台 Rundown]
+      summary: 原子发布流程单定稿快照（两阶段提交）
+      description: 需 tools:manage 权限。先写入 staging 复核全部锁定文件后再原子切换 published 与 latestReleaseId；同 clientOpId 幂等重放。存在硬阻断返回 422 release_blocked，存在软警告且未填 warningAck 返回 422 warning_ack_required，修订号过期返回 409 release_stale。支持传 basedOnReleaseVersion 基于历史版本回退重新发布。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: rid
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedRundownRev, clientOpId]
+              properties:
+                expectedRundownRev: { type: integer }
+                rundownRev: { type: integer }
+                clientOpId: { type: string }
+                releaseNote: { type: string }
+                warningAck: { type: string }
+                notifyPosts:
+                  type: array
+                  items:
+                    type: string
+                    enum: [console, stagehand]
+                basedOnReleaseVersion: { type: integer, nullable: true }
+      responses:
+        '200':
+          description: 幂等重放返回已发布结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deduplicated, release, latestReleaseVersion]
+                properties:
+                  deduplicated: { type: boolean }
+                  release: { $ref: '#/components/schemas/StageReleaseSummary' }
+                  latestReleaseVersion: { type: integer }
+        '201':
+          description: 新定稿快照已发布
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deduplicated, release, latestReleaseVersion]
+                properties:
+                  deduplicated: { type: boolean }
+                  release: { $ref: '#/components/schemas/StageReleaseSummary' }
+                  latestReleaseVersion: { type: integer }
+        '409':
+          description: 草稿已更新（release_stale）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: 阻断未清或未确认警告（release_blocked / warning_ack_required）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-rundowns/{rid}/releases/preview:
+    post:
+      tags: [舞台 Rundown]
+      summary: 预检定稿发布阻断、警告与结构化差异卡
+      description: 需 tools:manage 权限。纯只读，对比上一版已发布定稿生成 changes[]、suggestedNotifyPosts 与 affectedFollowingCount。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: rid
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                basedOnReleaseVersion: { type: integer, nullable: true }
+      responses:
+        '200':
+          description: 预检结果与差异卡
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StageReleasePreviewResponse' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-rundowns/{rid}/releases/{ver}/media-pack:
+    get:
+      tags: [舞台 Rundown]
+      summary: 获取按出场序增量播放包清单与重命名脚本
+      description: 仅控台岗位或舞台管理者可访问；按 sha256 对比 compareTo（默认上一版）标记 download / rename_only / unchanged 并生成 .sh / .bat 0 字节重命名脚本。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: rid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: ver
+          in: path
+          required: true
+          schema: { type: string }
+        - name: compareTo
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: 增量播放包与重命名脚本
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StageReleaseMediaPackResponse' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 定稿不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-rundowns/{rid}/releases/{ver}:
+    get:
+      tags: [舞台 Rundown]
+      summary: 按岗位严格脱敏读取指定版本定稿快照
+      description: ver 可为整数或 latest。console 仅控台/舞台管理者；stagehand 仅催场/控台/舞台管理者（不含 fileId/下载直链）；public_summary 全项目成员可读。全部视图均剔除联系方式、内部备注、评语与试演视频。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: rid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: ver
+          in: path
+          required: true
+          schema: { type: string }
+        - name: view
+          in: query
+          schema:
+            type: string
+            enum: [console, stagehand, public_summary]
+      responses:
+        '200':
+          description: 分岗脱敏定稿快照
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StageReleaseViewResponse' }
+        '403':
+          description: 无岗位访问权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 定稿不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /api/projects/{id}/stage-rundowns/{rid}/execution/start:
     post:
       tags: [舞台 Rundown]
@@ -12588,3 +12842,80 @@ components:
         productionSpec: { $ref: '#/components/schemas/StageProductionSpec' }
         tokenMeta: { type: object }
         limits: { type: object }
+
+    StageReleaseSummary:
+      type: object
+      required: [id, releaseVersion, itemCount, fileCount, changeCount, publishedBy, publishedByName]
+      properties:
+        id: { type: string }
+        releaseVersion: { type: integer }
+        releaseNote: { type: string }
+        warningAck: { type: string }
+        notifyPosts:
+          type: array
+          items: { type: string }
+        basedOnReleaseVersion: { type: integer, nullable: true }
+        itemCount: { type: integer }
+        fileCount: { type: integer }
+        changeCount: { type: integer }
+        affectedFollowingCount: { type: integer }
+        publishedBy: { type: string }
+        publishedByName: { type: string }
+        publishedAt: { type: string, format: date-time, nullable: true }
+
+    StageReleasePreviewResponse:
+      type: object
+      required: [rundownId, rundownName, rundownRev, latestReleaseVersion, nextReleaseVersion, canPublish, blockers, warnings, changes, suggestedNotifyPosts, affectedFollowingCount]
+      properties:
+        rundownId: { type: string }
+        rundownName: { type: string }
+        rundownRev: { type: integer }
+        latestReleaseVersion: { type: integer }
+        nextReleaseVersion: { type: integer }
+        basedOnReleaseVersion: { type: integer, nullable: true }
+        canPublish: { type: boolean }
+        blockers:
+          type: array
+          items: { type: object }
+        warnings:
+          type: array
+          items: { type: object }
+        changes:
+          type: array
+          items: { type: object }
+        suggestedNotifyPosts:
+          type: array
+          items: { type: string }
+        affectedFollowingCount: { type: integer }
+        itemCount: { type: integer }
+        totalFileCount: { type: integer }
+
+    StageReleaseViewResponse:
+      type: object
+      required: [release, view, items]
+      properties:
+        release: { type: object }
+        view:
+          type: string
+          enum: [console, stagehand, public_summary]
+        items:
+          type: array
+          items: { type: object }
+
+    StageReleaseMediaPackResponse:
+      type: object
+      required: [rundownId, rundownName, releaseVersion, summary, files, renameScripts]
+      properties:
+        rundownId: { type: string }
+        rundownName: { type: string }
+        releaseVersion: { type: integer }
+        compareToVersion: { type: integer, nullable: true }
+        summary: { type: object }
+        files:
+          type: array
+          items: { type: object }
+        renameScripts:
+          type: object
+          properties:
+            sh: { type: string }
+            bat: { type: string }

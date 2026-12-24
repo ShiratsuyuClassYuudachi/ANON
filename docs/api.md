@@ -1148,6 +1148,17 @@ multipart/form-data，字段同 POST（均可选），另支持 `removeAttachmen
 请求：`{ expectedRundownRev?: number, links: [{ rundownItemId, signupId, signupItemId }] }`。补写来源锚点 `origin` 并递增 `rev`（防同报名条目重复绑定）。
 响应 200：`{ linkedCount, rundown }`；错误：400 `bad_request`；409 `EXECUTION_RUNNING` / `sync_stale` / `duplicate_link`
 
+### 岗位委派与定稿快照发布（A6）
+
+- **PATCH /api/projects/:id/stage-rundowns/:rid/post-assignments**（`tools:manage`，禁 API 密钥）：配置 `{ consoleUserIds: string[], stagehandUserIds: string[] }`（校验活动有效项目成员，递增 `rev`）。
+- **GET /api/projects/:id/stage-rundowns/:rid/releases**：返回 `status === 'published'` 的定稿版本列表 `{ latestReleaseVersion, releases }`（倒序，绝不返回 `staging`）。
+- **POST /api/projects/:id/stage-rundowns/:rid/releases/preview**（`tools:manage`）：纯只读预检（可选 `{ basedOnReleaseVersion }` 回退预览），返回 `canPublish`、硬阻断 `blockers[]`（空单/退演撤销/缺必交正式件/文件缺失或未试播）、软警告 `warnings[]`（超批次时长/同演员换装不足/待处理同步差异）、结构化差异卡 `changes[]`、`suggestedNotifyPosts` 与 `affectedFollowingCount`。
+- **POST /api/projects/:id/stage-rundowns/:rid/releases**（`tools:manage`）：两阶段原子发布（`staging → published`），请求 `{ expectedRundownRev, clientOpId, releaseNote?, warningAck?, notifyPosts?, basedOnReleaseVersion? }`；同 `clientOpId` 幂等返回 `{ deduplicated: true, ... }`，过期返 `409 release_stale`，硬阻断返 `422 release_blocked`，未确认警告返 `422 warning_ack_required`。
+- **GET /api/projects/:id/stage-rundowns/:rid/releases/:ver?view=console|stagehand|public_summary**：`ver` 支持版本号或 `latest`。`console` 限控台/管理者，`stagehand` 限催场/控台/管理者（**不含 `fileId` 与下载直链**），`public_summary` 全项目成员可读；全部视图剔除联系方式、内部备注、评语与试演视频。
+- **GET /api/projects/:id/stage-rundowns/:rid/releases/:ver/media-pack?compareTo=**：限控台/管理者，按 `sha256` 对比基准版（默认上一版）标记 `download` / `rename_only` / `unchanged`，返回出场序命名 `packFilename` 及 0 字节重命名脚本 `renameScripts.{sh,bat}`。
+
+> **文件保护与流程单防误删**：被已发布/已归档定稿引用的 `File` 记录与存储对象在删除附件或报名正式件时自动跳过物理删除；存在已发布定稿的流程单调用 `DELETE /:rid` 返回 `409 has_published_releases`。
+
 ### 执行控制（tools:manage）
 
 全部为 POST，统一响应 200：`{ rundown: StageRundown }`；公共错误：403 `forbidden`；404 `not_found`。
@@ -1175,12 +1186,16 @@ multipart/form-data，字段同 POST（均可选），另支持 `removeAttachmen
   now: string;                       // 服务器当前时刻（ISO）
   rundown: {
     name: string; startAt: string;
+    releaseVersion?: number | null;    // 已发布定稿时为定稿版号，草稿兼容模式为 null
+    publishedAt?: string | null;
     items: { id: string; name: string; durationMin: number; participants: { cn: string }[] }[];
     execution: StageExecution;
   };
   announcements: { id: string; title: string; content: string; publishedAt: string }[];
 }
 ```
+
+> **定稿优先策略**：一旦流程单存在已发布定稿（`latestReleaseId`），公开大屏**仅读取最新定稿快照的白名单字段**，草稿修改不会误露大屏；从未发布定稿的旧流程单仍兼容展示草稿。
 
 白名单：items **不含** `note`/`attachments`，participants **仅 `cn`**（联系方式不外泄）；`announcements` 仅 `type=emergency` + 未过期 + 全员可见（visibility 双空）的前 5 条（isPinned、publishedAt 倒序）。
 
