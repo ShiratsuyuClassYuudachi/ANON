@@ -3,7 +3,7 @@ import { encryptWithPassphrase } from '../crypto';
 import type { Db, DbProject, DbStage, DbUser } from './types';
 
 /** 种子结构版本：变更时递增，旧会话数据自动作废重种，防 schema 漂移 */
-export const DB_VERSION = 15;
+export const DB_VERSION = 16;
 
 // 种子数据：全部日期相对构建时刻（new Date()）计算，保证演示站任何时候打开都「正在进行中」。
 
@@ -517,7 +517,10 @@ export async function buildSeed(): Promise<Db> {
         maxBatchStorageMb: 2048,
       },
       items: [
-        { id: 'ssi-01', code: 'S1', rev: 1, name: '宅歌连唱', programType: '演唱', durationMin: 20, participants: [{ cn: '千羽', contact: '微信 qianyu_live' }], primaryContact: { name: '千羽', contact: '微信 qianyu_live' }, auditionUrl: 'https://www.bilibili.com/video/BV1demo001', constraints: { unavailableSlots: [], minChangeoverMin: 2, propsNote: '手持麦 2 支', venueNote: '' }, completeness: 'complete', isWaitlist: false, withdrawnAt: null, withdrawnReason: '', source: 'manual', note: '', status: 'approved',
+        { id: 'ssi-01', code: 'S1', rev: 1, name: '宅歌连唱', programType: '演唱', durationMin: 20, participants: [{ cn: '千羽', contact: '微信 qianyu_live' }], primaryContact: { name: '千羽', contact: '微信 qianyu_live' }, auditionUrl: 'https://www.bilibili.com/video/BV1demo001', constraints: { unavailableSlots: [], minChangeoverMin: 2, propsNote: '手持麦 2 支', venueNote: '' },
+          productionSpec: { cueStart: '演员上台定格后起播', fadeOut: '结尾 3 秒淡出', micCount: 2, entryDirection: '左上右退', changeoverNote: '手持麦提前测音' },
+          authorizedQqOpenIds: ['DEMO_QQ_OPENID_S1'],
+          completeness: 'complete', isWaitlist: false, withdrawnAt: null, withdrawnReason: '', source: 'manual', note: '', status: 'approved',
           reviews: [
             { userId: 'u-01', decision: 'approve', comment: '上届压轴，唱功稳', updatedAt: rel(-1, -5) },
             { userId: 'u-02', decision: 'approve', comment: '', updatedAt: rel(-1, -3) },
@@ -538,6 +541,113 @@ export async function buildSeed(): Promise<Db> {
         { id: 'ssi-06', code: 'S6', rev: 1, name: '乐队 Live《黄昏列车》', programType: '乐队', durationMin: 30, participants: [{ cn: '老白', contact: '' }], primaryContact: { name: '老白', contact: '微信 laobai-h' }, auditionUrl: '', constraints: { unavailableSlots: ['11:30-12:00'], minChangeoverMin: 10, propsNote: '架子鼓+电吉他', venueNote: '需提前接电与返听' }, completeness: 'need_fix', isWaitlist: false, withdrawnAt: null, withdrawnReason: '', source: 'manual', note: '需提前接电与返听', status: 'pending', reviews: [] },
       ],
       createdBy: 'u-demo', createdAt: rel(-2), updatedAt: rel(-1),
+    },
+  ];
+
+  const stageDeliverables: NonNullable<Db['stageDeliverables']> = [
+    {
+      id: 'sd-01',
+      projectId: 'p-demo',
+      signupId: 'ss-01',
+      signupItemId: 'ssi-01',
+      kind: 'audio_track',
+      title: '正式伴奏音频',
+      required: true,
+      assigneeUserId: 'u-01',
+      dueAt: dayAt(19, 20),
+      specNote: '建议 WAV/FLAC 或 ≥320kbps MP3，标注起播点',
+      status: 'adopted',
+      adoptedVersion: 2,
+      adoptedBy: 'u-demo',
+      adoptedAt: rel(-1, -2),
+      waivedReason: '',
+      waivedBy: null,
+      waivedAt: null,
+      rev: 3,
+      versions: [
+        {
+          version: 1, fileId: 'df-sd-01', filename: '宅歌连唱_伴奏_v1.mp3', mime: 'audio/mpeg', size: 4_120_320,
+          sha256: 'demo-sha-sd01-v1', durationSec: 1200, source: 'public_deliverable',
+          submittedByUserId: null, submittedByLabel: '补交链 S1', submittedAt: rel(-2, -4),
+          checkStatus: 'passed', checkNote: '音质清晰', checkedBy: 'u-demo', checkedAt: rel(-2, -2),
+        },
+        {
+          version: 2, fileId: 'df-sd-02', filename: '宅歌连唱_伴奏_v2_正式.wav', mime: 'audio/wav', size: 12_540_000,
+          sha256: 'demo-sha-sd01-v2', durationSec: 1200, source: 'member',
+          submittedByUserId: 'u-01', submittedByLabel: '阿凌', submittedAt: rel(-1, -5),
+          checkStatus: 'passed', checkNote: '电平正常，无底噪', checkedBy: 'u-demo', checkedAt: rel(-1, -3),
+        },
+        {
+          version: 3, fileId: 'df-sd-03', filename: '宅歌连唱_伴奏_v3_修订.mp3', mime: 'audio/mpeg', size: 4_280_100,
+          sha256: 'demo-sha-sd01-v3', durationSec: 1215, source: 'qq',
+          submittedByUserId: null, submittedByLabel: '千羽（QQ 私聊）', submittedAt: rel(0, -3),
+          checkStatus: 'failed', checkNote: '前奏静音 15 秒', checkedBy: 'u-demo', checkedAt: rel(0, -1),
+        },
+      ],
+    },
+    {
+      id: 'sd-02',
+      projectId: 'p-demo',
+      signupId: 'ss-01',
+      signupItemId: 'ssi-02',
+      kind: 'audio_track',
+      title: '正式走秀配乐',
+      required: true,
+      assigneeUserId: 'u-01',
+      dueAt: dayAt(19, 20),
+      specNote: '确认剪辑总时长与舞台走位节奏一致',
+      status: 'uploaded_pending_check',
+      adoptedVersion: null,
+      adoptedBy: null,
+      adoptedAt: null,
+      waivedReason: '',
+      waivedBy: null,
+      waivedAt: null,
+      rev: 1,
+      versions: [
+        {
+          version: 1, fileId: 'df-sd-04', filename: 'COS走秀_配乐_v1.mp3', mime: 'audio/mpeg', size: 6_840_000,
+          sha256: 'demo-sha-sd02-v1', durationSec: 1500, source: 'public_deliverable',
+          submittedByUserId: null, submittedByLabel: '补交链 S2', submittedAt: rel(0, -2),
+          checkStatus: 'pending', checkNote: '', checkedBy: null, checkedAt: null,
+        },
+      ],
+    },
+    {
+      id: 'sd-03',
+      projectId: 'p-demo',
+      signupId: 'ss-01',
+      signupItemId: 'ssi-02',
+      kind: 'bg_video',
+      title: '主屏背景视频',
+      required: true,
+      assigneeUserId: null,
+      dueAt: dayAt(19, 20),
+      specNote: '1080p MP4（H.264），无音轨或静音',
+      status: 'pending',
+      adoptedVersion: null,
+      adoptedBy: null,
+      adoptedAt: null,
+      waivedReason: '',
+      waivedBy: null,
+      waivedAt: null,
+      rev: 1,
+      versions: [],
+    },
+  ];
+
+  const stageDeliverableTokens: NonNullable<Db['stageDeliverableTokens']> = [
+    {
+      token: 'demo-deliverable-token',
+      projectId: 'p-demo',
+      signupId: 'ss-01',
+      itemId: 'ssi-01',
+      deliverableId: 'sd-01',
+      maxUploads: 5,
+      usedUploads: 1,
+      expiresAt: dayAt(20, 23, 59),
+      revokedAt: null,
+      createdAt: rel(-1),
     },
   ];
 
@@ -626,6 +736,8 @@ export async function buildSeed(): Promise<Db> {
     stageSignups,
     stageSyncProposals,
     stageSyncReceipts: [],
+    stageDeliverables,
+    stageDeliverableTokens,
     lostFoundItems,
     lostFoundShares,
     screenShares,

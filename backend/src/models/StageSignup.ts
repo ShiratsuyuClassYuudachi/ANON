@@ -93,6 +93,14 @@ export interface IStageDecisionLog {
   at: Date;
 }
 
+export interface IStageProductionSpec {
+  cueStart: string;
+  fadeOut: string;
+  micCount: number | null;
+  entryDirection: string;
+  changeoverNote: string;
+}
+
 export interface IStageSignupItem {
   _id: Types.ObjectId;
   code: string;
@@ -119,6 +127,8 @@ export interface IStageSignupItem {
   status: 'pending' | 'approved' | 'rejected';
   reviews: IStageSignupReview[];
   decisionLogs: IStageDecisionLog[];
+  productionSpec: IStageProductionSpec;
+  authorizedQqOpenIds: string[];
 }
 
 export interface IStageSignup {
@@ -280,6 +290,24 @@ const schema = new Schema<IStageSignup>(
             ],
             default: [],
           },
+          productionSpec: {
+            _id: false,
+            type: {
+              cueStart: { type: String, default: '' },
+              fadeOut: { type: String, default: '' },
+              micCount: { type: Number, default: null },
+              entryDirection: { type: String, default: '' },
+              changeoverNote: { type: String, default: '' },
+            },
+            default: () => ({
+              cueStart: '',
+              fadeOut: '',
+              micCount: null,
+              entryDirection: '',
+              changeoverNote: '',
+            }),
+          },
+          authorizedQqOpenIds: { type: [String], default: [] },
         },
       ],
       default: [],

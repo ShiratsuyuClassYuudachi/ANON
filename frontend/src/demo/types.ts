@@ -448,6 +448,14 @@ export interface DbStageSignupItem {
   reopenUntil?: string | null;
   currentAuditionVersion?: number;
   needsReapproval?: boolean;
+  productionSpec?: {
+    cueStart: string;
+    fadeOut: string;
+    micCount: number | null;
+    entryDirection: string;
+    changeoverNote: string;
+  };
+  authorizedQqOpenIds?: string[];
   source?: 'manual' | 'table_import' | 'public_form' | 'qq';
   note: string;
   status: 'pending' | 'approved' | 'rejected';
@@ -545,6 +553,59 @@ export interface DbExternalMember extends ExternalMember {
   };
 }
 
+export interface DbStageDeliverableVersion {
+  version: number;
+  fileId: string;
+  filename: string;
+  mime: string;
+  size: number;
+  sha256: string;
+  durationSec: number | null;
+  source: 'member' | 'qq' | 'public_deliverable';
+  submittedByUserId: string | null;
+  submittedByLabel: string;
+  submittedAt: string;
+  checkStatus: 'pending' | 'passed' | 'failed';
+  checkNote: string;
+  checkedBy: string | null;
+  checkedAt: string | null;
+}
+
+export interface DbStageDeliverable {
+  id: string;
+  projectId: string;
+  signupId: string;
+  signupItemId: string;
+  kind: 'audio_track' | 'bg_video' | 'lighting_cue' | 'stage_plot' | 'other';
+  title: string;
+  required: boolean;
+  assigneeUserId: string | null;
+  dueAt: string | null;
+  specNote: string;
+  status: 'pending' | 'uploaded_pending_check' | 'check_failed' | 'checked_ok' | 'adopted' | 'waived' | 'closed';
+  adoptedVersion: number | null;
+  adoptedBy: string | null;
+  adoptedAt: string | null;
+  waivedReason: string;
+  waivedBy: string | null;
+  waivedAt: string | null;
+  versions: DbStageDeliverableVersion[];
+  rev: number;
+}
+
+export interface DbStageDeliverableToken {
+  token: string;
+  projectId: string;
+  signupId: string;
+  itemId: string;
+  deliverableId: string;
+  maxUploads: number;
+  usedUploads: number;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
 export interface Db {
   version: number;
   currentUserId: string | null;
@@ -573,6 +634,8 @@ export interface Db {
   stageSignups: DbStageSignup[];
   stageSyncProposals?: DbStageSyncProposal[];
   stageSyncReceipts?: DbStageSyncReceipt[];
+  stageDeliverables?: DbStageDeliverable[];
+  stageDeliverableTokens?: DbStageDeliverableToken[];
   lostFoundItems: DbLostFoundItem[];
   lostFoundShares: DbLostFoundShare[];
   screenShares: DbScreenShare[];

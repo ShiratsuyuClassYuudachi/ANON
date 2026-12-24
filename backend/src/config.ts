@@ -25,6 +25,8 @@ export const config = {
   trialEmail: (process.env.TRIAL_EMAIL ?? 'admin@test.com').toLowerCase(),
   // 舞台报名试演音视频单文件上限（MB），默认 200
   stageAuditionMaxMb: Math.max(10, Number(process.env.STAGE_AUDITION_MAX_MB ?? 200) || 200),
+  // 舞台正式交付件单文件上限（MB），默认 500
+  stageDeliverableMaxMb: Math.max(10, Number(process.env.STAGE_DELIVERABLE_MAX_MB ?? 500) || 500),
   smtp: {
     host: process.env.SMTP_HOST ?? '',
     port: Number(process.env.SMTP_PORT ?? 587),

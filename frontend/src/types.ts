@@ -305,12 +305,24 @@ export interface StagePostAssignments {
   consoleUserIds: string[];
   stagehandUserIds: string[];
 }
+export interface StageRundownAdoptedDeliverable {
+  deliverableId: string;
+  kind: StageDeliverableKind;
+  title: string;
+  adoptedVersion: number;
+  fileId: string;
+  filename: string;
+  size: number;
+  sha256: string;
+  mime: string;
+}
 export interface StageRundownItem {
   id: string; name: string; durationMin: number;
   changeoverMin?: number;
   cueNote?: string;
   participants: StageParticipant[]; attachments: StageRundownAttachment[]; note: string;
   origin?: StageRundownItemOrigin | null;
+  adoptedDeliverables?: StageRundownAdoptedDeliverable[];
 }
 export type StageExecutionStatus = 'idle' | 'running' | 'finished';
 export interface StageActual { itemId: string; startedAt: string; endedAt: string | null }
@@ -563,6 +575,158 @@ export interface StageSignupReview {
   archived?: boolean;
   updatedAt: string;
 }
+export type StageDeliverableKind = 'audio_track' | 'bg_video' | 'lighting_cue' | 'stage_plot' | 'other';
+export type StageDeliverableStatus =
+  | 'pending'
+  | 'uploaded_pending_check'
+  | 'check_failed'
+  | 'checked_ok'
+  | 'adopted'
+  | 'waived'
+  | 'closed';
+export type StageDeliverableCheckStatus = 'pending' | 'passed' | 'failed';
+export type StageDeliverableVersionSource = 'member' | 'qq' | 'public_deliverable';
+
+export interface StageProductionSpec {
+  cueStart: string;
+  fadeOut: string;
+  micCount: number | null;
+  entryDirection: string;
+  changeoverNote: string;
+}
+
+export interface StageDeliverableVersion {
+  version: number;
+  fileId: string;
+  filename: string;
+  mime: string;
+  size: number;
+  sha256: string;
+  durationSec: number | null;
+  source: StageDeliverableVersionSource;
+  submittedByLabel: string;
+  submittedAt: string;
+  checkStatus: StageDeliverableCheckStatus;
+  checkNote: string;
+  checkedByName: string | null;
+  checkedAt: string | null;
+}
+
+export interface StageDeliverableActiveToken {
+  maxUploads: number;
+  usedUploads: number;
+  remainingUploads: number;
+  expiresAt: string | null;
+  createdAt: string;
+}
+
+export interface StageDeliverable {
+  id: string;
+  signupId: string;
+  signupItemId: string;
+  kind: StageDeliverableKind;
+  title: string;
+  required: boolean;
+  assigneeUserId: string | null;
+  assigneeName: string | null;
+  dueAt: string | null;
+  specNote: string;
+  status: StageDeliverableStatus;
+  adoptedVersion: number | null;
+  adoptedByName: string | null;
+  adoptedAt: string | null;
+  waivedReason: string;
+  waivedByName: string | null;
+  waivedAt: string | null;
+  activeToken: StageDeliverableActiveToken | null;
+  versions: StageDeliverableVersion[];
+  rev: number;
+}
+
+export interface StageDeliverableAccess {
+  isStageAdmin: boolean;
+  isBatchManager: boolean;
+  isConsole: boolean;
+  canView: boolean;
+  canManage: boolean;
+  canCheck: boolean;
+  canAdopt: boolean;
+}
+
+export interface StageDeliverableSummary {
+  state: 'locked' | 'collecting' | 'ready' | 'closed';
+  totalCount: number;
+  requiredCount: number;
+  readyCount: number;
+  pendingCheckCount: number;
+  missingCount: number;
+  failedCount: number;
+}
+
+export interface StageDeliverableRemindersResponse {
+  reminders: Array<{
+    contactKey: string;
+    contactName: string;
+    contactValue: string;
+    entries: Array<{
+      signupItemId: string;
+      itemCode: string;
+      itemName: string;
+      deliverableId: string;
+      title: string;
+      kind: 'missing' | 'reupload';
+      reason: string;
+    }>;
+    message: string;
+  }>;
+  pendingCheck: Array<{
+    signupItemId: string;
+    itemCode: string;
+    itemName: string;
+    deliverableId: string;
+    title: string;
+    version: number;
+    filename: string;
+    submittedAt: string;
+  }>;
+}
+
+export interface PublicStageDeliverableResponse {
+  projectName: string;
+  batchName: string;
+  itemCode: string;
+  itemName: string;
+  deliverable: {
+    id: string;
+    kind: StageDeliverableKind;
+    title: string;
+    required: boolean;
+    dueAt: string | null;
+    specNote: string;
+    status: StageDeliverableStatus;
+    hasAdoptedVersion: boolean;
+    latestFeedback: {
+      version: number;
+      checkNote: string;
+      checkedAt: string | null;
+    } | null;
+    versionCount: number;
+  };
+  productionSpec: StageProductionSpec;
+  tokenMeta: {
+    maxUploads: number;
+    usedUploads: number;
+    remainingUploads: number;
+    expiresAt: string | null;
+  };
+  limits: {
+    maxFileSizeBytes: number;
+    maxFileSizeMb: number;
+    chunkSizeBytes: number;
+    allowedExtensions: string[];
+  };
+}
+
 export interface StageSignupItem {
   id: string;
   code: string;
@@ -578,6 +742,9 @@ export interface StageSignupItem {
   currentAuditionVersion?: number;
   needsReapproval?: boolean;
   constraints: StageSignupConstraints;
+  productionSpec?: StageProductionSpec;
+  authorizedQqOpenIds?: string[];
+  deliverableSummary?: StageDeliverableSummary;
   completeness: StageSignupCompleteness;
   isWaitlist: boolean;
   waitlistOrder?: number | null;

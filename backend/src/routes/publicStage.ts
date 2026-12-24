@@ -5,6 +5,8 @@ import { materialChunkUpload } from '../middleware/upload';
 import { File, type FileDoc } from '../models/File';
 import { Project } from '../models/Project';
 import { StageAuditionMedia } from '../models/StageAuditionMedia';
+import { StageDeliverable } from '../models/StageDeliverable';
+import { StagePublicToken } from '../models/StagePublicToken';
 import { StageSignup } from '../models/StageSignup';
 import { StageSubmissionReceipt } from '../models/StageSubmissionReceipt';
 import {
@@ -12,10 +14,18 @@ import {
   appendStageChunk,
   cancelStageUpload,
   getStageUploadStatus,
+  STAGE_CHUNK_SIZE,
+  STAGE_DELIVERABLE_EXT_TO_MIME,
+  stageDeliverableMaxBytes,
   StageUploadOffsetError,
   startStageUpload,
   takeStageUpload,
 } from '../services/chunkUploads';
+import {
+  addDeliverableCandidateVersion,
+  DuplicateDeliverableFileError,
+  normalizeProductionSpec,
+} from '../services/stageDeliverables';
 import {
   appendAuditionMediaVersion,
   computeReceiptEditability,
@@ -288,13 +298,30 @@ publicStageRouter.post(
 // ---------- 2. 公开 8 MB 断点续传分片上传 ----------
 
 async function resolveUploadToken(req: Request) {
-  const tokenDoc = await verifyPublicToken(readTokenFromReq(req), ['batch_form', 'item_receipt']);
+  const tokenDoc = await verifyPublicToken(readTokenFromReq(req), ['batch_form', 'item_receipt', 'deliverable_upload']);
   const signup = await StageSignup.findById(tokenDoc.signupId);
   if (!signup) {
     await abortUploadsByToken(tokenDoc._id.toString());
     throw new AppError(404, 'not_found', '报名批次不存在');
   }
   const cfg = normalizeFormConfig(signup.formConfig);
+  if (tokenDoc.kind === 'deliverable_upload') {
+    if (tokenDoc.usedUploads >= tokenDoc.maxUploads) {
+      await abortUploadsByToken(tokenDoc._id.toString());
+      throw new AppError(410, 'token_exhausted', '该补交链接已达到上传次数上限，请联系负责人重发');
+    }
+    const item = tokenDoc.itemId ? signup.items.id(tokenDoc.itemId) : null;
+    if (!item || item.status !== 'approved' || item.withdrawnAt) {
+      await abortUploadsByToken(tokenDoc._id.toString());
+      throw new AppError(410, 'item_closed', '该节目已退演或撤销录用，补交链接已失效');
+    }
+    const deliv = tokenDoc.deliverableId ? await StageDeliverable.findById(tokenDoc.deliverableId).lean() : null;
+    if (!deliv || deliv.status === 'closed' || deliv.status === 'waived') {
+      await abortUploadsByToken(tokenDoc._id.toString());
+      throw new AppError(410, 'deliverable_closed', '该交付项已关闭或已免交');
+    }
+    return { tokenDoc, signup, cfg, purpose: 'stage_deliverable' as const };
+  }
   if (cfg.auditionMode === 'external_link') {
     throw new AppError(403, 'upload_disabled', '本批次仅支持填写视频外链，未开放直接上传');
   }
@@ -315,20 +342,21 @@ async function resolveUploadToken(req: Request) {
     const edit = computeReceiptEditability(signup, item);
     if (!edit.editable) throw new AppError(403, 'edit_closed', edit.reason);
   }
-  return { tokenDoc, signup, cfg };
+  return { tokenDoc, signup, cfg, purpose: 'stage_audition' as const };
 }
 
 publicStageRouter.post(
   '/stage-uploads',
   uploadLimiter,
   ah(async (req, res) => {
-    const { tokenDoc, signup, cfg } = await resolveUploadToken(req);
+    const { tokenDoc, signup, cfg, purpose } = await resolveUploadToken(req);
     const b = (req.body ?? {}) as Record<string, unknown>;
     const session = await startStageUpload({
       tokenId: tokenDoc._id.toString(),
       projectId: signup.projectId.toString(),
       signupId: signup._id.toString(),
       itemId: tokenDoc.itemId ? tokenDoc.itemId.toString() : null,
+      purpose,
       ip: req.ip || 'unknown',
       filename: b.filename,
       mime: b.mime,
@@ -381,7 +409,7 @@ publicStageRouter.delete(
   '/stage-uploads/:uploadId',
   uploadLimiter,
   ah(async (req, res) => {
-    const tokenDoc = await verifyPublicToken(readTokenFromReq(req), ['batch_form', 'item_receipt']);
+    const tokenDoc = await verifyPublicToken(readTokenFromReq(req), ['batch_form', 'item_receipt', 'deliverable_upload']);
     await cancelStageUpload(req.params.uploadId, tokenDoc._id.toString());
     res.json({ ok: true });
   }),
@@ -587,5 +615,179 @@ publicStageRouter.get(
     const file = await File.findById(media.fileId).lean();
     if (!file || file.pendingDeleteAt) throw new AppError(404, 'not_found', '试演视频文件不存在');
     await sendStoredFile(res, file.path, undefined, { rangeHeader: req.headers.range, mime: file.mime });
+  }),
+);
+
+// ---------- 4. 专属正式件免注册补交链（严格单交付项，禁下载已采用文件） ----------
+
+publicStageRouter.get(
+  '/stage-deliverables/:token',
+  readLimiter,
+  ah(async (req, res) => {
+    const tokenDoc = await verifyPublicToken(req.params.token, ['deliverable_upload']);
+    if (tokenDoc.usedUploads >= tokenDoc.maxUploads) {
+      throw new AppError(410, 'token_exhausted', '该补交链接已达到上传次数上限，请联系活动负责人重发');
+    }
+    const [signup, project, deliv] = await Promise.all([
+      StageSignup.findById(tokenDoc.signupId),
+      Project.findById(tokenDoc.projectId, { name: 1 }).lean(),
+      tokenDoc.deliverableId ? StageDeliverable.findById(tokenDoc.deliverableId).lean() : Promise.resolve(null),
+    ]);
+    if (!signup || !project || !deliv || !tokenDoc.itemId) {
+      throw new AppError(404, 'not_found', '补交链接对应内容不存在');
+    }
+    const item = signup.items.id(tokenDoc.itemId);
+    if (!item || item.status !== 'approved' || item.withdrawnAt) {
+      throw new AppError(410, 'item_closed', '该节目已退演或撤销录用，补交链接已失效');
+    }
+    if (deliv.status === 'closed' || deliv.status === 'waived') {
+      throw new AppError(410, 'deliverable_closed', '该交付项已关闭或已免交');
+    }
+    const latest = (deliv.versions ?? []).reduce<(typeof deliv.versions)[number] | null>(
+      (best, v) => (!best || v.version > best.version ? v : best),
+      null,
+    );
+    const maxBytes = stageDeliverableMaxBytes();
+    res.json({
+      projectName: project.name,
+      batchName: signup.name,
+      itemCode: item.code ?? '',
+      itemName: item.name,
+      deliverable: {
+        id: deliv._id.toString(),
+        kind: deliv.kind,
+        title: deliv.title,
+        required: deliv.required,
+        dueAt: deliv.dueAt ?? null,
+        specNote: deliv.specNote ?? '',
+        status: deliv.status,
+        hasAdoptedVersion: deliv.adoptedVersion !== null,
+        latestFeedback:
+          latest && latest.checkStatus === 'failed'
+            ? { version: latest.version, checkNote: latest.checkNote, checkedAt: latest.checkedAt }
+            : null,
+        versionCount: (deliv.versions ?? []).length,
+      },
+      productionSpec: {
+        cueStart: item.productionSpec?.cueStart ?? '',
+        fadeOut: item.productionSpec?.fadeOut ?? '',
+        micCount: item.productionSpec?.micCount ?? null,
+        entryDirection: item.productionSpec?.entryDirection ?? '',
+        changeoverNote: item.productionSpec?.changeoverNote ?? '',
+      },
+      tokenMeta: {
+        maxUploads: tokenDoc.maxUploads,
+        usedUploads: tokenDoc.usedUploads,
+        remainingUploads: Math.max(0, tokenDoc.maxUploads - tokenDoc.usedUploads),
+        expiresAt: tokenDoc.expiresAt ?? null,
+      },
+      limits: {
+        maxFileSizeBytes: maxBytes,
+        maxFileSizeMb: Math.round(maxBytes / 1024 / 1024),
+        chunkSizeBytes: STAGE_CHUNK_SIZE,
+        allowedExtensions: Object.keys(STAGE_DELIVERABLE_EXT_TO_MIME),
+      },
+    });
+  }),
+);
+
+publicStageRouter.post(
+  '/stage-deliverables/:token',
+  submitLimiter,
+  ah(async (req, res) => {
+    const tokenDoc = await verifyPublicToken(req.params.token, ['deliverable_upload']);
+    if (tokenDoc.usedUploads >= tokenDoc.maxUploads) {
+      throw new AppError(410, 'token_exhausted', '该补交链接已达到上传次数上限，请联系活动负责人重发');
+    }
+    const [signup, deliv] = await Promise.all([
+      StageSignup.findById(tokenDoc.signupId),
+      tokenDoc.deliverableId ? StageDeliverable.findById(tokenDoc.deliverableId) : Promise.resolve(null),
+    ]);
+    if (!signup || !deliv || !tokenDoc.itemId) {
+      throw new AppError(404, 'not_found', '补交链接对应内容不存在');
+    }
+    const item = signup.items.id(tokenDoc.itemId);
+    if (!item || item.status !== 'approved' || item.withdrawnAt) {
+      throw new AppError(410, 'item_closed', '该节目已退演或撤销录用，补交链接已失效');
+    }
+    if (deliv.status === 'closed' || deliv.status === 'waived') {
+      throw new AppError(410, 'deliverable_closed', '该交付项已关闭或已免交');
+    }
+
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const uploadId = typeof b.uploadId === 'string' ? b.uploadId.trim() : '';
+    if (!uploadId) throw new AppError(400, 'bad_request', '请先上传正式交付文件');
+
+    const { file: stagedFile, sha256 } = await takeStageUpload(uploadId, tokenDoc._id.toString());
+    let fileDoc: FileDoc | null = null;
+    try {
+      const allowDuplicate = b.allowDuplicate === true;
+      if (sha256 && !allowDuplicate) {
+        const dup = (deliv.versions ?? []).find((v) => v.sha256 && v.sha256 === sha256);
+        if (dup) {
+          await deleteStored(stagedFile.path).catch(() => {});
+          throw new DuplicateDeliverableFileError(dup.version, dup.filename);
+        }
+      }
+
+      const [created] = await persistUploads([stagedFile], signup.projectId, null, {
+        purpose: 'stage_deliverable',
+        ownerEntityId: signup._id,
+        sourceType: 'public_deliverable',
+        uploaderLabel: `补交链 ${item.code || item.name}`,
+        sha256,
+      });
+      fileDoc = created;
+
+      const version = await addDeliverableCandidateVersion({
+        deliverable: deliv,
+        fileId: fileDoc._id,
+        filename: fileDoc.filename,
+        mime: fileDoc.mime,
+        size: fileDoc.size,
+        sha256,
+        source: 'public_deliverable',
+        submittedByUserId: null,
+        submittedByLabel: `补交链 ${item.code || item.name}`,
+        durationSec: b.durationSec ? Number(b.durationSec) : null,
+        allowDuplicate,
+      });
+
+      if (b.productionSpec && typeof b.productionSpec === 'object') {
+        item.productionSpec = normalizeProductionSpec(b.productionSpec as Record<string, unknown>);
+        item.rev = (item.rev ?? 1) + 1;
+        signup.rev = (signup.rev ?? 1) + 1;
+        await signup.save();
+      }
+
+      const bumped = await StagePublicToken.findByIdAndUpdate(
+        tokenDoc._id,
+        { $inc: { usedUploads: 1 } },
+        { new: true },
+      );
+
+      res.status(201).json({
+        version,
+        filename: fileDoc.filename,
+        size: fileDoc.size,
+        sha256,
+        remainingUploads: bumped ? Math.max(0, bumped.maxUploads - bumped.usedUploads) : 0,
+        message: `已提交候选版 v${version}，等待控台试播与舞台负责人采纳`,
+      });
+    } catch (err) {
+      await deleteStored(stagedFile.path).catch(() => {});
+      if (fileDoc) {
+        await deleteStored(fileDoc.path).catch(() => {});
+        await File.deleteOne({ _id: fileDoc._id }).catch(() => {});
+      }
+      if (err instanceof DuplicateDeliverableFileError) {
+        res.status(409).json({
+          error: { code: err.code, message: err.message },
+          data: err.data,
+        });
+        return;
+      }
+      throw err;
+    }
   }),
 );

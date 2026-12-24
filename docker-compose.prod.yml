@@ -72,6 +72,7 @@ services:
       PLATFORM_CRYPTO_KEY: ${PLATFORM_CRYPTO_KEY:-}
       # 舞台报名试演音视频单文件上限（MB，默认 200）
       STAGE_AUDITION_MAX_MB: ${STAGE_AUDITION_MAX_MB:-200}
+      STAGE_DELIVERABLE_MAX_MB: ${STAGE_DELIVERABLE_MAX_MB:-500}
       # 对象存储（S3）：默认指向编排内 minio；S3_ENDPOINT= 置空回退本地磁盘
       S3_ENDPOINT: ${S3_ENDPOINT-http://minio:9000}
       S3_BUCKET: ${S3_BUCKET:-anon-files}

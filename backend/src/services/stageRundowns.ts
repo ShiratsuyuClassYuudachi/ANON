@@ -6,6 +6,7 @@ import type {
   IStageRundownItemOrigin,
   StageRundownDoc,
 } from '../models/StageRundown';
+import { buildRundownAdoptedDeliverablesMap, type RundownAdoptedDeliverableView } from './stageDeliverables';
 import { AppError } from '../utils/errors';
 
 export type FileMeta = { id: string; filename: string; mime: string; size: number };
@@ -77,7 +78,11 @@ function serializeOrigin(origin: IStageRundownItemOrigin | null | undefined) {
   };
 }
 
-export function itemJson(it: IStageRundownItem, fileMap: FileMap) {
+export function itemJson(
+  it: IStageRundownItem,
+  fileMap: FileMap,
+  adoptedDeliverables?: RundownAdoptedDeliverableView[],
+) {
   return {
     id: it._id.toString(),
     name: it.name,
@@ -90,6 +95,7 @@ export function itemJson(it: IStageRundownItem, fileMap: FileMap) {
       .filter((x): x is FileMeta => !!x),
     note: it.note ?? '',
     origin: serializeOrigin(it.origin),
+    adoptedDeliverables: adoptedDeliverables ?? [],
   };
 }
 
@@ -106,7 +112,13 @@ export async function buildFileMap(items: IStageRundownItem[]): Promise<FileMap>
 }
 
 export async function rundownJson(doc: StageRundownDoc) {
-  const fileMap = await buildFileMap(doc.items);
+  const originItemIds = doc.items
+    .filter((it) => Boolean(it.origin?.signupItemId))
+    .map((it) => it.origin!.signupItemId);
+  const [fileMap, delivMap] = await Promise.all([
+    buildFileMap(doc.items),
+    buildRundownAdoptedDeliverablesMap(doc.projectId, originItemIds),
+  ]);
   const posts = doc.postAssignments ?? { consoleUserIds: [], stagehandUserIds: [] };
   return {
     id: doc._id.toString(),
@@ -118,7 +130,13 @@ export async function rundownJson(doc: StageRundownDoc) {
       consoleUserIds: (posts.consoleUserIds ?? []).map((id: Types.ObjectId) => id.toString()),
       stagehandUserIds: (posts.stagehandUserIds ?? []).map((id: Types.ObjectId) => id.toString()),
     },
-    items: doc.items.map((it) => itemJson(it, fileMap)),
+    items: doc.items.map((it) =>
+      itemJson(
+        it,
+        fileMap,
+        it.origin?.signupItemId ? delivMap.get(it.origin.signupItemId.toString()) ?? [] : [],
+      ),
+    ),
     execution: executionJson(doc),
     createdBy: doc.createdBy.toString(),
     createdAt: doc.createdAt,

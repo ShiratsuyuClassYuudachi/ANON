@@ -13,6 +13,7 @@ import {
 } from '../models/StageSignup';
 import { appendAuditionMediaVersion, normalizeFormConfig, serializeAuditionMediaList, type SerializedAuditionMedia } from './stagePublic';
 import { buildSignupSyncSummaryMap, type StageSignupItemSyncSummary } from './stageSync';
+import { buildSignupDeliverableSummaryMap, type StageDeliverableSummaryView } from './stageDeliverables';
 import { StageSignupImportPreview } from '../models/StageSignupImportPreview';
 import { StageSignupImportReceipt } from '../models/StageSignupImportReceipt';
 import type { IStageParticipant } from '../models/StageRundown';
@@ -265,6 +266,7 @@ export function serializeSignupItem(
   access: StageSignupAccess,
   auditionInfo?: { latest: SerializedAuditionMedia | null; count: number },
   syncSummary?: StageSignupItemSyncSummary,
+  deliverableSummary?: StageDeliverableSummaryView,
 ) {
   const primaryContact = it.primaryContact ?? { name: '', contact: '' };
   const constraints = it.constraints ?? { unavailableSlots: [], minChangeoverMin: null, propsNote: '', venueNote: '' };
@@ -347,15 +349,33 @@ export function serializeSignupItem(
           }))
       : [],
     syncSummary: syncSummary ?? { state: 'unscheduled', linkedRundowns: [] },
+    deliverableSummary: deliverableSummary ?? {
+      state: it.withdrawnAt ? 'closed' : it.status === 'approved' ? 'collecting' : 'locked',
+      totalCount: 0,
+      requiredCount: 0,
+      readyCount: 0,
+      pendingCheckCount: 0,
+      missingCount: 0,
+      failedCount: 0,
+    },
+    productionSpec: {
+      cueStart: it.productionSpec?.cueStart ?? '',
+      fadeOut: it.productionSpec?.fadeOut ?? '',
+      micCount: it.productionSpec?.micCount ?? null,
+      entryDirection: it.productionSpec?.entryDirection ?? '',
+      changeoverNote: it.productionSpec?.changeoverNote ?? '',
+    },
+    authorizedQqOpenIds: access.canManageBatch || access.isStageAdmin ? [...(it.authorizedQqOpenIds ?? [])] : [],
   };
 }
 
 export async function serializeSignupDetail(doc: StageSignupDoc, access: StageSignupAccess) {
-  const [userMap, mediaRows, activeFormToken, syncMap] = await Promise.all([
+  const [userMap, mediaRows, activeFormToken, syncMap, delivMap] = await Promise.all([
     access.canSeeReviews ? buildReviewUserMap(doc.items) : Promise.resolve(new Map<string, string>()),
     StageAuditionMedia.find({ signupId: doc._id }).sort({ version: -1 }).lean(),
     StagePublicToken.findOne({ signupId: doc._id, kind: 'batch_form', revokedAt: null }).sort({ createdAt: -1 }).lean(),
     buildSignupSyncSummaryMap(doc.projectId, doc),
+    buildSignupDeliverableSummaryMap(doc.projectId, doc),
   ]);
   const serializedMedia = mediaRows.length ? await serializeAuditionMediaList(mediaRows) : [];
   const auditionMap = new Map<string, { latest: SerializedAuditionMedia | null; count: number }>();
@@ -396,6 +416,7 @@ export async function serializeSignupDetail(doc: StageSignupDoc, access: StageSi
         access,
         auditionMap.get(it._id.toString()),
         syncMap.get(it._id.toString()),
+        delivMap.get(it._id.toString()),
       ),
     ),
     createdBy: doc.createdBy.toString(),

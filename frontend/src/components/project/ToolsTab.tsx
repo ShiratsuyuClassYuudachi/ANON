@@ -142,7 +142,7 @@ export default function ToolsTab({ project, members, myPermissions }: Props) {
         <Button variant="ghost" size="sm" onClick={() => setBuiltin(null)}>
           <ArrowLeft className="size-4" /> 返回全部工具
         </Button>
-        <StageRundownTool project={project} myPermissions={myPermissions} />
+        <StageRundownTool project={project} members={members} myPermissions={myPermissions} />
       </div>
     );
   }

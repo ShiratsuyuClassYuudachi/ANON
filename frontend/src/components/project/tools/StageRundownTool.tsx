@@ -26,13 +26,14 @@ import {
   Link2,
   MonitorPlay,
   MoreHorizontal,
+  PackageCheck,
   Paperclip,
   Plus,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, downloadFile } from '../../../api/client';
 import { fmtLocal, toLocalInput } from '../../../lib/datetime';
-import type { ProjectDetail, StageRundown, StageRundownItem, StageRundownSummary, StageSyncProposal } from '../../../types';
+import type { Member, ProjectDetail, StageRundown, StageRundownItem, StageRundownSummary, StageSyncProposal } from '../../../types';
 import { FormOverlay } from '@/components/FormOverlay';
 import {
   AlertDialog,
@@ -64,11 +65,13 @@ import ExecutionPanel from './ExecutionPanel';
 import ScreenShareDialog from './ScreenShareDialog';
 import StageClaimLinksDialog from './StageClaimLinksDialog';
 import StageSyncPreviewDialog from './StageSyncPreviewDialog';
+import DeliverablesDrawer from './DeliverablesDrawer';
 import { computeExecution, type ExecComputed } from './rundownExecution';
 import { computeSchedule, copyRundownText, exportRundownImage, exportRundownText, hhmm, RUNDOWN_COLUMNS, scheduleEndLabel } from './rundownExport';
 
 interface Props {
   project: ProjectDetail;
+  members?: Member[];
   myPermissions: string[];
 }
 
@@ -157,6 +160,7 @@ function SortableProgramRow({
   exec,
   onEdit,
   onDelete,
+  onOpenDeliverables,
 }: {
   index: number;
   scheduled: StageRundownItem & { start: Date; end: Date };
@@ -168,6 +172,7 @@ function SortableProgramRow({
   exec?: ExecComputed<StageRundownItem>;
   onEdit: () => void;
   onDelete: () => void;
+  onOpenDeliverables?: () => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: scheduled.id,
@@ -250,6 +255,21 @@ function SortableProgramRow({
           </p>
         )}
         {scheduled.note && <p className="text-pretty text-sm text-muted-foreground">{scheduled.note}</p>}
+        {scheduled.origin && ((scheduled.adoptedDeliverables?.length ?? 0) > 0 || onOpenDeliverables) && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            {(scheduled.adoptedDeliverables ?? []).map((d) => (
+              <Badge key={d.deliverableId} variant="success" className="font-normal">
+                <PackageCheck className="mr-1 size-3" />
+                {d.title} v{d.adoptedVersion}
+              </Badge>
+            ))}
+            {onOpenDeliverables && (
+              <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-xs" onClick={onOpenDeliverables}>
+                正式件
+              </Button>
+            )}
+          </div>
+        )}
         {scheduled.attachments.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
             {scheduled.attachments.map((a) => (
@@ -277,7 +297,7 @@ function SortableProgramRow({
   );
 }
 
-export default function StageRundownTool({ project, myPermissions }: Props) {
+export default function StageRundownTool({ project, members = [], myPermissions }: Props) {
   const canManage = myPermissions.includes('project:manage') || myPermissions.includes('tools:manage');
   const base = `/api/projects/${project.id}/stage-rundowns`;
   const [searchParams, setSearchParams] = useSearchParams();
@@ -303,6 +323,12 @@ export default function StageRundownTool({ project, myPermissions }: Props) {
   const [proposals, setProposals] = useState<StageSyncProposal[]>([]);
   const [activeProposal, setActiveProposal] = useState<StageSyncProposal | null>(null);
   const [claimOpen, setClaimOpen] = useState(false);
+  const [deliverablesTarget, setDeliverablesTarget] = useState<{
+    signupId: string;
+    itemId: string;
+    itemCode: string;
+    itemName: string;
+  } | null>(null);
 
   // 执行中详情页 1s 时钟：驱动节目行预计时间与头卡预计结束实时级联
   const detailRunning = detail?.execution.status === 'running';
@@ -480,6 +506,17 @@ export default function StageRundownTool({ project, myPermissions }: Props) {
               setProgramFormOpen(true);
             }}
             onDelete={() => setDeleteItem(it)}
+            onOpenDeliverables={
+              it.origin
+                ? () =>
+                    setDeliverablesTarget({
+                      signupId: it.origin!.signupId,
+                      itemId: it.origin!.signupItemId,
+                      itemCode: it.origin!.signupCode,
+                      itemName: it.name,
+                    })
+                : undefined
+            }
           />
         ))}
       </div>
@@ -744,6 +781,20 @@ export default function StageRundownTool({ project, myPermissions }: Props) {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
+
+        {deliverablesTarget && (
+          <DeliverablesDrawer
+            open={!!deliverablesTarget}
+            onOpenChange={(o) => { if (!o) setDeliverablesTarget(null); }}
+            projectId={project.id}
+            signupId={deliverablesTarget.signupId}
+            itemId={deliverablesTarget.itemId}
+            itemCode={deliverablesTarget.itemCode}
+            itemName={deliverablesTarget.itemName}
+            members={members}
+            onChanged={() => void loadDetail(detail.id)}
+          />
+        )}
       </div>
     );
   }

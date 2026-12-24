@@ -45,12 +45,33 @@ const ALLOWED_MIMES: Record<string, true> = {
   'audio/x-flac': true,
 };
 
+// 正式交付件扩展名 → 规范 MIME（音视频 + PDF + 位图 + 纯文本，严禁 HTML/SVG/JS/压缩包/可执行文件）
+export const STAGE_DELIVERABLE_EXT_TO_MIME: Record<string, string> = {
+  ...STAGE_MEDIA_EXT_TO_MIME,
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.txt': 'text/plain',
+};
+
+const ALLOWED_DELIVERABLE_MIMES: Record<string, true> = {
+  ...ALLOWED_MIMES,
+  'application/pdf': true,
+  'image/png': true,
+  'image/jpeg': true,
+  'image/webp': true,
+  'text/plain': true,
+};
+
 export interface StageUploadSession {
   id: string;
   tokenId: string;
   projectId: string;
   signupId: string;
   itemId: string | null;
+  purpose: 'stage_audition' | 'stage_deliverable';
   ip: string;
   filename: string;
   mime: string;
@@ -72,6 +93,34 @@ fs.mkdirSync(dir, { recursive: true });
 
 export function stageAuditionMaxBytes(): number {
   return config.stageAuditionMaxMb * 1024 * 1024;
+}
+
+export function stageDeliverableMaxBytes(): number {
+  return config.stageDeliverableMaxMb * 1024 * 1024;
+}
+
+/** 校验并规范化正式交付件文件名与 MIME（音视频 + PDF + 位图 + txt） */
+export function resolveStageDeliverableMime(filename: string, rawMime: unknown): string {
+  const base = path.basename(filename.trim());
+  if (!base || base.length > 255) {
+    throw new AppError(400, 'bad_request', '文件名无效');
+  }
+  const ext = path.extname(base).toLowerCase();
+  if (!Object.hasOwn(STAGE_DELIVERABLE_EXT_TO_MIME, ext)) {
+    throw new AppError(
+      400,
+      'unsupported_media_type',
+      '仅支持常见音视频、PDF、图片（png/jpg/webp）或纯文本（txt）格式',
+    );
+  }
+  const mimeStr = typeof rawMime === 'string' ? rawMime.split(';')[0].trim().toLowerCase() : '';
+  if (!mimeStr || mimeStr === 'application/octet-stream') {
+    return STAGE_DELIVERABLE_EXT_TO_MIME[ext];
+  }
+  if (!Object.hasOwn(ALLOWED_DELIVERABLE_MIMES, mimeStr)) {
+    throw new AppError(400, 'unsupported_media_type', '检测到不支持的文件 MIME 类型');
+  }
+  return mimeStr;
 }
 
 /** 校验并规范化音视频文件名与 MIME（用 Object.hasOwn 堵死原型链绕过） */
@@ -121,12 +170,16 @@ function activeSessions(now = Date.now()): StageUploadSession[] {
   return [...sessions.values()].filter((s) => s.expiresAt > now);
 }
 
-async function computeBatchUsedBytes(projectId: string, signupId: string): Promise<number> {
+async function computeBatchUsedBytes(
+  projectId: string,
+  signupId: string,
+  purpose: 'stage_audition' | 'stage_deliverable' = 'stage_audition',
+): Promise<number> {
   const agg = await File.aggregate<{ total: number }>([
     {
       $match: {
         projectId: new Types.ObjectId(projectId),
-        purpose: 'stage_audition',
+        purpose,
         ownerEntityId: new Types.ObjectId(signupId),
         pendingDeleteAt: null,
       },
@@ -135,7 +188,7 @@ async function computeBatchUsedBytes(projectId: string, signupId: string): Promi
   ]);
   const stored = agg[0]?.total ?? 0;
   const inflight = activeSessions()
-    .filter((s) => s.projectId === projectId && s.signupId === signupId)
+    .filter((s) => s.projectId === projectId && s.signupId === signupId && s.purpose === purpose)
     .reduce((sum, s) => sum + s.totalSize, 0);
   return stored + inflight;
 }
@@ -156,23 +209,33 @@ export async function startStageUpload(opts: {
   projectId: string;
   signupId: string;
   itemId: string | null;
+  purpose?: 'stage_audition' | 'stage_deliverable';
   ip: string;
   filename: unknown;
   mime: unknown;
   size: unknown;
   maxBatchStorageMb: number;
 }): Promise<{ uploadId: string; chunkSize: number; received: number; maxFileSizeBytes: number }> {
+  const purpose = opts.purpose ?? 'stage_audition';
   if (typeof opts.filename !== 'string' || !opts.filename.trim()) {
     throw new AppError(400, 'bad_request', '文件名必填');
   }
-  const mime = resolveStageMediaMime(opts.filename, opts.mime);
+  const mime =
+    purpose === 'stage_deliverable'
+      ? resolveStageDeliverableMime(opts.filename, opts.mime)
+      : resolveStageMediaMime(opts.filename, opts.mime);
   const size = Number(opts.size);
   if (!Number.isSafeInteger(size) || size <= 0) {
     throw new AppError(400, 'bad_request', '文件大小无效');
   }
-  const maxFileSizeBytes = stageAuditionMaxBytes();
+  const maxFileSizeBytes = purpose === 'stage_deliverable' ? stageDeliverableMaxBytes() : stageAuditionMaxBytes();
+  const limitMb = purpose === 'stage_deliverable' ? config.stageDeliverableMaxMb : config.stageAuditionMaxMb;
   if (size > maxFileSizeBytes) {
-    throw new AppError(413, 'file_too_large', `单个试演文件不能超过 ${config.stageAuditionMaxMb} MB`);
+    throw new AppError(
+      413,
+      'file_too_large',
+      `单个${purpose === 'stage_deliverable' ? '正式件' : '试演文件'}不能超过 ${limitMb} MB`,
+    );
   }
   const current = activeSessions();
   if (current.filter((s) => s.tokenId === opts.tokenId).length >= MAX_CONCURRENT_PER_TOKEN) {
@@ -181,10 +244,17 @@ export async function startStageUpload(opts: {
   if (current.filter((s) => s.ip === opts.ip).length >= MAX_CONCURRENT_PER_IP) {
     throw new AppError(429, 'rate_limited', '当前网络同时上传的文件过多，请稍后再试');
   }
-  const maxBatchBytes = Math.max(config.stageAuditionMaxMb, opts.maxBatchStorageMb || 2048) * 1024 * 1024;
-  const used = await computeBatchUsedBytes(opts.projectId, opts.signupId);
+  const baseBatchMb = purpose === 'stage_deliverable' ? Math.max(opts.maxBatchStorageMb || 2048, limitMb * 4) : (opts.maxBatchStorageMb || 2048);
+  const maxBatchBytes = Math.max(limitMb, baseBatchMb) * 1024 * 1024;
+  const used = await computeBatchUsedBytes(opts.projectId, opts.signupId, purpose);
   if (used + size > maxBatchBytes) {
-    throw new AppError(413, 'batch_quota_exceeded', '本批次试演视频存储空间已满，请联系活动负责人或改用外链');
+    throw new AppError(
+      413,
+      'batch_quota_exceeded',
+      purpose === 'stage_deliverable'
+        ? '本批次正式交付件存储空间已满，请联系活动负责人'
+        : '本批次试演视频存储空间已满，请联系活动负责人或改用外链',
+    );
   }
 
   const now = Date.now();
@@ -196,6 +266,7 @@ export async function startStageUpload(opts: {
     projectId: opts.projectId,
     signupId: opts.signupId,
     itemId: opts.itemId,
+    purpose,
     ip: opts.ip,
     filename: path.basename(opts.filename.trim()),
     mime,
@@ -266,7 +337,7 @@ export async function appendStageChunk(
   }
 }
 
-async function computeFileSha256(filePath: string): Promise<string> {
+export async function computeFileSha256(filePath: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash('sha256');
     const stream = fs.createReadStream(filePath);

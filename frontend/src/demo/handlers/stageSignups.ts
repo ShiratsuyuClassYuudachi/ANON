@@ -1,6 +1,6 @@
-import { currentUser, badRequest, bodyObj, err, json, nameOf, notFound, nowIso, requireProject, uid } from '../helpers';
+import { currentUser, badRequest, bodyObj, err, form, formFiles, json, nameOf, notFound, nowIso, requireProject, storeUpload, uid } from '../helpers';
 import { def, type Route } from '../router';
-import type { Ctx, Db, DbStageRundown, DbStageSignup, DbStageSignupItem } from '../types';
+import type { Ctx, Db, DbStageDeliverable, DbStageDeliverableToken, DbStageRundown, DbStageSignup, DbStageSignupItem } from '../types';
 import type {
   StageSignupBatchAccess,
   StageSignupImportColumnKey,
@@ -279,9 +279,170 @@ function itemJson(db: Db, it: DbStageSignupItem, access: StageSignupBatchAccess,
           operatorName: nameOf(db, l.operatorUserId),
         }))
       : [],
+    productionSpec: it.productionSpec ?? {
+      cueStart: '',
+      fadeOut: '',
+      micCount: null,
+      entryDirection: '',
+      changeoverNote: '',
+    },
+    authorizedQqOpenIds: access.canManageBatch ? (it.authorizedQqOpenIds ?? []) : [],
+    deliverableSummary: buildDemoDeliverableSummary(db, it),
     syncSummary: signup ? computeDemoSyncSummary(db, signup, it) : { state: 'unscheduled', linkedRundowns: [] },
   };
 }
+
+function buildDemoDeliverableSummary(db: Db, it: DbStageSignupItem) {
+  const list = (db.stageDeliverables ?? []).filter((d) => d.signupItemId === it.id);
+  if (it.withdrawnAt) {
+    return {
+      state: 'closed' as const,
+      totalCount: list.length,
+      requiredCount: list.filter((x) => x.required).length,
+      readyCount: list.filter((x) => x.status === 'adopted' || x.status === 'waived').length,
+      pendingCheckCount: 0,
+      missingCount: 0,
+      failedCount: 0,
+    };
+  }
+  if (it.status !== 'approved') {
+    return {
+      state: 'locked' as const,
+      totalCount: 0,
+      requiredCount: 0,
+      readyCount: 0,
+      pendingCheckCount: 0,
+      missingCount: 0,
+      failedCount: 0,
+    };
+  }
+  const reqList = list.filter((x) => x.required);
+  const readyReq = reqList.filter((x) => x.status === 'adopted' || x.status === 'waived').length;
+  let pendingCheckCount = 0;
+  let missingCount = 0;
+  let failedCount = 0;
+  for (const d of list) {
+    const latest = [...d.versions].sort((a, b) => b.version - a.version)[0];
+    if (d.status === 'pending') {
+      if (d.required) missingCount += 1;
+    } else if (d.status === 'check_failed' || (latest && latest.checkStatus === 'failed')) {
+      failedCount += 1;
+    } else if (latest && latest.checkStatus === 'pending') {
+      pendingCheckCount += 1;
+    }
+  }
+  const allReady = reqList.length > 0 && readyReq === reqList.length && failedCount === 0;
+  return {
+    state: allReady ? ('ready' as const) : ('collecting' as const),
+    totalCount: list.length,
+    requiredCount: reqList.length,
+    readyCount: list.filter((x) => x.status === 'adopted' || x.status === 'waived').length,
+    pendingCheckCount,
+    missingCount,
+    failedCount,
+  };
+}
+
+function serializeDemoDeliverables(db: Db, signupId: string, itemId: string) {
+  const rows = (db.stageDeliverables ?? []).filter((d) => d.signupId === signupId && d.signupItemId === itemId);
+  const tokens = db.stageDeliverableTokens ?? [];
+  return rows.map((d) => {
+    const activeToken = tokens
+      .filter((t) => t.deliverableId === d.id && !t.revokedAt && (!t.expiresAt || new Date(t.expiresAt).getTime() > Date.now()))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
+    return {
+      id: d.id,
+      signupId: d.signupId,
+      signupItemId: d.signupItemId,
+      kind: d.kind,
+      title: d.title,
+      required: d.required,
+      assigneeUserId: d.assigneeUserId,
+      assigneeName: d.assigneeUserId ? nameOf(db, d.assigneeUserId) : null,
+      dueAt: d.dueAt,
+      specNote: d.specNote,
+      status: d.status,
+      adoptedVersion: d.adoptedVersion,
+      adoptedByName: d.adoptedBy ? nameOf(db, d.adoptedBy) : null,
+      adoptedAt: d.adoptedAt,
+      waivedReason: d.waivedReason,
+      waivedByName: d.waivedBy ? nameOf(db, d.waivedBy) : null,
+      waivedAt: d.waivedAt,
+      activeToken: activeToken
+        ? {
+            maxUploads: activeToken.maxUploads,
+            usedUploads: activeToken.usedUploads,
+            remainingUploads: Math.max(0, activeToken.maxUploads - activeToken.usedUploads),
+            expiresAt: activeToken.expiresAt,
+            createdAt: activeToken.createdAt,
+          }
+        : null,
+      versions: [...d.versions]
+        .sort((a, b) => b.version - a.version)
+        .map((v) => ({
+          version: v.version,
+          fileId: v.fileId,
+          filename: v.filename,
+          mime: v.mime,
+          size: v.size,
+          sha256: v.sha256,
+          durationSec: v.durationSec,
+          source: v.source,
+          submittedByLabel: v.submittedByLabel,
+          submittedAt: v.submittedAt,
+          checkStatus: v.checkStatus,
+          checkNote: v.checkNote,
+          checkedByName: v.checkedBy ? nameOf(db, v.checkedBy) : null,
+          checkedAt: v.checkedAt,
+        })),
+      rev: d.rev,
+    };
+  });
+}
+
+function demoDelivAccess(db: Db, s: DbStageSignup) {
+  const base = resolveDemoAccess(db, s);
+  const me = currentUser(db);
+  const isConsole = base.isStageAdmin || db.stageRundowns.some((r) => r.projectId === s.projectId && (r.postAssignments?.consoleUserIds ?? []).includes(me.id));
+  return {
+    isStageAdmin: base.isStageAdmin,
+    isBatchManager: base.canManageBatch,
+    isConsole,
+    canView: base.isStageAdmin || base.canManageBatch || isConsole,
+    canManage: base.isStageAdmin || base.canManageBatch,
+    canCheck: isConsole,
+    canAdopt: base.isStageAdmin,
+  };
+}
+
+function demoDelivStore(db: Db): DbStageDeliverable[] {
+  if (!db.stageDeliverables) db.stageDeliverables = [];
+  return db.stageDeliverables;
+}
+
+function demoDelivTokens(db: Db): DbStageDeliverableToken[] {
+  if (!db.stageDeliverableTokens) db.stageDeliverableTokens = [];
+  return db.stageDeliverableTokens;
+}
+
+function demoNormalizeSpec(raw: unknown) {
+  const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  let micCount: number | null = null;
+  if (o.micCount !== undefined && o.micCount !== null && String(o.micCount).trim() !== '') {
+    const n = Number(o.micCount);
+    if (!Number.isInteger(n) || n < 0 || n > 64) throw badRequest('麦克风数量须为 0–64 的整数');
+    micCount = n;
+  }
+  return {
+    cueStart: String(o.cueStart ?? '').trim().slice(0, 200),
+    fadeOut: String(o.fadeOut ?? '').trim().slice(0, 200),
+    micCount,
+    entryDirection: String(o.entryDirection ?? '').trim().slice(0, 120),
+    changeoverNote: String(o.changeoverNote ?? '').trim().slice(0, 300),
+  };
+}
+
+const DEMO_DELIV_EXTS = ['.mp4', '.mov', '.webm', '.m4v', '.3gp', '.mkv', '.mp3', '.wav', '.ogg', '.m4a', '.aac', '.flac', '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.txt'];
 
 function signupJson(db: Db, s: DbStageSignup) {
   const access = resolveDemoAccess(db, s);
@@ -1462,5 +1623,366 @@ export const stageSignupRoutes: Route[] = [
       });
     }
     return json({ editable: true, editClosedReason: '', effectiveDeadlineAt: item.reopenUntil ?? getDemoFormConfig(s).submitDeadlineAt, item: serializeDemoPublicItem(item) });
+  }),
+
+  // ---------- 正式交付件管理（A5 演示站镜像） ----------
+
+  def('GET', '/api/projects/:pid/stage-signups/:sid/deliverables/reminders', async (ctx) => {
+    requireProject(ctx);
+    const s = ctx.db.stageSignups.find((x) => x.id === ctx.params.sid && x.projectId === ctx.params.pid);
+    if (!s) throw notFound('报名批次不存在');
+    const access = demoDelivAccess(ctx.db, s);
+    if (!access.canManage && !access.isConsole) return err(403, 'forbidden', '无权查看催补清单');
+    const rows = demoDelivStore(ctx.db).filter((d) => d.signupId === s.id);
+    const byContact = new Map<string, { contactKey: string; contactName: string; contactValue: string; entries: Array<{ signupItemId: string; itemCode: string; itemName: string; deliverableId: string; title: string; kind: 'missing' | 'reupload'; reason: string }>; message: string }>();
+    const pendingCheck: Array<{ signupItemId: string; itemCode: string; itemName: string; deliverableId: string; title: string; version: number; filename: string; submittedAt: string }> = [];
+    for (const it of s.items) {
+      if (it.status !== 'approved' || it.withdrawnAt) continue;
+      const list = rows.filter((r) => r.signupItemId === it.id);
+      const cName = it.primaryContact?.name || it.participants?.[0]?.cn || '未填对接人';
+      const cVal = it.primaryContact?.contact || '';
+      const cKey = `${cName}|${cVal}`;
+      for (const d of list) {
+        if (d.status === 'waived' || d.status === 'closed') continue;
+        const latest = [...d.versions].sort((a, b) => b.version - a.version)[0];
+        if (d.status === 'pending' && d.required) {
+          const g = byContact.get(cKey) ?? { contactKey: cKey, contactName: cName, contactValue: cVal, entries: [], message: '' };
+          g.entries.push({ signupItemId: it.id, itemCode: it.code ?? '', itemName: it.name, deliverableId: d.id, title: d.title, kind: 'missing', reason: '尚未提交' });
+          byContact.set(cKey, g);
+        } else if (d.status === 'check_failed' || (latest && latest.checkStatus === 'failed')) {
+          const g = byContact.get(cKey) ?? { contactKey: cKey, contactName: cName, contactValue: cVal, entries: [], message: '' };
+          g.entries.push({ signupItemId: it.id, itemCode: it.code ?? '', itemName: it.name, deliverableId: d.id, title: d.title, kind: 'reupload', reason: latest?.checkNote || '试播未通过' });
+          byContact.set(cKey, g);
+        } else if (latest && latest.checkStatus === 'pending') {
+          pendingCheck.push({ signupItemId: it.id, itemCode: it.code ?? '', itemName: it.name, deliverableId: d.id, title: d.title, version: latest.version, filename: latest.filename, submittedAt: latest.submittedAt });
+        }
+      }
+    }
+    const reminders = [...byContact.values()].map((g) => {
+      const lines = g.entries.map((e) => `- ${e.itemCode ? `${e.itemCode} ` : ''}${e.itemName}｜${e.title}：${e.kind === 'missing' ? '缺件未提交' : `需重交（${e.reason}）`}`);
+      g.message = `${g.contactName}你好，这里是「${s.name}」正式件催补清单：\n${lines.join('\n')}\n请通过私聊机器人回复「交件」或联系负责人获取专属补交链接提交，感谢配合！`;
+      return g;
+    });
+    return json({ reminders, pendingCheck });
+  }),
+
+  def('PATCH', '/api/projects/:pid/stage-signups/:sid/items/:itemId/production-spec', async (ctx) => {
+    requireProject(ctx);
+    const s = ctx.db.stageSignups.find((x) => x.id === ctx.params.sid && x.projectId === ctx.params.pid);
+    if (!s) throw notFound('报名批次不存在');
+    const access = demoDelivAccess(ctx.db, s);
+    if (!access.canManage && !access.isConsole) return err(403, 'forbidden', '无权编辑规格');
+    const item = s.items.find((x) => x.id === ctx.params.itemId);
+    if (!item) throw notFound('节目不存在');
+    const b = bodyObj(ctx);
+    if (b.productionSpec !== undefined) item.productionSpec = demoNormalizeSpec(b.productionSpec);
+    if (b.authorizedQqOpenIds !== undefined && access.canManage && Array.isArray(b.authorizedQqOpenIds)) {
+      item.authorizedQqOpenIds = [...new Set(b.authorizedQqOpenIds.map((x) => String(x ?? '').trim()).filter(Boolean))].slice(0, 20);
+    }
+    item.rev = (item.rev ?? 1) + 1;
+    s.rev = (s.rev ?? 1) + 1;
+    return json({
+      productionSpec: item.productionSpec ?? { cueStart: '', fadeOut: '', micCount: null, entryDirection: '', changeoverNote: '' },
+      authorizedQqOpenIds: access.canManage ? (item.authorizedQqOpenIds ?? []) : [],
+      signup: signupJson(ctx.db, s),
+    });
+  }),
+
+  def('GET', '/api/projects/:pid/stage-signups/:sid/items/:itemId/deliverables', async (ctx) => {
+    requireProject(ctx);
+    const s = ctx.db.stageSignups.find((x) => x.id === ctx.params.sid && x.projectId === ctx.params.pid);
+    if (!s) throw notFound('报名批次不存在');
+    const access = demoDelivAccess(ctx.db, s);
+    if (!access.canView) return err(403, 'forbidden', '无权查看正式件');
+    const item = s.items.find((x) => x.id === ctx.params.itemId);
+    if (!item) throw notFound('节目不存在');
+    return json({
+      deliverables: serializeDemoDeliverables(ctx.db, s.id, item.id),
+      access,
+      productionSpec: item.productionSpec ?? { cueStart: '', fadeOut: '', micCount: null, entryDirection: '', changeoverNote: '' },
+      authorizedQqOpenIds: access.canManage ? (item.authorizedQqOpenIds ?? []) : [],
+    });
+  }),
+
+  def('POST', '/api/projects/:pid/stage-signups/:sid/items/:itemId/deliverables', async (ctx) => {
+    requireProject(ctx);
+    const s = ctx.db.stageSignups.find((x) => x.id === ctx.params.sid && x.projectId === ctx.params.pid);
+    if (!s) throw notFound('报名批次不存在');
+    const access = demoDelivAccess(ctx.db, s);
+    if (!access.canManage) return err(403, 'forbidden', '无权新增交付项');
+    const item = s.items.find((x) => x.id === ctx.params.itemId);
+    if (!item) throw notFound('节目不存在');
+    const b = bodyObj(ctx);
+    const title = String(b.title ?? '').trim().slice(0, 80);
+    if (!title) throw badRequest('请填写交付项名称');
+    const created: DbStageDeliverable = {
+      id: `sd-${uid()}`,
+      projectId: s.projectId,
+      signupId: s.id,
+      signupItemId: item.id,
+      kind: (['audio_track', 'bg_video', 'lighting_cue', 'stage_plot', 'other'].includes(String(b.kind)) ? b.kind : 'other') as DbStageDeliverable['kind'],
+      title,
+      required: b.required !== false,
+      assigneeUserId: b.assigneeUserId ? String(b.assigneeUserId) : null,
+      dueAt: b.dueAt ? String(b.dueAt) : null,
+      specNote: String(b.specNote ?? '').trim(),
+      status: 'pending',
+      adoptedVersion: null,
+      adoptedBy: null,
+      adoptedAt: null,
+      waivedReason: '',
+      waivedBy: null,
+      waivedAt: null,
+      versions: [],
+      rev: 1,
+    };
+    demoDelivStore(ctx.db).push(created);
+    const deliverables = serializeDemoDeliverables(ctx.db, s.id, item.id);
+    return json({ deliverable: deliverables.find((x) => x.id === created.id) ?? null, deliverables }, 201);
+  }),
+
+  def('PATCH', '/api/projects/:pid/stage-signups/:sid/items/:itemId/deliverables/:did', async (ctx) => {
+    requireProject(ctx);
+    const s = ctx.db.stageSignups.find((x) => x.id === ctx.params.sid && x.projectId === ctx.params.pid);
+    if (!s) throw notFound('报名批次不存在');
+    const d = demoDelivStore(ctx.db).find((x) => x.id === ctx.params.did && x.signupId === s.id && x.signupItemId === ctx.params.itemId);
+    if (!d) throw notFound('交付项不存在');
+    const b = bodyObj(ctx);
+    if (b.title !== undefined) d.title = String(b.title).trim();
+    if (b.required !== undefined) d.required = b.required === true;
+    if (b.specNote !== undefined) d.specNote = String(b.specNote).trim();
+    d.rev += 1;
+    const deliverables = serializeDemoDeliverables(ctx.db, s.id, d.signupItemId);
+    return json({ deliverable: deliverables.find((x) => x.id === d.id) ?? null, deliverables });
+  }),
+
+  def('POST', '/api/projects/:pid/stage-signups/:sid/items/:itemId/deliverables/:did/versions', async (ctx) => {
+    requireProject(ctx);
+    const s = ctx.db.stageSignups.find((x) => x.id === ctx.params.sid && x.projectId === ctx.params.pid);
+    if (!s) throw notFound('报名批次不存在');
+    const d = demoDelivStore(ctx.db).find((x) => x.id === ctx.params.did && x.signupId === s.id && x.signupItemId === ctx.params.itemId);
+    if (!d) throw notFound('交付项不存在');
+    const fd = await form(ctx);
+    const files = formFiles(fd, 'file');
+    const file = files[0];
+    if (!file) throw badRequest('请上传正式交付文件');
+    const allowDup = String(fd.get('allowDuplicate') ?? '') === 'true';
+    const sha = `demo-${file.name}-${file.size}`;
+    if (!allowDup && d.versions.some((v) => v.sha256 === sha)) {
+      return json({ error: { code: 'duplicate_file', message: `检测到与已有文件完全相同的「${file.name}」` }, data: { filename: file.name } }, 409);
+    }
+    const fileId = await storeUpload(ctx.db, file);
+    const stored = ctx.db.files[fileId]!;
+    const me = currentUser(ctx.db);
+    const nextVer = d.versions.reduce((mx, v) => Math.max(mx, v.version), 0) + 1;
+    d.versions.push({
+      version: nextVer,
+      fileId,
+      filename: stored.filename,
+      mime: stored.mime,
+      size: stored.size,
+      sha256: sha,
+      durationSec: null,
+      source: 'member',
+      submittedByUserId: me.id,
+      submittedByLabel: me.name,
+      submittedAt: nowIso(),
+      checkStatus: 'pending',
+      checkNote: '',
+      checkedBy: null,
+      checkedAt: null,
+    });
+    if (d.adoptedVersion === null) d.status = 'uploaded_pending_check';
+    d.rev += 1;
+    const deliverables = serializeDemoDeliverables(ctx.db, s.id, d.signupItemId);
+    return json({ version: nextVer, deliverable: deliverables.find((x) => x.id === d.id) ?? null, deliverables }, 201);
+  }),
+
+  def('POST', '/api/projects/:pid/stage-signups/:sid/items/:itemId/deliverables/:did/check', async (ctx) => {
+    requireProject(ctx);
+    const s = ctx.db.stageSignups.find((x) => x.id === ctx.params.sid && x.projectId === ctx.params.pid);
+    if (!s) throw notFound('报名批次不存在');
+    const d = demoDelivStore(ctx.db).find((x) => x.id === ctx.params.did && x.signupId === s.id && x.signupItemId === ctx.params.itemId);
+    if (!d) throw notFound('交付项不存在');
+    const b = bodyObj(ctx);
+    const target = d.versions.find((v) => v.version === Number(b.version));
+    if (!target) throw notFound('版本不存在');
+    const status = b.checkStatus === 'passed' ? 'passed' : b.checkStatus === 'failed' ? 'failed' : null;
+    if (!status) throw badRequest('checkStatus 无效');
+    if (status === 'failed' && !String(b.checkNote ?? '').trim()) throw badRequest('试播不通过须填写原因');
+    const me = currentUser(ctx.db);
+    target.checkStatus = status;
+    target.checkNote = String(b.checkNote ?? '').trim();
+    target.checkedBy = me.id;
+    target.checkedAt = nowIso();
+    if (d.adoptedVersion === null) {
+      const latest = [...d.versions].sort((a, b) => b.version - a.version)[0];
+      if (latest.version === target.version) d.status = status === 'passed' ? 'checked_ok' : 'check_failed';
+    }
+    d.rev += 1;
+    const deliverables = serializeDemoDeliverables(ctx.db, s.id, d.signupItemId);
+    return json({ deliverable: deliverables.find((x) => x.id === d.id) ?? null, deliverables });
+  }),
+
+  def('POST', '/api/projects/:pid/stage-signups/:sid/items/:itemId/deliverables/:did/adopt', async (ctx) => {
+    requireProject(ctx);
+    const s = ctx.db.stageSignups.find((x) => x.id === ctx.params.sid && x.projectId === ctx.params.pid);
+    if (!s) throw notFound('报名批次不存在');
+    const d = demoDelivStore(ctx.db).find((x) => x.id === ctx.params.did && x.signupId === s.id && x.signupItemId === ctx.params.itemId);
+    if (!d) throw notFound('交付项不存在');
+    const b = bodyObj(ctx);
+    const me = currentUser(ctx.db);
+    if (b.unwaive) {
+      d.status = d.versions.length > 0 ? 'uploaded_pending_check' : 'pending';
+      d.waivedReason = '';
+      d.waivedBy = null;
+      d.waivedAt = null;
+    } else if (b.waive) {
+      const reason = String(b.reason ?? '').trim();
+      if (!reason) throw badRequest('须填写免交原因');
+      d.status = 'waived';
+      d.adoptedVersion = null;
+      d.waivedReason = reason;
+      d.waivedBy = me.id;
+      d.waivedAt = nowIso();
+      for (const t of demoDelivTokens(ctx.db)) if (t.deliverableId === d.id && !t.revokedAt) t.revokedAt = nowIso();
+    } else {
+      const target = d.versions.find((v) => v.version === Number(b.version));
+      if (!target) throw notFound('版本不存在');
+      if (target.checkStatus !== 'passed') return err(422, 'check_required', '仅控台试播通过的版本才能采纳为正式版');
+      d.adoptedVersion = target.version;
+      d.adoptedBy = me.id;
+      d.adoptedAt = nowIso();
+      d.status = 'adopted';
+    }
+    d.rev += 1;
+    const deliverables = serializeDemoDeliverables(ctx.db, s.id, d.signupItemId);
+    return json({ deliverable: deliverables.find((x) => x.id === d.id) ?? null, deliverables });
+  }),
+
+  def('POST', '/api/projects/:pid/stage-signups/:sid/items/:itemId/deliverables/:did/token', async (ctx) => {
+    requireProject(ctx);
+    const s = ctx.db.stageSignups.find((x) => x.id === ctx.params.sid && x.projectId === ctx.params.pid);
+    if (!s) throw notFound('报名批次不存在');
+    const d = demoDelivStore(ctx.db).find((x) => x.id === ctx.params.did && x.signupId === s.id && x.signupItemId === ctx.params.itemId);
+    if (!d) throw notFound('交付项不存在');
+    const b = bodyObj(ctx);
+    for (const t of demoDelivTokens(ctx.db)) if (t.deliverableId === d.id && !t.revokedAt) t.revokedAt = nowIso();
+    const raw = `demo-dlv-${uid()}`;
+    const maxUploads = Math.min(50, Math.max(1, Number(b.maxUploads ?? 5) || 5));
+    const days = Math.min(60, Math.max(1, Number(b.expiresInDays ?? 7) || 7));
+    const expiresAt = new Date(Date.now() + days * 86400_000).toISOString();
+    demoDelivTokens(ctx.db).push({
+      token: raw, projectId: s.projectId, signupId: s.id, itemId: d.signupItemId, deliverableId: d.id,
+      maxUploads, usedUploads: 0, expiresAt, revokedAt: null, createdAt: nowIso(),
+    });
+    const deliverables = serializeDemoDeliverables(ctx.db, s.id, d.signupItemId);
+    return json({ token: raw, expiresAt, maxUploads, usedUploads: 0, deliverable: deliverables.find((x) => x.id === d.id) ?? null, deliverables }, 201);
+  }),
+
+  def('DELETE', '/api/projects/:pid/stage-signups/:sid/items/:itemId/deliverables/:did/token', async (ctx) => {
+    requireProject(ctx);
+    const d = demoDelivStore(ctx.db).find((x) => x.id === ctx.params.did && x.signupItemId === ctx.params.itemId);
+    if (!d) throw notFound('交付项不存在');
+    for (const t of demoDelivTokens(ctx.db)) if (t.deliverableId === d.id && !t.revokedAt) t.revokedAt = nowIso();
+    return json({ ok: true, deliverables: serializeDemoDeliverables(ctx.db, d.signupId, d.signupItemId) });
+  }),
+
+  def('GET', '/api/public/stage-deliverables/:token', async (ctx) => {
+    const tok = demoDelivTokens(ctx.db).find((t) => t.token === ctx.params.token);
+    if (!tok) throw notFound('补交链接不存在');
+    if (tok.revokedAt || tok.usedUploads >= tok.maxUploads || (tok.expiresAt && new Date(tok.expiresAt).getTime() <= Date.now())) {
+      return json({ error: { code: 'token_exhausted', message: '该补交链接已失效或已达上传上限，请联系负责人重发' } }, 410);
+    }
+    const s = ctx.db.stageSignups.find((x) => x.id === tok.signupId);
+    const item = s?.items.find((x) => x.id === tok.itemId);
+    const d = demoDelivStore(ctx.db).find((x) => x.id === tok.deliverableId);
+    const proj = ctx.db.projects.find((x) => x.id === tok.projectId);
+    if (!s || !item || !d || !proj) throw notFound('补交链接对应内容不存在');
+    const latest = [...d.versions].sort((a, b) => b.version - a.version)[0];
+    return json({
+      projectName: proj.name,
+      batchName: s.name,
+      itemCode: item.code ?? '',
+      itemName: item.name,
+      deliverable: {
+        id: d.id,
+        kind: d.kind,
+        title: d.title,
+        required: d.required,
+        dueAt: d.dueAt,
+        specNote: d.specNote,
+        status: d.status,
+        hasAdoptedVersion: d.adoptedVersion !== null,
+        latestFeedback: latest && latest.checkStatus === 'failed'
+          ? { version: latest.version, checkNote: latest.checkNote, checkedAt: latest.checkedAt }
+          : null,
+        versionCount: d.versions.length,
+      },
+      productionSpec: item.productionSpec ?? { cueStart: '', fadeOut: '', micCount: null, entryDirection: '', changeoverNote: '' },
+      tokenMeta: {
+        maxUploads: tok.maxUploads,
+        usedUploads: tok.usedUploads,
+        remainingUploads: Math.max(0, tok.maxUploads - tok.usedUploads),
+        expiresAt: tok.expiresAt,
+      },
+      limits: {
+        maxFileSizeBytes: 500 * 1024 * 1024,
+        maxFileSizeMb: 500,
+        chunkSizeBytes: 8 * 1024 * 1024,
+        allowedExtensions: DEMO_DELIV_EXTS,
+      },
+      purpose: 'deliverable_upload',
+    });
+  }),
+
+  def('POST', '/api/public/stage-deliverables/:token', async (ctx) => {
+    const tok = demoDelivTokens(ctx.db).find((t) => t.token === ctx.params.token);
+    if (!tok) throw notFound('补交链接不存在');
+    if (tok.revokedAt || tok.usedUploads >= tok.maxUploads) {
+      return json({ error: { code: 'token_exhausted', message: '该补交链接已失效或已达上传上限' } }, 410);
+    }
+    const s = ctx.db.stageSignups.find((x) => x.id === tok.signupId);
+    const item = s?.items.find((x) => x.id === tok.itemId);
+    const d = demoDelivStore(ctx.db).find((x) => x.id === tok.deliverableId);
+    if (!s || !item || !d) throw notFound('补交链接对应内容不存在');
+    const b = bodyObj(ctx);
+    const upId = String(b.uploadId ?? '');
+    const u = demoUploads.get(upId);
+    if (!u) throw badRequest('请先上传正式交付文件');
+    const sha = `demo-${u.filename}-${u.size}`;
+    if (!b.allowDuplicate && d.versions.some((v) => v.sha256 === sha)) {
+      return json({ error: { code: 'duplicate_file', message: `检测到与已有文件完全相同的「${u.filename}」` }, data: { filename: u.filename } }, 409);
+    }
+    const nextVer = d.versions.reduce((mx, v) => Math.max(mx, v.version), 0) + 1;
+    d.versions.push({
+      version: nextVer,
+      fileId: `df-${uid()}`,
+      filename: u.filename,
+      mime: u.mime,
+      size: u.size,
+      sha256: sha,
+      durationSec: null,
+      source: 'public_deliverable',
+      submittedByUserId: null,
+      submittedByLabel: `补交链 ${item.code || item.name}`,
+      submittedAt: nowIso(),
+      checkStatus: 'pending',
+      checkNote: '',
+      checkedBy: null,
+      checkedAt: null,
+    });
+    if (d.adoptedVersion === null) d.status = 'uploaded_pending_check';
+    if (b.productionSpec) item.productionSpec = demoNormalizeSpec(b.productionSpec);
+    tok.usedUploads += 1;
+    demoUploads.delete(upId);
+    return json({
+      version: nextVer,
+      filename: u.filename,
+      size: u.size,
+      sha256: sha,
+      remainingUploads: Math.max(0, tok.maxUploads - tok.usedUploads),
+      message: `已提交候选版 v${nextVer}，等待控台试播与舞台负责人采纳`,
+    }, 201);
   }),
 ];

@@ -14,6 +14,13 @@ interface Props {
   uploadedFileSize: number | null;
   onUploaded: (res: { uploadId: string; fileName: string; fileSize: number }) => void;
   onCleared: () => void;
+  accept?: string;
+  idleTitle?: string;
+  hintText?: string;
+  progressLabel?: string;
+  statusUploadingText?: string;
+  unsupportedExtMessage?: string;
+  oversizeMessage?: string;
 }
 
 type UploadPhase = 'idle' | 'uploading' | 'paused' | 'error' | 'done';
@@ -28,6 +35,13 @@ export default function StageMediaUploader({
   uploadedFileSize,
   onUploaded,
   onCleared,
+  accept,
+  idleTitle,
+  hintText,
+  progressLabel,
+  statusUploadingText,
+  unsupportedExtMessage,
+  oversizeMessage,
 }: Props) {
   const inputId = useId();
   const progressId = useId();
@@ -48,23 +62,23 @@ export default function StageMediaUploader({
     };
   }, []);
 
-  const acceptAttr = ['video/*', 'audio/*', ...allowedExtensions].join(',');
+  const acceptAttr = accept ?? ['video/*', 'audio/*', ...allowedExtensions].join(',');
 
   const startOrResume = async (file: File) => {
     const ext = file.name.includes('.') ? `.${file.name.split('.').pop()!.toLowerCase()}` : '';
     if (allowedExtensions.length > 0 && !allowedExtensions.includes(ext)) {
       setPhase('error');
-      setErrorMsg(`不支持的文件格式（${ext || '无扩展名'}），请上传音视频文件`);
+      setErrorMsg(unsupportedExtMessage ?? `不支持的文件格式（${ext || '无扩展名'}），请上传音视频文件`);
       return;
     }
     if (file.size > maxFileBytes) {
       setPhase('error');
-      setErrorMsg(`文件超过 ${maxFileMb} MB 上限，请压缩后重试或改用视频外链`);
+      setErrorMsg(oversizeMessage ?? `文件超过 ${maxFileMb} MB 上限，请压缩后重试或改用视频外链`);
       return;
     }
     setErrorMsg('');
     setPhase('uploading');
-    setStatusMsg('正在上传试演文件…');
+    setStatusMsg(statusUploadingText ?? '正在上传试演文件…');
     const controller = new AbortController();
     abortRef.current = controller;
     try {
@@ -146,9 +160,9 @@ export default function StageMediaUploader({
         <div className="flex flex-col items-center justify-center gap-2 rounded-md border border-dashed bg-background px-4 py-6 text-center">
           <UploadCloud className="size-8 text-muted-foreground" aria-hidden="true" />
           <div className="space-y-1">
-            <p className="text-sm font-medium">选择试演视频或音频文件</p>
+            <p className="text-sm font-medium">{idleTitle ?? '选择试演视频或音频文件'}</p>
             <p className="text-xs text-muted-foreground">
-              支持 MP4 / MOV / WEBM / MP3 / WAV 等常见音视频 · 单个 ≤ {maxFileMb} MB · 支持断网续传
+              {hintText ?? `支持 MP4 / MOV / WEBM / MP3 / WAV 等常见音视频 · 单个 ≤ ${maxFileMb} MB · 支持断网续传`}
             </p>
           </div>
           <Button
@@ -184,7 +198,7 @@ export default function StageMediaUploader({
           {(phase === 'uploading' || phase === 'paused' || phase === 'error') && (
             <div className="space-y-1">
               <label htmlFor={progressId} className="sr-only">
-                试演文件上传进度
+                {progressLabel ?? '试演文件上传进度'}
               </label>
               <progress
                 id={progressId}

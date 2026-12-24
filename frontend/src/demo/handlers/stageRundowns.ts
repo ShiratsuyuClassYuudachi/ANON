@@ -18,6 +18,26 @@ function itemJson(db: Db, it: DbStageRundownItem) {
       .filter((x): x is { id: string; filename: string; mime: string; size: number } => !!x),
     note: it.note,
     origin: it.origin ?? null,
+    adoptedDeliverables: it.origin
+      ? (db.stageDeliverables ?? [])
+          .filter((d) => d.signupItemId === it.origin!.signupItemId && d.status === 'adopted' && d.adoptedVersion !== null)
+          .map((d) => {
+            const v = d.versions.find((x) => x.version === d.adoptedVersion);
+            if (!v) return null;
+            return {
+              deliverableId: d.id,
+              kind: d.kind,
+              title: d.title,
+              adoptedVersion: v.version,
+              fileId: v.fileId,
+              filename: v.filename,
+              size: v.size,
+              sha256: v.sha256,
+              mime: v.mime,
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null)
+      : [],
   };
 }
 
