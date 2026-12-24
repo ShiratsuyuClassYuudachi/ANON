@@ -33,7 +33,6 @@ import type {
   ProjectDetail,
   StageAuditionMedia,
   StageDecisionAction,
-  StageRundownSummary,
   StageSignup,
   StageSignupBatchAccess,
   StageSignupItem,
@@ -73,6 +72,7 @@ import SignupReviewDialog from './SignupReviewDialog';
 import SignupReviewWorkbench from './SignupReviewWorkbench';
 import SignupTableImportDialog from './SignupTableImportDialog';
 import StageFormConfigDialog from './StageFormConfigDialog';
+import StageSyncPreviewDialog from './StageSyncPreviewDialog';
 import { computeSelectionSchedule, detectSelectionConflicts } from './stageConflicts';
 import { hhmm } from './rundownExport';
 
@@ -90,6 +90,8 @@ type FilterKey =
   | 'need_fix'
   | 'need_my_review'
   | 'needs_reapproval'
+  | 'approved_unscheduled'
+  | 'sync_diff'
   | 'waitlist'
   | 'approved'
   | 'duplicate'
@@ -102,6 +104,8 @@ const FILTER_OPTIONS: { key: FilterKey; label: string; alwaysShow?: boolean }[] 
   { key: 'need_my_review', label: '待我评', alwaysShow: true },
   { key: 'needs_reapproval', label: '待复核' },
   { key: 'approved', label: '已录用', alwaysShow: true },
+  { key: 'approved_unscheduled', label: '已录用未排' },
+  { key: 'sync_diff', label: '同步有差异' },
   { key: 'duplicate', label: '撞名', alwaysShow: true },
   { key: 'need_fix', label: '待补改' },
   { key: 'waitlist', label: '候补' },
@@ -181,6 +185,8 @@ function matchesFilter(
   }
   if (key === 'waitlist') return it.isWaitlist;
   if (key === 'approved') return it.status === 'approved' && !it.withdrawnAt;
+  if (key === 'approved_unscheduled') return it.status === 'approved' && !it.withdrawnAt && (!it.syncSummary || it.syncSummary.state === 'unscheduled');
+  if (key === 'sync_diff') return it.syncSummary?.state === 'diff_pending';
   if (key === 'duplicate') return duplicateIds.has(it.id);
   if (key === 'withdrawn') return !!it.withdrawnAt;
   return true;
@@ -378,9 +384,7 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const scrollRestoredRef = useRef<string | null>(null);
 
-  const [rundownOptions, setRundownOptions] = useState<StageRundownSummary[] | null>(null);
-  const [importTarget, setImportTarget] = useState<StageRundownSummary | null>(null);
-  const [importing, setImporting] = useState(false);
+  const [syncOpen, setSyncOpen] = useState(false);
 
   const checkedStorageKey = selected ? `anon-signup-checked:${project.id}:${selected}` : null;
   const scrollStorageKey = selected ? `anon-signup-scroll:${project.id}:${selected}` : null;
@@ -578,27 +582,17 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
     }
   };
 
-  const loadRundownOptions = async () => {
-    try {
-      const d = await api<{ rundowns: StageRundownSummary[] }>(`/api/projects/${project.id}/stage-rundowns`);
-      setRundownOptions(d.rundowns);
-    } catch (e) {
-      toast.error((e as Error).message);
-    }
-  };
-
-  const doImport = async () => {
-    if (!importTarget || !detail || importing) return;
-    setImporting(true);
-    try {
-      await api(`${base}/${detail.id}/import`, { body: { rundownId: importTarget.id } });
-      toast.success(`已导入到「${importTarget.name}」`);
-      setImportTarget(null);
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      setImporting(false);
-    }
+  const navigateToRundown = (rundownId: string) => {
+    setSearchParams((prev) => {
+      const sp = new URLSearchParams(prev);
+      sp.set('tool', 'stage-rundown');
+      sp.set('rid', rundownId);
+      sp.delete('sid');
+      sp.delete('filter');
+      sp.delete('q');
+      sp.delete('sort');
+      return sp;
+    });
   };
 
   const duplicateIds = useMemo(() => {
@@ -623,6 +617,8 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
       need_fix: 0,
       need_my_review: 0,
       needs_reapproval: 0,
+      approved_unscheduled: 0,
+      sync_diff: 0,
       waitlist: 0,
       approved: 0,
       duplicate: 0,
@@ -888,38 +884,19 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
                 )}
               </DropdownMenuContent>
             </DropdownMenu>
+            {(access.canManageBatch || access.isStageAdmin) && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setSyncOpen(true)}
+              >
+                <Import className="size-4" /> 同步到流程单
+              </Button>
+            )}
             {access.isStageAdmin && (
-              <>
-                <Button variant="outline" size="sm" onClick={() => setAccessOpen(true)}>
-                  <ShieldCheck className="size-4" /> 批次授权
-                </Button>
-                <DropdownMenu
-                  onOpenChange={(o) => {
-                    if (o) void loadRundownOptions();
-                  }}
-                >
-                  <DropdownMenuTrigger asChild>
-                    <Button variant="outline" size="sm">
-                      <Import className="size-4" /> 导入流程单
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    {approvedCount === 0 ? (
-                      <DropdownMenuItem disabled>没有已通过的节目可导入</DropdownMenuItem>
-                    ) : rundownOptions === null ? (
-                      <DropdownMenuItem disabled>加载中…</DropdownMenuItem>
-                    ) : rundownOptions.length === 0 ? (
-                      <DropdownMenuItem disabled>暂无流程单</DropdownMenuItem>
-                    ) : (
-                      rundownOptions.map((r) => (
-                        <DropdownMenuItem key={r.id} onClick={() => setImportTarget(r)}>
-                          {r.name}（{r.itemCount} 个节目）
-                        </DropdownMenuItem>
-                      ))
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </>
+              <Button variant="outline" size="sm" onClick={() => setAccessOpen(true)}>
+                <ShieldCheck className="size-4" /> 批次授权
+              </Button>
             )}
           </div>
         </div>
@@ -1108,6 +1085,12 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
                         >
                           {COMPLETENESS_LABEL[it.completeness]}
                         </Badge>
+                        {it.syncSummary?.state === 'diff_pending' && (
+                          <Badge variant="warning-soft" className="shrink-0 whitespace-nowrap">同步有差异</Badge>
+                        )}
+                        {it.syncSummary?.state === 'synced' && (
+                          <Badge variant="outline" className="shrink-0 whitespace-nowrap">已排</Badge>
+                        )}
                         <span className="whitespace-nowrap tabular-nums text-muted-foreground">{it.durationMin} 分钟</span>
                         {it.programType && <span className="whitespace-nowrap text-muted-foreground">· {it.programType}</span>}
                       </div>
@@ -1341,6 +1324,42 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
                         {drawerItem.constraints.venueNote && <p>场地：{drawerItem.constraints.venueNote}</p>}
                       </div>
                     )}
+                    <div>
+                      <dt className="text-xs text-muted-foreground">排期同步</dt>
+                      <dd className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                        {drawerItem.syncSummary?.state === 'synced' ? (
+                          <>
+                            <Badge variant="outline">已排期</Badge>
+                            {drawerItem.syncSummary.linkedRundowns.map((lr) => (
+                              <button
+                                key={`${lr.rundownId}-${lr.rundownItemId}`}
+                                type="button"
+                                className="text-xs text-primary hover:underline"
+                                onClick={() => navigateToRundown(lr.rundownId)}
+                              >
+                                {lr.rundownName}
+                              </button>
+                            ))}
+                          </>
+                        ) : drawerItem.syncSummary?.state === 'diff_pending' ? (
+                          <>
+                            <Badge variant="warning-soft">同步有差异</Badge>
+                            {drawerItem.syncSummary.linkedRundowns.map((lr) => (
+                              <button
+                                key={`${lr.rundownId}-${lr.rundownItemId}`}
+                                type="button"
+                                className="text-xs text-primary hover:underline"
+                                onClick={() => navigateToRundown(lr.rundownId)}
+                              >
+                                {lr.rundownName}
+                              </button>
+                            ))}
+                          </>
+                        ) : (
+                          <span className="text-muted-foreground">未排进流程单</span>
+                        )}
+                      </dd>
+                    </div>
                     <div>
                       <dt className="text-xs text-muted-foreground">备注</dt>
                       <dd className="mt-0.5 text-pretty">{drawerItem.note || '无'}</dd>
@@ -1742,22 +1761,22 @@ export default function StageSignupTool({ project, members, myPermissions, onBac
           </AlertDialogContent>
         </AlertDialog>
 
-        <AlertDialog open={!!importTarget} onOpenChange={(o) => { if (!o) setImportTarget(null); }}>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>导入流程单</AlertDialogTitle>
-              <AlertDialogDescription>
-                将把 {approvedCount} 个已录用节目追加到「{importTarget?.name}」。重复导入会重复追加，请确认。
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>取消</AlertDialogCancel>
-              <AlertDialogAction onClick={() => void doImport()} disabled={importing}>
-                {importing ? '导入中…' : '导入'}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+        <StageSyncPreviewDialog
+          open={syncOpen}
+          onOpenChange={setSyncOpen}
+          projectId={project.id}
+          signupId={detail.id}
+          signupName={detail.name}
+          defaultStartAt={detail.startAt}
+          isStageAdmin={access.isStageAdmin}
+          initialItemIds={
+            checkedItems.length > 0
+              ? checkedItems.map((it) => it.id)
+              : undefined
+          }
+          onSynced={() => void loadDetail(detail.id)}
+          onNavigateToRundown={navigateToRundown}
+        />
       </div>
     );
   }

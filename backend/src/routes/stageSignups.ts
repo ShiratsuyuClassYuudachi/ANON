@@ -10,9 +10,12 @@ import { StagePublicToken } from '../models/StagePublicToken';
 import { StageRundown } from '../models/StageRundown';
 import { StageSignup, type StageDecisionAction, type StageSignupDoc } from '../models/StageSignup';
 import { StageSubmissionReceipt } from '../models/StageSubmissionReceipt';
+import { StageSyncProposal } from '../models/StageSyncProposal';
 import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { logActivity } from '../services/activity';
 import { abortUploadsByToken } from '../services/chunkUploads';
+import { assertNotRunning, rundownJson as formatRundownJson } from '../services/stageRundowns';
+import { applyStageSync, previewStageSync } from '../services/stageSync';
 import { deleteStored } from '../services/storage';
 import {
   createOrRotateBatchFormToken,
@@ -56,36 +59,11 @@ stageSignupsRouter.use(authRequired, loadMembership);
 
 // ---------- helpers ----------
 
-type FileMeta = { id: string; filename: string; mime: string; size: number };
-
-/** 导入后返回的 rundown 序列化（与 stageRundowns 路由同形；附件经 File 批量解析，缺失跳过） */
+/** 导入后返回的 rundown 序列化（复用 services/stageRundowns.ts 共用函数） */
 async function rundownJson(rid: Types.ObjectId) {
   const doc = await StageRundown.findById(rid);
   if (!doc) throw new AppError(404, 'not_found', '流程单不存在');
-  const attachmentIds = [...new Set(doc.items.flatMap((it) => it.attachmentIds.map((id) => id.toString())))];
-  const files = attachmentIds.length ? await File.find({ _id: { $in: attachmentIds } }).lean() : [];
-  const fileMap = new Map<string, FileMeta>(
-    files.map((f) => [f._id.toString(), { id: f._id.toString(), filename: f.filename, mime: f.mime, size: f.size }]),
-  );
-  return {
-    id: doc._id.toString(),
-    name: doc.name,
-    startAt: doc.startAt,
-    note: doc.note,
-    items: doc.items.map((it) => ({
-      id: it._id.toString(),
-      name: it.name,
-      durationMin: it.durationMin,
-      participants: it.participants.map((p) => ({ cn: p.cn, contact: p.contact })),
-      attachments: it.attachmentIds
-        .map((id) => fileMap.get(id.toString()))
-        .filter((x): x is FileMeta => !!x),
-      note: it.note,
-    })),
-    createdBy: doc.createdBy.toString(),
-    createdAt: doc.createdAt,
-    updatedAt: doc.updatedAt,
-  };
+  return formatRundownJson(doc);
 }
 
 function parseTime(v: unknown, field: string): Date {
@@ -823,7 +801,98 @@ stageSignupsRouter.get(
   }),
 );
 
-// ---------- 导入 Rundown（兼容旧入口） ----------
+// ---------- 三向差异同步与待接收选单（A4） ----------
+
+stageSignupsRouter.post(
+  '/:sid/sync/preview',
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    const access = resolveSignupAccess(req, doc);
+    if (!access.canManageBatch && !access.isStageAdmin) {
+      throw new AppError(403, 'forbidden', '仅本批次负责人或舞台管理者可预览同步差异');
+    }
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    let rundown = null;
+    if (b.rundownId !== undefined && b.rundownId !== null && String(b.rundownId).trim() !== '') {
+      const rid = String(b.rundownId).trim();
+      if (!Types.ObjectId.isValid(rid)) throw new AppError(404, 'not_found', '流程单不存在');
+      rundown = await StageRundown.findOne({ _id: rid, projectId: req.project!._id });
+      if (!rundown) throw new AppError(404, 'not_found', '流程单不存在');
+    }
+    const itemIds = Array.isArray(b.itemIds) ? b.itemIds.map((x) => String(x)) : undefined;
+    res.json(previewStageSync({ signup: doc, rundown, itemIds }));
+  }),
+);
+
+stageSignupsRouter.post(
+  '/:sid/sync/apply',
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    assertStageAdmin(resolveSignupAccess(req, doc));
+    const result = await applyStageSync({
+      projectId: req.project!._id,
+      userId: req.userId!,
+      userName: req.user!.name,
+      signup: doc,
+      body: (req.body ?? {}) as Record<string, unknown>,
+    });
+    res.json(result);
+  }),
+);
+
+stageSignupsRouter.post(
+  '/:sid/sync/proposals',
+  ah(async (req, res) => {
+    const doc = await loadSignup(req.params.sid, req.project!._id);
+    assertBatchManager(resolveSignupAccess(req, doc));
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const rawIds = Array.isArray(b.itemIds) ? [...new Set(b.itemIds.map((x) => String(x ?? '').trim()).filter(Boolean))] : [];
+    if (rawIds.length === 0) throw new AppError(400, 'bad_request', '请至少选择一个已录用节目');
+    const validIds: Types.ObjectId[] = [];
+    for (const id of rawIds) {
+      const it = doc.items.id(id);
+      if (!it || it.status !== 'approved' || it.withdrawnAt) {
+        throw new AppError(400, 'bad_request', '待接收选单仅能包含已录用且未退演的节目');
+      }
+      validIds.push(it._id);
+    }
+    let targetRundownId: Types.ObjectId | null = null;
+    if (b.targetRundownId !== undefined && b.targetRundownId !== null && String(b.targetRundownId).trim() !== '') {
+      const rid = String(b.targetRundownId).trim();
+      if (!Types.ObjectId.isValid(rid)) throw new AppError(404, 'not_found', '目标流程单不存在');
+      const exists = await StageRundown.exists({ _id: rid, projectId: req.project!._id });
+      if (!exists) throw new AppError(404, 'not_found', '目标流程单不存在');
+      targetRundownId = new Types.ObjectId(rid);
+    }
+    const proposal = await StageSyncProposal.create({
+      projectId: req.project!._id,
+      signupId: doc._id,
+      signupName: doc.name,
+      targetRundownId,
+      suggestedRundownName: String(b.suggestedRundownName ?? '').trim().slice(0, 80),
+      itemIds: validIds,
+      note: String(b.note ?? '').trim().slice(0, 300),
+      status: 'pending',
+      createdBy: new Types.ObjectId(req.userId!),
+    });
+    res.status(201).json({
+      proposal: {
+        id: proposal._id.toString(),
+        signupId: proposal.signupId.toString(),
+        signupName: proposal.signupName,
+        targetRundownId: proposal.targetRundownId ? proposal.targetRundownId.toString() : null,
+        suggestedRundownName: proposal.suggestedRundownName,
+        itemIds: proposal.itemIds.map((id) => id.toString()),
+        itemCount: proposal.itemIds.length,
+        note: proposal.note,
+        status: proposal.status,
+        createdAt: proposal.createdAt,
+      },
+    });
+  }),
+);
+
+// ---------- 导入 Rundown（兼容旧入口，已收口） ----------
 
 stageSignupsRouter.post(
   '/:sid/import',
@@ -832,18 +901,35 @@ stageSignupsRouter.post(
     assertStageAdmin(resolveSignupAccess(req, doc));
     const rundown = await StageRundown.findOne({ _id: String(req.body?.rundownId ?? ''), projectId: req.project!._id });
     if (!rundown) throw new AppError(404, 'not_found', '流程单不存在');
+    assertNotRunning(rundown);
+    if (doc.formConfig?.enabled === true || rundown.items.some((it) => Boolean(it.origin))) {
+      throw new AppError(
+        409,
+        'use_sync_preview',
+        '该批次或流程单已启用差异同步，请使用「同步到流程单」预览并核对变化',
+      );
+    }
     const approved = doc.items.filter((it) => it.status === 'approved');
     if (approved.length === 0) throw new AppError(400, 'bad_request', '没有已通过的节目可导入');
+    const existingKeys = new Set(rundown.items.map((it) => `${it.name.trim().toLowerCase()}|${it.durationMin}`));
+    const warnings: string[] = [];
     for (const it of approved) {
+      const key = `${it.name.trim().toLowerCase()}|${it.durationMin}`;
+      if (existingKeys.has(key)) warnings.push(`疑似重复节目：${it.name}（${it.durationMin} 分钟）`);
+      existingKeys.add(key);
       rundown.items.push({
         name: it.name,
         durationMin: it.durationMin,
+        changeoverMin: 0,
+        cueNote: '',
         participants: it.participants.map((p) => ({ cn: p.cn, contact: p.contact })),
         note: it.note,
         attachmentIds: [],
+        origin: null,
       } as never);
     }
+    rundown.rev = (rundown.rev ?? 1) + 1;
     await rundown.save();
-    res.json({ rundown: await rundownJson(rundown._id) });
+    res.json({ rundown: await rundownJson(rundown._id), warnings });
   }),
 );

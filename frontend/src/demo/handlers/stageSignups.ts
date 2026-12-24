@@ -169,7 +169,56 @@ function defaultCompleteness(it: DbStageSignupItem) {
   return it.auditionUrl?.trim() ? 'complete' : 'draft_incomplete';
 }
 
-function itemJson(db: Db, it: DbStageSignupItem, access: StageSignupBatchAccess) {
+function demoEqField(field: 'name' | 'durationMin' | 'participantCns', a: unknown, b: unknown) {
+  if (field === 'participantCns') {
+    const aa = ((a as string[]) ?? []).map((x) => x.trim()).filter(Boolean);
+    const bb = ((b as string[]) ?? []).map((x) => x.trim()).filter(Boolean);
+    return aa.length === bb.length && aa.every((v, i) => v === bb[i]);
+  }
+  if (field === 'durationMin') return Number(a) === Number(b);
+  return String(a ?? '').trim() === String(b ?? '').trim();
+}
+
+function demoDiffLinked(rItem: Db['stageRundowns'][number]['items'][number], si: DbStageSignupItem) {
+  const o = rItem.origin!;
+  const base = o.lastSyncedSource;
+  const acc = o.acceptedLocalOverrides ?? {};
+  const srcVals = { name: si.name.trim(), durationMin: si.durationMin, participantCns: si.participants.map((p) => p.cn.trim()).filter(Boolean) };
+  const locVals = { name: rItem.name.trim(), durationMin: rItem.durationMin, participantCns: rItem.participants.map((p) => p.cn.trim()).filter(Boolean) };
+  const baseVals = { name: base.name.trim(), durationMin: base.durationMin, participantCns: base.participantCns.map((c) => c.trim()).filter(Boolean) };
+  const labels = { name: '节目名', durationMin: '时长', participantCns: '演员 CN' } as const;
+  const diffs: Array<{ field: 'name' | 'durationMin' | 'participantCns'; label: string; status: 'source_changed' | 'conflict'; baseVal: string | number | string[]; sourceVal: string | number | string[]; localVal: string | number | string[] }> = [];
+  let autoMergeBase = false;
+  for (const field of ['name', 'durationMin', 'participantCns'] as const) {
+    const sv = srcVals[field];
+    const lv = locVals[field];
+    const bv = baseVals[field];
+    const av = acc[field];
+    if (demoEqField(field, sv, lv)) { if (!demoEqField(field, sv, bv)) autoMergeBase = true; continue; }
+    if (demoEqField(field, sv, bv)) continue;
+    if (av !== undefined && demoEqField(field, sv, av)) continue;
+    diffs.push({ field, label: labels[field], status: demoEqField(field, lv, bv) ? 'source_changed' : 'conflict', baseVal: bv, sourceVal: sv, localVal: lv });
+  }
+  return { diffs, autoMergeBase };
+}
+
+function computeDemoSyncSummary(db: Db, s: DbStageSignup, it: DbStageSignupItem) {
+  const linkedRundowns: Array<{ rundownId: string; rundownName: string; rundownItemId: string; state: 'synced' | 'diff_pending' }> = [];
+  let anyDiff = false;
+  for (const r of db.stageRundowns.filter((x) => x.projectId === s.projectId)) {
+    for (const ri of r.items) {
+      if (!ri.origin || ri.origin.signupId !== s.id || ri.origin.signupItemId !== it.id) continue;
+      let st: 'synced' | 'diff_pending' = 'synced';
+      if (it.withdrawnAt || it.status !== 'approved') st = 'diff_pending';
+      else if (demoDiffLinked(ri, it).diffs.length > 0) st = 'diff_pending';
+      if (st === 'diff_pending') anyDiff = true;
+      linkedRundowns.push({ rundownId: r.id, rundownName: r.name, rundownItemId: ri.id, state: st });
+    }
+  }
+  return { state: linkedRundowns.length === 0 ? 'unscheduled' as const : anyDiff ? 'diff_pending' as const : 'synced' as const, linkedRundowns };
+}
+
+function itemJson(db: Db, it: DbStageSignupItem, access: StageSignupBatchAccess, signup?: DbStageSignup) {
   const latestAudition = latestDemoAudition(it.id);
   const count = (demoAuditions.get(it.id) ?? []).length;
   const currentVer = Math.max(it.currentAuditionVersion ?? 0, latestAudition?.version ?? 0, it.auditionUrl?.trim() ? 1 : 0);
@@ -230,6 +279,7 @@ function itemJson(db: Db, it: DbStageSignupItem, access: StageSignupBatchAccess)
           operatorName: nameOf(db, l.operatorUserId),
         }))
       : [],
+    syncSummary: signup ? computeDemoSyncSummary(db, signup, it) : { state: 'unscheduled', linkedRundowns: [] },
   };
 }
 
@@ -254,7 +304,7 @@ function signupJson(db: Db, s: DbStageSignup) {
       deciderUserIds: [...a.deciderUserIds],
     },
     myBatchAccess: access,
-    items: s.items.map((it) => itemJson(db, it, access)),
+    items: s.items.map((it) => itemJson(db, it, access, s)),
     createdBy: s.createdBy,
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
@@ -959,6 +1009,220 @@ export const stageSignupRoutes: Route[] = [
     });
   }),
 
+  def('POST', '/api/projects/:pid/stage-signups/:sid/sync/preview', async (ctx) => {
+    requireProject(ctx);
+    const s = findSignup(ctx);
+    const b = bodyObj(ctx);
+    const rid = b.rundownId ? String(b.rundownId) : '';
+    const r = rid ? ctx.db.stageRundowns.find((x) => x.id === rid && x.projectId === ctx.params.pid) : null;
+    if (rid && !r) throw notFound('流程单不存在');
+    const reqIds = Array.isArray(b.itemIds) ? [...new Set(b.itemIds.map(String))] : s.items.filter((i) => i.status === 'approved' && !i.withdrawnAt).map((i) => i.id);
+    const sourceItemRevs: Record<string, number> = {};
+    const adds: unknown[] = [];
+    const sourceChanges: unknown[] = [];
+    const conflicts: unknown[] = [];
+    const lifecycleAlerts: unknown[] = [];
+    const unchanged: unknown[] = [];
+    const ineligibleItems: unknown[] = [];
+    const byId = new Map(s.items.map((i) => [i.id, i]));
+    const linkedIds = new Set<string>();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const hhmm = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+    if (r) {
+      let cursor = new Date(r.startAt).getTime();
+      const bounds = r.items.map((it, idx) => {
+        if (idx > 0) cursor += Math.max(0, r.items[idx - 1].changeoverMin ?? 0) * 60_000;
+        const start = new Date(cursor);
+        const end = new Date(cursor + it.durationMin * 60_000);
+        cursor = end.getTime();
+        return { start, end };
+      });
+      r.items.forEach((ri, idx) => {
+        if (!ri.origin || ri.origin.signupId !== s.id) return;
+        linkedIds.add(ri.origin.signupItemId);
+        const si = byId.get(ri.origin.signupItemId);
+        if (!si) {
+          lifecycleAlerts.push({ rundownItemId: ri.id, rundownIndex: idx, signupItemId: ri.origin.signupItemId, signupCode: ri.origin.signupCode, rundownItemName: ri.name, kind: 'source_deleted', reason: '报名条目已从批次删除', sourceItemRev: null });
+          return;
+        }
+        sourceItemRevs[si.id] = si.rev ?? 1;
+        if (si.withdrawnAt) {
+          lifecycleAlerts.push({ rundownItemId: ri.id, rundownIndex: idx, signupItemId: si.id, signupCode: si.code ?? '', rundownItemName: ri.name, kind: 'withdrawn', reason: '演员已退演', sourceItemRev: si.rev ?? 1 });
+          return;
+        }
+        if (si.status !== 'approved') {
+          lifecycleAlerts.push({ rundownItemId: ri.id, rundownIndex: idx, signupItemId: si.id, signupCode: si.code ?? '', rundownItemName: ri.name, kind: 'revoked', reason: '已撤销录用', sourceItemRev: si.rev ?? 1 });
+          return;
+        }
+        const { diffs, autoMergeBase } = demoDiffLinked(ri, si);
+        if (diffs.length === 0) {
+          unchanged.push({ rundownItemId: ri.id, signupItemId: si.id, signupCode: si.code ?? '', name: ri.name, autoMergeBase, sourceItemRev: si.rev ?? 1 });
+          return;
+        }
+        const durDiff = diffs.find((d) => d.field === 'durationMin');
+        let timeImpact = null;
+        if (durDiff) {
+          const delta = Number(durDiff.sourceVal) - Number(durDiff.localVal);
+          const bd = bounds[idx];
+          const samples = r.items.slice(idx + 1, idx + 6).map((f, off) => ({ name: f.name, oldStart: hhmm(bounds[idx + 1 + off].start), newStart: hhmm(new Date(bounds[idx + 1 + off].start.getTime() + delta * 60_000)) }));
+          timeImpact = { durationDeltaMin: delta, oldStart: hhmm(bd.start), oldEnd: hhmm(bd.end), newEnd: hhmm(new Date(bd.end.getTime() + delta * 60_000)), affectedFollowingCount: r.items.length - idx - 1, affectedSamples: samples };
+        }
+        const entry = { rundownItemId: ri.id, rundownIndex: idx, signupItemId: si.id, signupCode: si.code ?? '', rundownItemName: ri.name, sourceItemRev: si.rev ?? 1, fields: diffs, timeImpact };
+        if (diffs.some((d) => d.status === 'conflict')) conflicts.push(entry);
+        else sourceChanges.push(entry);
+      });
+    }
+
+    for (const id of reqIds) {
+      if (linkedIds.has(id)) continue;
+      const si = byId.get(id);
+      if (!si) { ineligibleItems.push({ signupItemId: id, signupCode: '', name: '（已删除条目）', reason: '不存在' }); continue; }
+      sourceItemRevs[id] = si.rev ?? 1;
+      if (si.status !== 'approved' || si.withdrawnAt) {
+        ineligibleItems.push({ signupItemId: id, signupCode: si.code ?? '', name: si.name, reason: si.withdrawnAt ? '已退演' : '尚未录用' });
+        continue;
+      }
+      adds.push({ signupItemId: id, signupCode: si.code ?? '', name: si.name, programType: si.programType ?? '', durationMin: si.durationMin, participantCns: si.participants.map((p) => p.cn), sourceItemRev: si.rev ?? 1 });
+    }
+
+    return json({
+      signupId: s.id, signupName: s.name, rundownId: r?.id ?? null, rundownName: r?.name ?? null,
+      rundownRev: r ? (r.rev ?? 1) : null, rundownRunning: r?.execution.status === 'running',
+      sourceItemRevs, adds, sourceChanges, conflicts, lifecycleAlerts, unchanged, ineligibleItems,
+      summary: {
+        addCount: adds.length, sourceChangedCount: sourceChanges.length, conflictCount: conflicts.length,
+        lifecycleAlertCount: lifecycleAlerts.length, unchangedCount: unchanged.length,
+        autoMergeCount: (unchanged as Array<{ autoMergeBase: boolean }>).filter((u) => u.autoMergeBase).length,
+        ineligibleCount: ineligibleItems.length,
+      },
+    });
+  }),
+
+  def('POST', '/api/projects/:pid/stage-signups/:sid/sync/apply', async (ctx) => {
+    requireProject(ctx);
+    const s = findSignup(ctx);
+    const b = bodyObj(ctx);
+    const clientOpId = String(b.clientOpId ?? '').trim();
+    if (!clientOpId) throw badRequest('缺少 clientOpId 幂等键');
+    ctx.db.stageSyncReceipts = ctx.db.stageSyncReceipts ?? [];
+    const hit = ctx.db.stageSyncReceipts.find((rc) => rc.projectId === ctx.params.pid && rc.signupId === s.id && rc.clientOpId === clientOpId);
+    if (hit) {
+      const rd = ctx.db.stageRundowns.find((x) => x.id === hit.rundownId);
+      return json({ deduplicated: true, ...hit.resultSummary, rundown: rd ? rundownJson(ctx.db, rd) : null });
+    }
+    const revs = (b.sourceItemRevs ?? {}) as Record<string, number>;
+    for (const [id, exp] of Object.entries(revs)) {
+      const si = s.items.find((i) => i.id === id);
+      if (!si || (si.rev ?? 1) !== Number(exp)) throw err(409, 'sync_stale', '报名条目已更新，请刷新差异预览');
+    }
+    const decisions = Array.isArray(b.decisions) ? (b.decisions as Array<{ action: string; signupItemId?: string; rundownItemId?: string; insertAt?: number; fieldChoices?: Record<string, 'use_source' | 'keep_local'> }>) : [];
+    const now = nowIso();
+    let createdCount = 0; let updatedCount = 0; let removedCount = 0; let unlinkedCount = 0; let skippedCount = 0;
+    let r: Db['stageRundowns'][number];
+    if (b.createRundown && typeof b.createRundown === 'object') {
+      const cr = b.createRundown as Record<string, unknown>;
+      r = {
+        id: uid(), projectId: ctx.params.pid, name: String(cr.name ?? '').trim() || '新流程单',
+        startAt: String(cr.startAt ?? now), note: String(cr.note ?? '').trim(), rev: 1,
+        postAssignments: { consoleUserIds: [], stagehandUserIds: [] }, items: [],
+        execution: { status: 'idle', currentItemId: null, startedAt: null, finishedAt: null, shiftMin: 0, actuals: [] },
+        createdBy: currentUser(ctx.db).id, createdAt: now, updatedAt: now,
+      };
+      for (const d of decisions) {
+        if (d.action !== 'add') { if (d.action === 'skip') skippedCount++; continue; }
+        const si = s.items.find((x) => x.id === d.signupItemId);
+        if (!si || si.status !== 'approved' || si.withdrawnAt) throw err(409, 'sync_stale', '报名条目已不是已录用状态');
+        r.items.push({
+          id: uid(), name: si.name, durationMin: si.durationMin, changeoverMin: 0, cueNote: '',
+          participants: si.participants.map((p) => ({ cn: p.cn, contact: '' })), attachmentIds: [], note: '',
+          origin: { signupId: s.id, signupItemId: si.id, signupCode: si.code ?? '', lastSyncedSource: { name: si.name, durationMin: si.durationMin, participantCns: si.participants.map((p) => p.cn), programType: si.programType ?? '', syncedAt: now, sourceItemRev: si.rev ?? 1 } },
+        });
+        createdCount++;
+      }
+      ctx.db.stageRundowns.push(r);
+    } else {
+      const found = ctx.db.stageRundowns.find((x) => x.id === String(b.rundownId ?? '') && x.projectId === ctx.params.pid);
+      if (!found) throw notFound('流程单不存在');
+      if (found.execution.status === 'running') throw err(409, 'EXECUTION_RUNNING', '执行中，请先结束或重置执行');
+      if (Number(b.rundownRev) !== (found.rev ?? 1)) throw err(409, 'sync_stale', '流程单已被修改，请刷新差异预览');
+      r = found;
+      for (const d of decisions) {
+        if (d.action === 'skip') { skippedCount++; continue; }
+        if (d.action === 'add') {
+          const si = s.items.find((x) => x.id === d.signupItemId);
+          if (!si || si.status !== 'approved' || si.withdrawnAt) throw err(409, 'sync_stale', '报名条目已不是已录用状态');
+          if (r.items.some((x) => x.origin?.signupId === s.id && x.origin?.signupItemId === si.id)) { skippedCount++; continue; }
+          const ni = {
+            id: uid(), name: si.name, durationMin: si.durationMin, changeoverMin: 0, cueNote: '',
+            participants: si.participants.map((p) => ({ cn: p.cn, contact: '' })), attachmentIds: [], note: '',
+            origin: { signupId: s.id, signupItemId: si.id, signupCode: si.code ?? '', lastSyncedSource: { name: si.name, durationMin: si.durationMin, participantCns: si.participants.map((p) => p.cn), programType: si.programType ?? '', syncedAt: now, sourceItemRev: si.rev ?? 1 } },
+          };
+          if (d.insertAt !== undefined) r.items.splice(Math.max(0, Math.min(d.insertAt, r.items.length)), 0, ni);
+          else r.items.push(ni);
+          createdCount++;
+          continue;
+        }
+        const ri = r.items.find((x) => x.id === d.rundownItemId);
+        if (!ri) continue;
+        if (d.action === 'detach') { ri.origin = null; unlinkedCount++; continue; }
+        if (d.action === 'remove') { r.items = r.items.filter((x) => x.id !== d.rundownItemId); removedCount++; continue; }
+        const si = ri.origin ? s.items.find((x) => x.id === ri.origin!.signupItemId) : undefined;
+        if (!si || !ri.origin) continue;
+        if (d.action === 'update') {
+          const { diffs } = demoDiffLinked(ri, si);
+          const overrides = { ...(ri.origin.acceptedLocalOverrides ?? {}) };
+          for (const df of diffs) {
+            const ch = d.fieldChoices?.[df.field] ?? (df.status === 'source_changed' ? 'use_source' : undefined);
+            if (!ch) throw badRequest(`冲突字段「${df.label}」须明确选择`);
+            if (ch === 'use_source') {
+              if (df.field === 'name') { ri.name = si.name; delete overrides.name; }
+              else if (df.field === 'durationMin') { ri.durationMin = si.durationMin; delete overrides.durationMin; }
+              else if (df.field === 'participantCns') { ri.participants = si.participants.map((p) => ({ cn: p.cn, contact: '' })); delete overrides.participantCns; }
+            } else {
+              if (df.field === 'name') overrides.name = si.name;
+              else if (df.field === 'durationMin') overrides.durationMin = si.durationMin;
+              else if (df.field === 'participantCns') overrides.participantCns = si.participants.map((p) => p.cn);
+            }
+          }
+          ri.origin.lastSyncedSource = { name: si.name, durationMin: si.durationMin, participantCns: si.participants.map((p) => p.cn), programType: si.programType ?? '', syncedAt: now, sourceItemRev: si.rev ?? 1 };
+          ri.origin.acceptedLocalOverrides = Object.keys(overrides).length > 0 ? overrides : undefined;
+          updatedCount++;
+        } else if (d.action === 'merge_base') {
+          ri.origin.lastSyncedSource = { name: si.name, durationMin: si.durationMin, participantCns: si.participants.map((p) => p.cn), programType: si.programType ?? '', syncedAt: now, sourceItemRev: si.rev ?? 1 };
+          updatedCount++;
+        }
+      }
+      r.rev = (r.rev ?? 1) + 1;
+      r.updatedAt = now;
+    }
+    const resultSummary = { createdCount, updatedCount, removedCount, unlinkedCount, skippedCount, rundownRev: r.rev ?? 1 };
+    ctx.db.stageSyncReceipts.push({ projectId: ctx.params.pid, signupId: s.id, rundownId: r.id, clientOpId, resultSummary });
+    if (b.proposalId) {
+      const p = (ctx.db.stageSyncProposals ?? []).find((x) => x.id === String(b.proposalId));
+      if (p) { p.status = 'applied'; p.resolvedBy = currentUser(ctx.db).id; p.resolvedAt = now; p.appliedRundownId = r.id; }
+    }
+    return json({ deduplicated: false, ...resultSummary, rundown: rundownJson(ctx.db, r) });
+  }),
+
+  def('POST', '/api/projects/:pid/stage-signups/:sid/sync/proposals', async (ctx) => {
+    requireProject(ctx);
+    const s = findSignup(ctx);
+    const b = bodyObj(ctx);
+    const itemIds = Array.isArray(b.itemIds) ? [...new Set(b.itemIds.map(String))] : [];
+    if (itemIds.length === 0) throw badRequest('请至少选择一个已录用节目');
+    ctx.db.stageSyncProposals = ctx.db.stageSyncProposals ?? [];
+    const prop = {
+      id: uid(), projectId: ctx.params.pid, signupId: s.id, signupName: s.name,
+      targetRundownId: b.targetRundownId ? String(b.targetRundownId) : null,
+      suggestedRundownName: String(b.suggestedRundownName ?? '').trim(),
+      itemIds, note: String(b.note ?? '').trim(), status: 'pending' as const,
+      createdBy: currentUser(ctx.db).id, resolvedBy: null, resolvedAt: null, appliedRundownId: null, createdAt: nowIso(),
+    };
+    ctx.db.stageSyncProposals.unshift(prop);
+    return json({ proposal: { ...prop, itemCount: itemIds.length } }, 201);
+  }),
+
   def('POST', '/api/projects/:pid/stage-signups/:sid/import', async (ctx) => {
     requireProject(ctx);
     const s = findSignup(ctx);
@@ -966,6 +1230,10 @@ export const stageSignupRoutes: Route[] = [
       (x) => x.id === String(bodyObj(ctx).rundownId ?? '') && x.projectId === ctx.params.pid,
     );
     if (!rundown) throw notFound('流程单不存在');
+    if (rundown.execution.status === 'running') throw err(409, 'EXECUTION_RUNNING', '执行中，请先结束或重置执行');
+    if (s.formConfig?.enabled || rundown.items.some((it) => Boolean(it.origin))) {
+      throw err(409, 'use_sync_preview', '该批次或流程单已启用差异同步，请使用「同步到流程单」预览并核对变化');
+    }
     const approved = s.items.filter((it) => it.status === 'approved');
     if (approved.length === 0) throw badRequest('没有已通过的节目可导入');
     for (const it of approved) {
@@ -973,13 +1241,17 @@ export const stageSignupRoutes: Route[] = [
         id: uid(),
         name: it.name,
         durationMin: it.durationMin,
+        changeoverMin: 0,
+        cueNote: '',
         participants: it.participants.map((p) => ({ cn: p.cn, contact: p.contact })),
         attachmentIds: [],
         note: it.note,
+        origin: null,
       });
     }
+    rundown.rev = (rundown.rev ?? 1) + 1;
     rundown.updatedAt = nowIso();
-    return json({ rundown: rundownJson(ctx.db, rundown) });
+    return json({ rundown: rundownJson(ctx.db, rundown), warnings: [] });
   }),
 
   def('PUT', '/api/projects/:pid/stage-signups/:sid/form-config', async (ctx) => {

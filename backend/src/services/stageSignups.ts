@@ -12,6 +12,7 @@ import {
   type StageSignupSource,
 } from '../models/StageSignup';
 import { appendAuditionMediaVersion, normalizeFormConfig, serializeAuditionMediaList, type SerializedAuditionMedia } from './stagePublic';
+import { buildSignupSyncSummaryMap, type StageSignupItemSyncSummary } from './stageSync';
 import { StageSignupImportPreview } from '../models/StageSignupImportPreview';
 import { StageSignupImportReceipt } from '../models/StageSignupImportReceipt';
 import type { IStageParticipant } from '../models/StageRundown';
@@ -263,6 +264,7 @@ export function serializeSignupItem(
   userMap: Map<string, string>,
   access: StageSignupAccess,
   auditionInfo?: { latest: SerializedAuditionMedia | null; count: number },
+  syncSummary?: StageSignupItemSyncSummary,
 ) {
   const primaryContact = it.primaryContact ?? { name: '', contact: '' };
   const constraints = it.constraints ?? { unavailableSlots: [], minChangeoverMin: null, propsNote: '', venueNote: '' };
@@ -344,14 +346,16 @@ export function serializeSignupItem(
             at: l.at,
           }))
       : [],
+    syncSummary: syncSummary ?? { state: 'unscheduled', linkedRundowns: [] },
   };
 }
 
 export async function serializeSignupDetail(doc: StageSignupDoc, access: StageSignupAccess) {
-  const [userMap, mediaRows, activeFormToken] = await Promise.all([
+  const [userMap, mediaRows, activeFormToken, syncMap] = await Promise.all([
     access.canSeeReviews ? buildReviewUserMap(doc.items) : Promise.resolve(new Map<string, string>()),
     StageAuditionMedia.find({ signupId: doc._id }).sort({ version: -1 }).lean(),
     StagePublicToken.findOne({ signupId: doc._id, kind: 'batch_form', revokedAt: null }).sort({ createdAt: -1 }).lean(),
+    buildSignupSyncSummaryMap(doc.projectId, doc),
   ]);
   const serializedMedia = mediaRows.length ? await serializeAuditionMediaList(mediaRows) : [];
   const auditionMap = new Map<string, { latest: SerializedAuditionMedia | null; count: number }>();
@@ -385,7 +389,15 @@ export async function serializeSignupDetail(doc: StageSignupDoc, access: StageSi
         }
       : { managerUserIds: [], reviewerUserIds: [], deciderUserIds: [] },
     myBatchAccess: access,
-    items: doc.items.map((it) => serializeSignupItem(it, userMap, access, auditionMap.get(it._id.toString()))),
+    items: doc.items.map((it) =>
+      serializeSignupItem(
+        it,
+        userMap,
+        access,
+        auditionMap.get(it._id.toString()),
+        syncMap.get(it._id.toString()),
+      ),
+    ),
     createdBy: doc.createdBy.toString(),
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,

@@ -7,6 +7,8 @@ function itemJson(db: Db, it: DbStageRundownItem) {
     id: it.id,
     name: it.name,
     durationMin: it.durationMin,
+    changeoverMin: it.changeoverMin ?? 0,
+    cueNote: it.cueNote ?? '',
     participants: it.participants.map((p) => ({ cn: p.cn, contact: p.contact })),
     attachments: it.attachmentIds
       .map((id) => {
@@ -15,6 +17,7 @@ function itemJson(db: Db, it: DbStageRundownItem) {
       })
       .filter((x): x is { id: string; filename: string; mime: string; size: number } => !!x),
     note: it.note,
+    origin: it.origin ?? null,
   };
 }
 
@@ -24,6 +27,8 @@ function rundownJson(db: Db, r: DbStageRundown) {
     name: r.name,
     startAt: r.startAt,
     note: r.note,
+    rev: r.rev ?? 1,
+    postAssignments: r.postAssignments ?? { consoleUserIds: [], stagehandUserIds: [] },
     items: r.items.map((it) => itemJson(db, it)),
     execution: r.execution,
     createdBy: r.createdBy,
@@ -38,12 +43,36 @@ function summaryJson(r: DbStageRundown) {
     name: r.name,
     startAt: r.startAt,
     note: r.note,
+    rev: r.rev ?? 1,
     itemCount: r.items.length,
+    linkedCount: r.items.filter((it) => Boolean(it.origin)).length,
     totalDurationMin: r.items.reduce((sum, it) => sum + it.durationMin, 0),
     executionStatus: r.execution.status,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
   };
+}
+
+function normTitle(s: string) {
+  return s.trim().toLowerCase().replace(/[\s《》「」【】()（）·—\-_:：]/g, '');
+}
+
+function titleScore(a: string, b: string) {
+  const na = normTitle(a);
+  const nb = normTitle(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  if (na.includes(nb) || nb.includes(na)) return 0.78;
+  if (na.length < 2 || nb.length < 2) return 0;
+  const g = new Map<string, number>();
+  for (let i = 0; i < na.length - 1; i++) g.set(na.slice(i, i + 2), (g.get(na.slice(i, i + 2)) ?? 0) + 1);
+  let overlap = 0;
+  for (let i = 0; i < nb.length - 1; i++) {
+    const k = nb.slice(i, i + 2);
+    const c = g.get(k) ?? 0;
+    if (c > 0) { overlap++; g.set(k, c - 1); }
+  }
+  return (2 * overlap) / (na.length - 1 + nb.length - 1);
 }
 
 function findRundown(ctx: Ctx): DbStageRundown {
@@ -145,6 +174,8 @@ export const stageRundownRoutes: Route[] = [
       name,
       startAt,
       note: String(b.note ?? '').trim(),
+      rev: 1,
+      postAssignments: { consoleUserIds: [], stagehandUserIds: [] },
       items: [],
       execution: { status: 'idle', currentItemId: null, startedAt: null, finishedAt: null, shiftMin: 0, actuals: [] },
       createdBy: currentUser(ctx.db).id,
@@ -153,6 +184,40 @@ export const stageRundownRoutes: Route[] = [
     };
     ctx.db.stageRundowns.push(rundown);
     return json({ rundown: rundownJson(ctx.db, rundown) }, 201);
+  }),
+
+  // 注意：sync-proposals 必须注册在 :rid 之前
+  def('GET', '/api/projects/:pid/stage-rundowns/sync-proposals', async (ctx) => {
+    requireProject(ctx);
+    const rid = ctx.query.get('rundownId');
+    const list = (ctx.db.stageSyncProposals ?? [])
+      .filter((p) => p.projectId === ctx.params.pid && p.status === 'pending')
+      .filter((p) => !rid || !p.targetRundownId || p.targetRundownId === rid)
+      .map((p) => ({
+        id: p.id,
+        signupId: p.signupId,
+        signupName: p.signupName,
+        targetRundownId: p.targetRundownId,
+        suggestedRundownName: p.suggestedRundownName,
+        itemIds: [...p.itemIds],
+        itemCount: p.itemIds.length,
+        note: p.note,
+        status: p.status,
+        createdBy: p.createdBy,
+        createdByName: ctx.db.users.find((u) => u.id === p.createdBy)?.name ?? '未知用户',
+        createdAt: p.createdAt,
+      }));
+    return json({ proposals: list });
+  }),
+
+  def('POST', '/api/projects/:pid/stage-rundowns/sync-proposals/:proposalId/dismiss', async (ctx) => {
+    requireProject(ctx);
+    const p = (ctx.db.stageSyncProposals ?? []).find((x) => x.id === ctx.params.proposalId && x.projectId === ctx.params.pid && x.status === 'pending');
+    if (!p) throw notFound('待接收选单不存在');
+    p.status = 'dismissed';
+    p.resolvedBy = currentUser(ctx.db).id;
+    p.resolvedAt = nowIso();
+    return json({ ok: true });
   }),
 
   def('GET', '/api/projects/:pid/stage-rundowns/:rid', async (ctx) => {
@@ -172,6 +237,7 @@ export const stageRundownRoutes: Route[] = [
     }
     if (b.startAt !== undefined) r.startAt = parseStartAt(b.startAt);
     if (b.note !== undefined) r.note = String(b.note).trim();
+    r.rev = (r.rev ?? 1) + 1;
     r.updatedAt = nowIso();
     return json({ rundown: rundownJson(ctx.db, r) });
   }),
@@ -198,11 +264,15 @@ export const stageRundownRoutes: Route[] = [
       id: uid(),
       name,
       durationMin,
+      changeoverMin: Math.max(0, Number(formStr(fd, 'changeoverMin') || 0)),
+      cueNote: formStr(fd, 'cueNote').trim(),
       participants: parseParticipants(formStr(fd, 'participants')),
       attachmentIds: await saveAttachments(ctx.db, fd),
       note: formStr(fd, 'note').trim(),
+      origin: null,
     };
     r.items.push(item);
+    r.rev = (r.rev ?? 1) + 1;
     r.updatedAt = nowIso();
     return json({ item: itemJson(ctx.db, item) }, 201);
   }),
@@ -230,6 +300,7 @@ export const stageRundownRoutes: Route[] = [
     }
     const byId = new Map(r.items.map((it) => [it.id, it]));
     r.items = (order as string[]).map((id) => byId.get(id)!);
+    r.rev = (r.rev ?? 1) + 1;
     r.updatedAt = nowIso();
     return json({ rundown: rundownJson(ctx.db, r) });
   }),
@@ -247,6 +318,8 @@ export const stageRundownRoutes: Route[] = [
       item.name = name;
     }
     if (fd.has('durationMin')) item.durationMin = assertDurationMin(formStr(fd, 'durationMin'));
+    if (fd.has('changeoverMin')) item.changeoverMin = Math.max(0, Number(formStr(fd, 'changeoverMin') || 0));
+    if (fd.has('cueNote')) item.cueNote = formStr(fd, 'cueNote').trim();
     if (fd.has('participants')) item.participants = parseParticipants(formStr(fd, 'participants'));
     if (fd.has('note')) item.note = formStr(fd, 'note').trim();
     const removeIds = parseIdArray(formStr(fd, 'removeAttachmentIds'), 'removeAttachmentIds');
@@ -256,6 +329,7 @@ export const stageRundownRoutes: Route[] = [
       item.attachmentIds = item.attachmentIds.filter((id) => !removeSet.has(id));
     }
     item.attachmentIds.push(...(await saveAttachments(ctx.db, fd)));
+    r.rev = (r.rev ?? 1) + 1;
     r.updatedAt = nowIso();
     return json({ item: itemJson(ctx.db, item) });
   }),
@@ -268,8 +342,74 @@ export const stageRundownRoutes: Route[] = [
     if (!item) throw notFound('节目不存在');
     dropFiles(ctx.db, item.attachmentIds);
     r.items = r.items.filter((x) => x.id !== item.id);
+    r.rev = (r.rev ?? 1) + 1;
     r.updatedAt = nowIso();
     return json({ ok: true });
+  }),
+
+  def('GET', '/api/projects/:pid/stage-rundowns/:rid/claim-candidates', async (ctx) => {
+    requireProject(ctx);
+    const r = findRundown(ctx);
+    const signups = ctx.db.stageSignups.filter((s) => s.projectId === ctx.params.pid);
+    const linked = new Set(r.items.filter((it) => it.origin).map((it) => `${it.origin!.signupId}:${it.origin!.signupItemId}`));
+    const items = r.items.filter((it) => !it.origin).map((rItem) => {
+      const candidates = signups.flatMap((s) =>
+        s.items
+          .filter((si) => !linked.has(`${s.id}:${si.id}`))
+          .map((si) => ({
+            signupId: s.id,
+            signupName: s.name,
+            signupItemId: si.id,
+            signupCode: si.code ?? '',
+            name: si.name,
+            durationMin: si.durationMin,
+            participantCns: si.participants.map((p) => p.cn),
+            status: si.withdrawnAt ? 'withdrawn' : si.isWaitlist ? 'waitlist' : si.status,
+            score: Math.round(titleScore(rItem.name, si.name) * 100) / 100,
+          }))
+          .filter((c) => c.score >= 0.35 || (c.durationMin === rItem.durationMin && c.score >= 0.2)),
+      ).sort((a, b) => b.score - a.score).slice(0, 5);
+      return { rundownItemId: rItem.id, name: rItem.name, durationMin: rItem.durationMin, candidates };
+    });
+    return json({ rundownId: r.id, rundownRev: r.rev ?? 1, items });
+  }),
+
+  def('POST', '/api/projects/:pid/stage-rundowns/:rid/claim-links', async (ctx) => {
+    requireProject(ctx);
+    const r = findRundown(ctx);
+    assertNotRunning(r);
+    const b = bodyObj(ctx);
+    if (b.expectedRundownRev !== undefined && Number(b.expectedRundownRev) !== (r.rev ?? 1)) {
+      throw err(409, 'sync_stale', '流程单已更新，请刷新候选列表后再认领');
+    }
+    const links = Array.isArray(b.links) ? (b.links as Array<{ rundownItemId: string; signupId: string; signupItemId: string }>) : [];
+    const now = nowIso();
+    let linkedCount = 0;
+    for (const l of links) {
+      const rItem = r.items.find((x) => x.id === l.rundownItemId && !x.origin);
+      const s = ctx.db.stageSignups.find((x) => x.id === l.signupId && x.projectId === ctx.params.pid);
+      const si = s?.items.find((x) => x.id === l.signupItemId);
+      if (!rItem || !s || !si) continue;
+      rItem.origin = {
+        signupId: s.id,
+        signupItemId: si.id,
+        signupCode: si.code ?? '',
+        lastSyncedSource: {
+          name: si.name,
+          durationMin: si.durationMin,
+          participantCns: si.participants.map((p) => p.cn),
+          programType: si.programType ?? '',
+          syncedAt: now,
+          sourceItemRev: si.rev ?? 1,
+        },
+      };
+      linkedCount++;
+    }
+    if (linkedCount > 0) {
+      r.rev = (r.rev ?? 1) + 1;
+      r.updatedAt = now;
+    }
+    return json({ linkedCount, rundown: rundownJson(ctx.db, r) });
   }),
 
   // ---------- 执行控制（语义同后端 stageRundowns.ts） ----------

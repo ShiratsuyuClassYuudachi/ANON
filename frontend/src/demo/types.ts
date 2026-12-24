@@ -300,13 +300,39 @@ export interface DbDashboardPreference {
   cardOrder: string[];
 }
 
+export interface DbStageOriginSnapshot {
+  name: string;
+  durationMin: number;
+  participantCns: string[];
+  programType: string;
+  syncedAt: string;
+  sourceItemRev: number;
+}
+
+export interface DbStageAcceptedOverrides {
+  name?: string;
+  durationMin?: number;
+  participantCns?: string[];
+}
+
+export interface DbStageRundownItemOrigin {
+  signupId: string;
+  signupItemId: string;
+  signupCode: string;
+  lastSyncedSource: DbStageOriginSnapshot;
+  acceptedLocalOverrides?: DbStageAcceptedOverrides;
+}
+
 export interface DbStageRundownItem {
   id: string;
   name: string;
   durationMin: number;
+  changeoverMin?: number;
+  cueNote?: string;
   participants: { cn: string; contact: string }[];
   attachmentIds: string[];
   note: string;
+  origin?: DbStageRundownItemOrigin | null;
 }
 
 export interface DbStageActual {
@@ -330,11 +356,45 @@ export interface DbStageRundown {
   name: string;
   startAt: string;
   note: string;
+  rev?: number;
+  postAssignments?: { consoleUserIds: string[]; stagehandUserIds: string[] };
   items: DbStageRundownItem[];
   execution: DbStageExecution;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface DbStageSyncProposal {
+  id: string;
+  projectId: string;
+  signupId: string;
+  signupName: string;
+  targetRundownId: string | null;
+  suggestedRundownName: string;
+  itemIds: string[];
+  note: string;
+  status: 'pending' | 'applied' | 'dismissed';
+  createdBy: string;
+  resolvedBy: string | null;
+  resolvedAt: string | null;
+  appliedRundownId: string | null;
+  createdAt: string;
+}
+
+export interface DbStageSyncReceipt {
+  projectId: string;
+  signupId: string;
+  rundownId: string;
+  clientOpId: string;
+  resultSummary: {
+    createdCount: number;
+    updatedCount: number;
+    removedCount: number;
+    unlinkedCount: number;
+    skippedCount: number;
+    rundownRev: number;
+  };
 }
 
 /** 现场大屏公开分享：每 Rundown 一份，token 即免登录大屏链接标识 */
@@ -511,6 +571,8 @@ export interface Db {
   incidents: DbIncident[];
   stageRundowns: DbStageRundown[];
   stageSignups: DbStageSignup[];
+  stageSyncProposals?: DbStageSyncProposal[];
+  stageSyncReceipts?: DbStageSyncReceipt[];
   lostFoundItems: DbLostFoundItem[];
   lostFoundShares: DbLostFoundShare[];
   screenShares: DbScreenShare[];

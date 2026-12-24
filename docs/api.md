@@ -1101,6 +1101,8 @@ interface StageScreenShareInfo { enabled: boolean; token: string }
 multipart/form-data（`files` 最多 10 个，单个 ≤ 20MB）。字段：
 - `name`：必填，trim 后非空
 - `durationMin`：必填，1–1440 的整数（否则 400「时长必须为 1–1440 分钟的整数」）
+- `changeoverMin`：可选，换台间隔（0–120 整数，默认 `0`）
+- `cueNote`：可选，控台 / 催场备注（≤300 字）
 - `participants`：可选，JSON 字符串数组 `[{ cn, contact }]`；解析失败或非数组 400；仅保留 `cn` trim 非空项，`contact` 缺省 `''`
 - `note`：可选
 
@@ -1125,6 +1127,26 @@ multipart/form-data，字段同 POST（均可选），另支持 `removeAttachmen
 请求：`{ order: string[] }`：必须与现有节目一一对应（长度相等、id 集合完全相同），否则 400「order 必须与现有节目一一对应」。按 order 重排 items 数组。执行中仅可在未执行节目槽位内重排：当前/已演节目所在位置被移动时 409 `EXECUTION_RUNNING`「执行中仅可调整未执行节目的顺序」。
 响应 200：`{ rundown: StageRundown }`
 错误：400 `bad_request`；403 `forbidden`；404 `not_found`；409 `EXECUTION_RUNNING`
+
+### GET /api/projects/:id/stage-rundowns/sync-proposals（tools:manage）
+
+可选 query：`rundownId`。返回 `status === 'pending'` 的待接收报名同步选单列表（传 `rundownId` 时返回目标为该流程单或未指定目标的选单）。
+响应 200：`{ proposals: StageSyncProposal[] }`
+
+### POST /api/projects/:id/stage-rundowns/sync-proposals/:proposalId/dismiss（tools:manage）
+
+将 `pending` 选单置为 `dismissed`。
+响应 200：`{ ok: true }`；404 `not_found`
+
+### GET /api/projects/:id/stage-rundowns/:rid/claim-candidates（tools:manage）
+
+可选 query：`signupId`。为老流程单中无 `origin` 来源锚点的节目按规范化标题 Dice 相似度推荐候选报名条目（仅白名单字段，无联系方式与备注）。
+响应 200：`{ rundownId, rundownRev, items }`
+
+### POST /api/projects/:id/stage-rundowns/:rid/claim-links（tools:manage）
+
+请求：`{ expectedRundownRev?: number, links: [{ rundownItemId, signupId, signupItemId }] }`。补写来源锚点 `origin` 并递增 `rev`（防同报名条目重复绑定）。
+响应 200：`{ linkedCount, rundown }`；错误：400 `bad_request`；409 `EXECUTION_RUNNING` / `sync_stale` / `duplicate_link`
 
 ### 执行控制（tools:manage）
 
@@ -1334,11 +1356,29 @@ Query：`scope=onsite|internal`（默认 `onsite`）。输出带 UTF-8 BOM 的 C
 响应 200：`text/csv; charset=utf-8` 附件
 错误：403 `forbidden`；404 `not_found`
 
-### POST /api/projects/:id/stage-signups/:sid/import（舞台管理者）
+### POST /api/projects/:id/stage-signups/:sid/sync/preview（批次管理权或舞台管理者）
 
-请求：`{ rundownId: string }`：目标 Rundown 必须属于本项目，否则 404「流程单不存在」。把全部 `approved` 节目按 `{ name, durationMin, participants, note, attachmentIds: [] }` 追加到该 Rundown 条目末尾；追加语义不去重，重复导入会重复追加。无 `approved` 节目 → 400「没有已通过的节目可导入」。
-响应 200：`{ rundown: StageRundown }`（与舞台 Rundown 详情同形，附件已解析）
-错误：400 `bad_request`；403 `forbidden`；404 `not_found`
+请求：`{ rundownId?: string | null, itemIds?: string[] }`。`rundownId` 留空表示新建流程单模式；仅对比白名单字段（`name` / `durationMin` / `participantCns`），绝不传递联系方式与备注；未勾选的已关联行不触发退演/撤销预警。
+响应 200：`StageSyncPreviewResponse`（含 `sourceItemRevs`、`rundownRev`、`adds`、`sourceChanges`、`conflicts`、`lifecycleAlerts`、`unchanged`、`ineligibleItems`、`summary`）
+
+### POST /api/projects/:id/stage-signups/:sid/sync/apply（舞台管理者）
+
+请求：`{ clientOpId, sourceItemRevs, rundownId?, rundownRev?, createRundown?, proposalId?, decisions[] }`。
+- `clientOpId` 查 `StageSyncReceipt` 幂等回放（重复请求返 `{ deduplicated: true, ... }`）。
+- 强制校验 `sourceItemRevs` 与已有流程单 `rundownRev`（乐观锁条件更新兼容 FerretDB v2），过期或并发抢先返 `409 sync_stale`；执行中返 `409 EXECUTION_RUNNING`。
+- 严格白名单写回（`contact` 一律为空串、`note` 不复制），`keep_local` 写入 `acceptedLocalOverrides` 防下次误报冲突。
+响应 200：`StageSyncApplyResponse`
+
+### POST /api/projects/:id/stage-signups/:sid/sync/proposals（批次管理权）
+
+请求：`{ targetRundownId?: string | null, suggestedRundownName?: string, itemIds: string[], note?: string }`。供无 `tools:manage` 权限的批次负责人提交已录用且未退演节目的待接收选单，编排人在流程单页打开三向差异预览并应用。
+响应 201：`{ proposal: StageSyncProposal }`
+
+### POST /api/projects/:id/stage-signups/:sid/import（舞台管理者，兼容旧入口）
+
+请求：`{ rundownId: string }`。仅面向未开启自助报名且目标流程单无任何 `origin` 来源关联的老数据：执行中返 `409 EXECUTION_RUNNING`，已启用差异同步返 `409 use_sync_preview`。无 `approved` 节目 → 400「没有已通过的节目可导入」。
+响应 200：`{ rundown: StageRundown, warnings: string[] }`（递增 `rev` 并附按 `(name, durationMin)` 判定的疑似重复提示）
+错误：400 `bad_request`；403 `forbidden`；404 `not_found`；409 `EXECUTION_RUNNING` / `use_sync_preview`
 
 ### PUT /api/projects/:id/stage-signups/:sid/form-config（批次管理权，禁 API 密钥）
 

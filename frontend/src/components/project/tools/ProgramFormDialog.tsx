@@ -27,6 +27,8 @@ interface ParticipantRow {
 export default function ProgramFormDialog({ open, onOpenChange, base, item, onSaved }: Props) {
   const [name, setName] = useState('');
   const [durationMin, setDurationMin] = useState('');
+  const [changeoverMin, setChangeoverMin] = useState('0');
+  const [cueNote, setCueNote] = useState('');
   const [note, setNote] = useState('');
   const [participants, setParticipants] = useState<ParticipantRow[]>([]);
   const [files, setFiles] = useState<File[]>([]);
@@ -37,6 +39,8 @@ export default function ProgramFormDialog({ open, onOpenChange, base, item, onSa
     if (!open) return;
     setName(item?.name ?? '');
     setDurationMin(item ? String(item.durationMin) : '');
+    setChangeoverMin(item ? String(item.changeoverMin ?? 0) : '0');
+    setCueNote(item?.cueNote ?? '');
     setNote(item?.note ?? '');
     setParticipants(item?.participants.map((p) => ({ cn: p.cn, contact: p.contact })) ?? []);
     setFiles([]);
@@ -56,6 +60,8 @@ export default function ProgramFormDialog({ open, onOpenChange, base, item, onSa
       const fd = new FormData();
       fd.append('name', name.trim());
       fd.append('durationMin', durationMin);
+      fd.append('changeoverMin', changeoverMin === '' ? '0' : changeoverMin);
+      fd.append('cueNote', cueNote.trim());
       fd.append(
         'participants',
         JSON.stringify(participants.map((p) => ({ cn: p.cn.trim(), contact: p.contact.trim() })).filter((p) => p.cn)),
@@ -77,21 +83,43 @@ export default function ProgramFormDialog({ open, onOpenChange, base, item, onSa
   return (
     <FormOverlay open={open} onOpenChange={onOpenChange} title={item ? '编辑节目' : '添加节目'}>
       <form className="space-y-4" onSubmit={submit}>
+        {item?.origin && (
+          <div className="rounded-md border border-info/30 bg-info/10 px-3 py-2 text-xs text-foreground">
+            关联报名条目 <strong>{item.origin.signupCode || item.origin.signupItemId.slice(-4)}</strong> · 在此处微调不会回写报名表，下次差异同步时将自动对比并保留你的选择。
+          </div>
+        )}
         <div className="space-y-1.5">
           <Label htmlFor="program-name">节目名称</Label>
           <Input id="program-name" required value={name} onChange={(e) => setName(e.target.value)} />
         </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="program-duration">时长（分钟）</Label>
+            <Input
+              id="program-duration"
+              type="number"
+              min={1}
+              max={1440}
+              required
+              value={durationMin}
+              onChange={(e) => setDurationMin(e.target.value)}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="program-changeover">换台间隔（分钟）</Label>
+            <Input
+              id="program-changeover"
+              type="number"
+              min={0}
+              max={120}
+              value={changeoverMin}
+              onChange={(e) => setChangeoverMin(e.target.value)}
+            />
+          </div>
+        </div>
         <div className="space-y-1.5">
-          <Label htmlFor="program-duration">时长（分钟）</Label>
-          <Input
-            id="program-duration"
-            type="number"
-            min={1}
-            max={1440}
-            required
-            value={durationMin}
-            onChange={(e) => setDurationMin(e.target.value)}
-          />
+          <Label htmlFor="program-cue-note">控台 / 催场备注</Label>
+          <Input id="program-cue-note" placeholder="如：前 10 秒暗场、麦克风 2 支" value={cueNote} onChange={(e) => setCueNote(e.target.value)} />
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="program-note">备注</Label>
