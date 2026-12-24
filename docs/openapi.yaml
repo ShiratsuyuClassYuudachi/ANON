@@ -6178,6 +6178,80 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-rundowns/sync-proposals:
+    get:
+      tags: [舞台 Rundown]
+      summary: 查询待接收的报名同步选单
+      description: 需 tools:manage 权限。返回 status=pending 的选单列表；传入 rundownId 时筛选目标为该流程单或未指定目标的选单。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: rundownId
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: 待接收选单列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [proposals]
+                properties:
+                  proposals:
+                    type: array
+                    items: { $ref: '#/components/schemas/StageSyncProposal' }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-rundowns/sync-proposals/{proposalId}/dismiss:
+    post:
+      tags: [舞台 Rundown]
+      summary: 忽略待接收同步选单
+      description: 需 tools:manage 权限。将 pending 选单置为 dismissed。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: proposalId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 已忽略
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 选单不存在或已处理（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /api/projects/{id}/stage-rundowns/{rid}:
     get:
       tags: [舞台 Rundown]
@@ -6342,6 +6416,8 @@ paths:
               properties:
                 name: { type: string, description: 节目名，trim 后非空 }
                 durationMin: { type: integer, description: 时长（分钟），须为 1–1440 的整数 }
+                changeoverMin: { type: integer, minimum: 0, maximum: 120, description: 换台间隔（分钟），缺省 0 }
+                cueNote: { type: string, maxLength: 300, description: 控台 / 催场备注 }
                 participants:
                   type: string
                   description: 参与人员的 JSON 字符串数组（元素为含 cn、contact 字段的对象）；解析失败或非数组返回 400；仅保留 cn trim 非空项，contact 缺省为空串
@@ -6473,6 +6549,8 @@ paths:
               properties:
                 name: { type: string, description: 节目名，提供但 trim 后为空返回 400 }
                 durationMin: { type: integer, description: 时长（分钟），须为 1–1440 的整数 }
+                changeoverMin: { type: integer, minimum: 0, maximum: 120, description: 换台间隔（分钟） }
+                cueNote: { type: string, maxLength: 300, description: 控台 / 催场备注 }
                 participants:
                   type: string
                   description: 参与人员的 JSON 字符串数组（元素为含 cn、contact 字段的对象）
@@ -6563,6 +6641,112 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '409':
           description: 执行中禁止编排变更（EXECUTION_RUNNING）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-rundowns/{rid}/claim-candidates:
+    get:
+      tags: [舞台 Rundown]
+      summary: 获取老流程单无来源关联节目的认领候选
+      description: 需 tools:manage 权限。按规范化标题 Dice 相似度推荐候选报名条目（仅白名单字段，无联系方式与备注）。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: rid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: signupId
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: 认领候选列表
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StageClaimCandidatesResponse' }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 流程单不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-rundowns/{rid}/claim-links:
+    post:
+      tags: [舞台 Rundown]
+      summary: 确认老流程单节目的报名来源认领关联
+      description: 需 tools:manage 权限。防同报名条目重复绑定，支持 expectedRundownRev 乐观锁；执行中返回 409 EXECUTION_RUNNING。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: rid
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [links]
+              properties:
+                expectedRundownRev: { type: integer }
+                links:
+                  type: array
+                  items:
+                    type: object
+                    required: [rundownItemId, signupId, signupItemId]
+                    properties:
+                      rundownItemId: { type: string }
+                      signupId: { type: string }
+                      signupItemId: { type: string }
+      responses:
+        '200':
+          description: 认领完成
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [linkedCount, rundown]
+                properties:
+                  linkedCount: { type: integer }
+                  rundown: { $ref: '#/components/schemas/StageRundown' }
+        '400':
+          description: 参数错误（bad_request）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 流程单不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 执行中、版本过期或重复绑定（EXECUTION_RUNNING / sync_stale / duplicate_link）
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -7462,10 +7646,193 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/sync/preview:
+    post:
+      summary: 预览报名同步到流程单的三向差异
+      description: 需本批次管理权或舞台管理者权限。严格只比对白名单字段（name / durationMin / participantCns），不传递联系方式与内部备注；rundownId 留空表示新建流程单模式；未勾选已关联行不报生命周期预警。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                rundownId: { type: string, nullable: true }
+                itemIds:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          description: 三向差异预览结果
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StageSyncPreviewResponse' }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 批次或流程单不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/sync/apply:
+    post:
+      summary: 应用三向差异同步到流程单
+      description: 需舞台管理者（tools:manage）权限。强制校验 clientOpId（幂等回执防重）、sourceItemRevs 与已有流程单的 rundownRev（乐观锁并发防覆盖）；严格白名单写回，不复制联系方式与备注；支持同步新建流程单并可选关联 proposalId 结单。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [clientOpId, sourceItemRevs, decisions]
+              properties:
+                clientOpId: { type: string }
+                sourceItemRevs:
+                  type: object
+                  additionalProperties: { type: integer }
+                rundownId: { type: string }
+                rundownRev: { type: integer }
+                proposalId: { type: string }
+                createRundown:
+                  type: object
+                  required: [name, startAt]
+                  properties:
+                    name: { type: string }
+                    startAt: { type: string, format: date-time }
+                    note: { type: string }
+                decisions:
+                  type: array
+                  items:
+                    type: object
+                    required: [action]
+                    properties:
+                      action: { type: string, enum: [add, update, merge_base, detach, remove, skip] }
+                      signupItemId: { type: string }
+                      rundownItemId: { type: string }
+                      insertAt: { type: integer }
+                      fieldChoices:
+                        type: object
+                        additionalProperties: { type: string, enum: [use_source, keep_local] }
+      responses:
+        '200':
+          description: 同步已应用或幂等回放
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StageSyncApplyResponse' }
+        '400':
+          description: 参数错误或未解决冲突字段（bad_request）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 批次或流程单不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 修订号过期或流程单执行中（sync_stale / EXECUTION_RUNNING）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/sync/proposals:
+    post:
+      summary: 提交待编排接收的同步选单
+      description: 需本批次管理权（供无 tools:manage 的批次负责人将勾选的已录用节目交接给编排人审阅）。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [itemIds]
+              properties:
+                targetRundownId: { type: string, nullable: true }
+                suggestedRundownName: { type: string }
+                itemIds:
+                  type: array
+                  items: { type: string }
+                note: { type: string }
+      responses:
+        '201':
+          description: 已提交待接收选单
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [proposal]
+                properties:
+                  proposal: { $ref: '#/components/schemas/StageSyncProposal' }
+        '400':
+          description: 参数错误（bad_request）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 批次或目标流程单不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /api/projects/{id}/stage-signups/{sid}/import:
     post:
-      summary: 导入已通过节目到 Rundown
-      description: 需 tools:manage 权限。目标 Rundown 必须属于本项目；把全部 approved 节目按追加语义（不去重）追加到该 Rundown 条目末尾。无 approved 节目返回 400「没有已通过的节目可导入」。
+      summary: 导入已通过节目到 Rundown（兼容旧入口）
+      description: 需舞台管理者（tools:manage）权限。仅面向未开启自助表单且目标流程单无任何 origin 来源关联的老数据；若目标执行中返回 409 EXECUTION_RUNNING，若已启用差异同步返回 409 use_sync_preview。
       tags: [舞台报名审核]
       parameters:
         - name: id
@@ -7487,7 +7854,7 @@ paths:
                 rundownId: { type: string, description: 目标 Rundown ID }
       responses:
         '200':
-          description: 导入成功，返回更新后的 Rundown（与舞台 Rundown 详情同形，附件已解析）
+          description: 导入成功，返回更新后的 Rundown 与疑似重复 warnings
           content:
             application/json:
               schema:
@@ -7495,6 +7862,9 @@ paths:
                 required: [rundown]
                 properties:
                   rundown: { $ref: '#/components/schemas/StageRundown' }
+                  warnings:
+                    type: array
+                    items: { type: string }
         '400':
           description: 参数错误（bad_request，含「没有已通过的节目可导入」）
           content:
@@ -7512,6 +7882,11 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '404':
           description: 批次或 Rundown 不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 流程单执行中或已启用差异同步（EXECUTION_RUNNING / use_sync_preview）
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -11005,14 +11380,39 @@ components:
         filename: { type: string }
         mime: { type: string }
         size: { type: integer, description: 字节数 }
+    StageRundownItemOrigin:
+      description: 流程项关联的报名来源锚点与上次同步基准
+      type: object
+      required: [signupId, signupItemId, signupCode, lastSyncedSource]
+      properties:
+        signupId: { type: string }
+        signupItemId: { type: string }
+        signupCode: { type: string }
+        lastSyncedSource:
+          type: object
+          properties:
+            name: { type: string }
+            durationMin: { type: integer }
+            participantCns: { type: array, items: { type: string } }
+            programType: { type: string }
+            syncedAt: { type: string, format: date-time }
+            sourceItemRev: { type: integer }
+        acceptedLocalOverrides:
+          type: object
+          properties:
+            name: { type: string }
+            durationMin: { type: integer }
+            participantCns: { type: array, items: { type: string } }
     StageRundownItem:
-      description: Rundown 节目条目；顺序即 items 数组下标，起止时间由前端自 startAt 逐项累加 durationMin 推算
+      description: Rundown 节目条目；顺序即 items 数组下标，起止时间由前端自 startAt 逐项累加 durationMin 与前一项 changeoverMin 推算
       type: object
       required: [id, name, durationMin, participants, attachments, note]
       properties:
         id: { type: string }
         name: { type: string }
         durationMin: { type: integer, description: 时长（分钟） }
+        changeoverMin: { type: integer, description: 换台间隔（分钟） }
+        cueNote: { type: string, description: 控台 / 催场备注 }
         participants:
           type: array
           items: { $ref: '#/components/schemas/StageParticipant' }
@@ -11020,6 +11420,9 @@ components:
           type: array
           items: { $ref: '#/components/schemas/StageRundownAttachment' }
         note: { type: string }
+        origin:
+          allOf: [{ $ref: '#/components/schemas/StageRundownItemOrigin' }]
+          nullable: true
     StageActual:
       description: 节目实际执行记录；每节目至多一条（最近一次执行）
       type: object
@@ -11050,6 +11453,12 @@ components:
         name: { type: string }
         startAt: { type: string, format: date-time, description: 计划开始时刻 }
         note: { type: string }
+        rev: { type: integer, description: 乐观锁修订号 }
+        postAssignments:
+          type: object
+          properties:
+            consoleUserIds: { type: array, items: { type: string } }
+            stagehandUserIds: { type: array, items: { type: string } }
         items:
           type: array
           items: { $ref: '#/components/schemas/StageRundownItem' }
@@ -11066,11 +11475,74 @@ components:
         name: { type: string }
         startAt: { type: string, format: date-time }
         note: { type: string }
+        rev: { type: integer }
         itemCount: { type: integer }
+        linkedCount: { type: integer }
         totalDurationMin: { type: integer, description: 全部节目时长之和 }
         executionStatus: { type: string, enum: [idle, running, finished] }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    StageSyncPreviewResponse:
+      description: 报名同步到流程单的三向差异预览
+      type: object
+      properties:
+        signupId: { type: string }
+        signupName: { type: string }
+        rundownId: { type: string, nullable: true }
+        rundownName: { type: string, nullable: true }
+        rundownRev: { type: integer, nullable: true }
+        rundownRunning: { type: boolean }
+        sourceItemRevs: { type: object, additionalProperties: { type: integer } }
+        adds: { type: array, items: { type: object } }
+        sourceChanges: { type: array, items: { type: object } }
+        conflicts: { type: array, items: { type: object } }
+        lifecycleAlerts: { type: array, items: { type: object } }
+        unchanged: { type: array, items: { type: object } }
+        ineligibleItems: { type: array, items: { type: object } }
+        summary: { type: object }
+    StageSyncApplyResponse:
+      description: 应用三向差异同步结果
+      type: object
+      properties:
+        deduplicated: { type: boolean }
+        createdCount: { type: integer }
+        updatedCount: { type: integer }
+        removedCount: { type: integer }
+        unlinkedCount: { type: integer }
+        skippedCount: { type: integer }
+        rundownRev: { type: integer }
+        rundown:
+          allOf: [{ $ref: '#/components/schemas/StageRundown' }]
+          nullable: true
+    StageSyncProposal:
+      description: 待编排接收的报名同步选单
+      type: object
+      properties:
+        id: { type: string }
+        signupId: { type: string }
+        signupName: { type: string }
+        targetRundownId: { type: string, nullable: true }
+        suggestedRundownName: { type: string }
+        itemIds: { type: array, items: { type: string } }
+        itemCount: { type: integer }
+        note: { type: string }
+        status: { type: string, enum: [pending, applied, dismissed] }
+        createdBy: { type: string }
+        createdByName: { type: string }
+        createdAt: { type: string, format: date-time }
+    StageClaimCandidatesResponse:
+      description: 老流程单无来源关联节目的认领候选
+      type: object
+      properties:
+        rundownId: { type: string }
+        rundownRev: { type: integer }
+        items: { type: array, items: { type: object } }
+    StageSignupSyncSummary:
+      description: 报名条目的维度 4 排期同步状态摘要
+      type: object
+      properties:
+        state: { type: string, enum: [unscheduled, synced, diff_pending] }
+        linkedRundowns: { type: array, items: { type: object } }
     StageScreenShareInfo:
       description: 现场大屏分享信息
       type: object
@@ -11198,6 +11670,9 @@ components:
         decisionLogs:
           type: array
           items: { $ref: '#/components/schemas/StageDecisionLog' }
+        syncSummary:
+          allOf: [{ $ref: '#/components/schemas/StageSignupSyncSummary' }]
+          nullable: true
     StageSignup:
       description: 报名批次详情
       type: object
