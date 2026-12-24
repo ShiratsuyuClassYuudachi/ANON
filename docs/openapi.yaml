@@ -7829,6 +7829,539 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/deliverables/reminders:
+    get:
+      summary: 获取正式件催补清单与待试播队列
+      description: 需本批次管理权、控台岗位或舞台管理者权限；按主要对接人合并缺必交项与试播失败需重交项，单列待控台试播候选版。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 催补清单与待试播队列
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StageDeliverableRemindersResponse' }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 报名批次不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/items/{itemId}/production-spec:
+    patch:
+      summary: 更新节目演出技术规格与 QQ 授权交件人
+      description: 批次管理权或控台可编辑 productionSpec；仅批次管理权或舞台管理者可维护 authorizedQqOpenIds。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: itemId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                productionSpec: { $ref: '#/components/schemas/StageProductionSpec' }
+                authorizedQqOpenIds:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          description: 已更新演出规格与 QQ 授权
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [productionSpec, authorizedQqOpenIds, signup]
+                properties:
+                  productionSpec: { $ref: '#/components/schemas/StageProductionSpec' }
+                  authorizedQqOpenIds:
+                    type: array
+                    items: { type: string }
+                  signup: { type: object }
+        '400':
+          description: 参数错误（bad_request）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 批次或节目不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/items/{itemId}/deliverables:
+    get:
+      summary: 获取节目正式交付件清单与操作权限
+      description: 仅舞台管理者、本批次负责人或项目流程单控台人员可查看；authorizedQqOpenIds 仅管理权返回。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: itemId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 正式交付清单与当前成员权限
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deliverables, access, productionSpec, authorizedQqOpenIds]
+                properties:
+                  deliverables:
+                    type: array
+                    items: { $ref: '#/components/schemas/StageDeliverable' }
+                  access: { type: object }
+                  productionSpec: { $ref: '#/components/schemas/StageProductionSpec' }
+                  authorizedQqOpenIds:
+                    type: array
+                    items: { type: string }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 批次或节目不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    post:
+      summary: 为已录用节目新增正式交付项
+      description: 需本批次管理权或舞台管理者权限；仅已录用且未退演节目可新增。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: itemId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                kind:
+                  type: string
+                  enum: [audio_track, bg_video, lighting_cue, stage_plot, other]
+                title: { type: string }
+                required: { type: boolean }
+                specNote: { type: string }
+                dueAt: { type: string, format: date-time, nullable: true }
+                assigneeUserId: { type: string, nullable: true }
+      responses:
+        '201':
+          description: 已新增交付项
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deliverable, deliverables]
+                properties:
+                  deliverable: { $ref: '#/components/schemas/StageDeliverable', nullable: true }
+                  deliverables:
+                    type: array
+                    items: { $ref: '#/components/schemas/StageDeliverable' }
+        '400':
+          description: 参数错误或未录用/已退演
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/items/{itemId}/deliverables/{did}:
+    patch:
+      summary: 更新正式交付项元信息
+      description: 需本批次管理权或舞台管理者权限。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: itemId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: did
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                kind:
+                  type: string
+                  enum: [audio_track, bg_video, lighting_cue, stage_plot, other]
+                title: { type: string }
+                required: { type: boolean }
+                specNote: { type: string }
+                dueAt: { type: string, format: date-time, nullable: true }
+                assigneeUserId: { type: string, nullable: true }
+      responses:
+        '200':
+          description: 已更新交付项
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deliverable, deliverables]
+                properties:
+                  deliverable: { $ref: '#/components/schemas/StageDeliverable', nullable: true }
+                  deliverables:
+                    type: array
+                    items: { $ref: '#/components/schemas/StageDeliverable' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 交付项不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/items/{itemId}/deliverables/{did}/versions:
+    post:
+      summary: 上传正式件候选版本（multipart）
+      description: 批次管理权或控台可上传；单文件上限由 STAGE_DELIVERABLE_MAX_MB 控制（默认 500 MB）；检测到相同 sha256 返回 409 duplicate_file，传 allowDuplicate=true 可强行上传。不会自动替换已采纳版本。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: itemId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: did
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                allowDuplicate: { type: boolean }
+                durationSec: { type: number }
+      responses:
+        '201':
+          description: 已追加候选版本
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, deliverable, deliverables]
+                properties:
+                  version: { type: integer }
+                  deliverable: { $ref: '#/components/schemas/StageDeliverable', nullable: true }
+                  deliverables:
+                    type: array
+                    items: { $ref: '#/components/schemas/StageDeliverable' }
+        '400':
+          description: 文件缺失、格式不支持或超限
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 重复文件或已免交（duplicate_file / deliverable_waived）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '410':
+          description: 已关闭不接收（deliverable_closed）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/items/{itemId}/deliverables/{did}/check:
+    post:
+      summary: 记录正式件候选版本试播核验结论
+      description: 仅控台人员或舞台管理者可执行；failed 结论必须填写 checkNote。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: itemId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: did
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, checkStatus]
+              properties:
+                version: { type: integer }
+                checkStatus:
+                  type: string
+                  enum: [passed, failed]
+                checkNote: { type: string }
+                durationSec: { type: number, nullable: true }
+      responses:
+        '200':
+          description: 已更新试播结论
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deliverable, deliverables]
+                properties:
+                  deliverable: { $ref: '#/components/schemas/StageDeliverable', nullable: true }
+                  deliverables:
+                    type: array
+                    items: { $ref: '#/components/schemas/StageDeliverable' }
+        '400':
+          description: 参数无效或未填写失败原因
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 交付项或版本不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/items/{itemId}/deliverables/{did}/adopt:
+    post:
+      summary: 采纳正式版或标记/取消免交
+      description: 仅舞台管理者可执行；采纳版本须已通过控台试播（否则返 422 check_required）。标记免交须填 reason 并自动吊销活跃补交链。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: itemId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: did
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version: { type: integer }
+                waive: { type: boolean }
+                unwaive: { type: boolean }
+                reason: { type: string }
+      responses:
+        '200':
+          description: 操作成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deliverable, deliverables]
+                properties:
+                  deliverable: { $ref: '#/components/schemas/StageDeliverable', nullable: true }
+                  deliverables:
+                    type: array
+                    items: { $ref: '#/components/schemas/StageDeliverable' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: 版本未通过试播（check_required）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/stage-signups/{sid}/items/{itemId}/deliverables/{did}/token:
+    post:
+      summary: 签发或重发正式件专属补交链接
+      description: 需本批次管理权或舞台管理者权限，禁用 API 密钥；重发自动吊销旧令牌并终止其分片上传，明文 token 仅此次返回。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: itemId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: did
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                maxUploads: { type: integer, minimum: 1, maximum: 50 }
+                expiresInDays: { type: integer, minimum: 1, maximum: 60 }
+      responses:
+        '201':
+          description: 已签发补交链接令牌
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, expiresAt, maxUploads, usedUploads, deliverable, deliverables]
+                properties:
+                  token: { type: string }
+                  expiresAt: { type: string, format: date-time }
+                  maxUploads: { type: integer }
+                  usedUploads: { type: integer }
+                  deliverable: { $ref: '#/components/schemas/StageDeliverable', nullable: true }
+                  deliverables:
+                    type: array
+                    items: { $ref: '#/components/schemas/StageDeliverable' }
+        '403':
+          description: 无权限或 API 密钥禁用
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    delete:
+      summary: 吊销正式件专属补交链接
+      description: 需本批次管理权或舞台管理者权限，禁用 API 密钥；同时中止关联未完成分片上传。
+      tags: [舞台报名审核]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: sid
+          in: path
+          required: true
+          schema: { type: string }
+        - name: itemId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: did
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 已吊销
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, deliverables]
+                properties:
+                  ok: { type: boolean }
+                  deliverables:
+                    type: array
+                    items: { $ref: '#/components/schemas/StageDeliverable' }
+        '403':
+          description: 无权限或 API 密钥禁用
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /api/projects/{id}/stage-signups/{sid}/import:
     post:
       summary: 导入已通过节目到 Rundown（兼容旧入口）
@@ -8980,6 +9513,85 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '416':
           description: 请求的字节范围无效（range_not_satisfiable）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/public/stage-deliverables/{token}:
+    get:
+      summary: 获取专属补交链接元信息（单交付项白名单）
+      description: 免登录，仅返回单个交付项要求、最新试播未通过反馈、剩余上传次数与上传限制，绝不返回已采纳文件下载 URL。吊销、耗尽或退演返 410。
+      tags: [舞台报名审核]
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 补交页元信息
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicStageDeliverableResponse' }
+        '404':
+          description: 链接不存在
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '410':
+          description: 链接已吊销、达上限或节目/交付项已关闭
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    post:
+      summary: 提交专属补交链接上传的候选正式件
+      description: 免登录，消费已完成的 stage-uploads 分片上传会话（uploadId），写入候选版本并原子递增 usedUploads；可选同步更新 productionSpec。sha256 重复返 409 duplicate_file（allowDuplicate=true 可覆盖）。
+      tags: [舞台报名审核]
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [uploadId]
+              properties:
+                uploadId: { type: string }
+                allowDuplicate: { type: boolean }
+                durationSec: { type: number }
+                productionSpec: { $ref: '#/components/schemas/StageProductionSpec' }
+      responses:
+        '201':
+          description: 已提交候选版本
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, filename, size, sha256, remainingUploads, message]
+                properties:
+                  version: { type: integer }
+                  filename: { type: string }
+                  size: { type: integer }
+                  sha256: { type: string }
+                  remainingUploads: { type: integer }
+                  message: { type: string }
+        '400':
+          description: 参数无效或缺少 uploadId
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 重复文件（duplicate_file）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '410':
+          description: 链接已失效、达上限或已关闭
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -11912,3 +12524,67 @@ components:
         completedAt: { type: string, format: date-time, nullable: true, description: 完成时间 }
         externalMemberId: { type: string, pattern: "^[a-fA-F0-9]{24}$" }
         archivedAt: { type: string, format: date-time, nullable: true }
+
+    StageProductionSpec:
+      type: object
+      properties:
+        cueStart: { type: string }
+        fadeOut: { type: string }
+        micCount: { type: integer, nullable: true }
+        entryDirection: { type: string }
+        changeoverNote: { type: string }
+
+    StageDeliverable:
+      type: object
+      required: [id, signupId, signupItemId, kind, title, required, status, versions, rev]
+      properties:
+        id: { type: string }
+        signupId: { type: string }
+        signupItemId: { type: string }
+        kind:
+          type: string
+          enum: [audio_track, bg_video, lighting_cue, stage_plot, other]
+        title: { type: string }
+        required: { type: boolean }
+        assigneeUserId: { type: string, nullable: true }
+        assigneeName: { type: string, nullable: true }
+        dueAt: { type: string, format: date-time, nullable: true }
+        specNote: { type: string }
+        status:
+          type: string
+          enum: [pending, uploaded_pending_check, check_failed, checked_ok, adopted, waived, closed]
+        adoptedVersion: { type: integer, nullable: true }
+        adoptedByName: { type: string, nullable: true }
+        adoptedAt: { type: string, format: date-time, nullable: true }
+        waivedReason: { type: string }
+        waivedByName: { type: string, nullable: true }
+        waivedAt: { type: string, format: date-time, nullable: true }
+        activeToken: { type: object, nullable: true }
+        versions:
+          type: array
+          items: { type: object }
+        rev: { type: integer }
+
+    StageDeliverableRemindersResponse:
+      type: object
+      required: [reminders, pendingCheck]
+      properties:
+        reminders:
+          type: array
+          items: { type: object }
+        pendingCheck:
+          type: array
+          items: { type: object }
+
+    PublicStageDeliverableResponse:
+      type: object
+      required: [projectName, batchName, itemCode, itemName, deliverable, productionSpec, tokenMeta, limits]
+      properties:
+        projectName: { type: string }
+        batchName: { type: string }
+        itemCode: { type: string }
+        itemName: { type: string }
+        deliverable: { type: object }
+        productionSpec: { $ref: '#/components/schemas/StageProductionSpec' }
+        tokenMeta: { type: object }
+        limits: { type: object }

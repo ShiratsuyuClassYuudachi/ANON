@@ -1400,13 +1400,32 @@ Query：`scope=onsite|internal`（默认 `onsite`）。输出带 UTF-8 BOM 的 C
 
 > **试演视频隔离鉴权与流播放**：经 `GET /api/files/:id` 访问 `purpose: 'stage_audition'` 的文件时，仅超管、舞台管理者（`project:manage`/`tools:manage`）或对应批次 `managerUserIds`/`reviewerUserIds`/`deciderUserIds` 允许访问，普通成员猜 ID 返回 `403`；附加 `?inline=1` 时透传 `Range` 请求头，支持本地与 S3/MinIO 返回 `206 Partial Content` 分段播放。
 
+### 正式交付件管理（A5）
+
+节目拍板录用时按节目类型幂等生成默认交付清单（候补不生成）；退演或撤销录用自动关闭未锁定项并吊销活跃补交链。流程单详情（`GET /api/projects/:id/stage-rundowns/:rid`）在每个已关联 `origin` 的条目上透传已采纳版 `adoptedDeliverables[]`（不含试演媒体）。
+
+- `GET /api/projects/:id/stage-signups/:sid/deliverables/reminders`（批次管理权 / 控台 / 舞台管理者）— 返回按主要对接人合并的缺必交件/试播失败需重交催补文案 `reminders[]` 及单独的待试播队列 `pendingCheck[]`。
+- `PATCH /api/projects/:id/stage-signups/:sid/items/:itemId/production-spec`（批次管理权 / 控台；`authorizedQqOpenIds` 仅管理权）— 更新演出技术规格（`cueStart`/`fadeOut`/`micCount`/`entryDirection`/`changeoverNote`）与授权 QQ 私聊交件人 OpenID 列表。
+- `GET /api/projects/:id/stage-signups/:sid/items/:itemId/deliverables`（舞台管理者 / 批次管理权 / 控台）— 返回交付清单、操作权限 `access`、`productionSpec` 及（仅管理权可见的）`authorizedQqOpenIds`。
+- `POST /api/projects/:id/stage-signups/:sid/items/:itemId/deliverables`（批次管理权 / 舞台管理者）— 为已录用且未退演节目新增交付项（`kind`/`title`/`required`/`specNote`/`dueAt`/`assigneeUserId`）。
+- `PATCH /api/projects/:id/stage-signups/:sid/items/:itemId/deliverables/:did`（批次管理权 / 舞台管理者）— 修改交付项元信息。
+- `POST /api/projects/:id/stage-signups/:sid/items/:itemId/deliverables/:did/versions`（批次管理权 / 控台，multipart `file`）— 上传候选版本（上限 `STAGE_DELIVERABLE_MAX_MB`，默认 `500` MB，音视频/PDF/位图/TXT 白名单）；`sha256` 重复返回 `409 duplicate_file`（传 `allowDuplicate=true` 可覆盖）；已有采纳版时绝不自动顶替。
+- `POST /api/projects/:id/stage-signups/:sid/items/:itemId/deliverables/:did/check`（控台 / 舞台管理者）— 记录试播结论 `{ version, checkStatus: 'passed' | 'failed', checkNote?, durationSec? }`（`failed` 必填原因）。
+- `POST /api/projects/:id/stage-signups/:sid/items/:itemId/deliverables/:did/adopt`（舞台管理者）— 采纳已试播通过的版本 `{ version }`（未试播返回 `422 check_required`），或 `{ waive: true, reason }` 标记免交并吊销活跃补交链，或 `{ unwaive: true }` 取消免交。
+- `POST /api/projects/:id/stage-signups/:sid/items/:itemId/deliverables/:did/token`（批次管理权 / 舞台管理者，禁 API 密钥）— 签发或重发专属补交链接令牌（`maxUploads` 1–50、`expiresInDays` 1–60，明文仅本次返回，重发吊销旧链）。
+- `DELETE /api/projects/:id/stage-signups/:sid/items/:itemId/deliverables/:did/token`（批次管理权 / 舞台管理者，禁 API 密钥）— 吊销活跃补交链接并中止分片上传。
+
+> **正式交付件隔离鉴权**：经 `GET /api/files/:id` 访问 `purpose: 'stage_deliverable'` 的文件时，仅超管、舞台管理者（`project:manage`/`tools:manage`）、对应批次 `managerUserIds` 或项目流程单 `postAssignments.consoleUserIds` 允许下载/流播放（支持 `?inline=1` + `Range` 206）；普通成员与纯评审返回 `403`。
+
 ### 公开手机自助报名与私人回执（免登录，独立限流）
 
 挂载于 `/api/public`，不携带登录态 Bearer；独立限流（读取 120 次/5 分钟/IP，提交/修改 20 次/15 分钟/IP，分片上传 180 次/5 分钟/IP）。
 
 - `GET /api/public/stage-forms/:token` — 返回表单元信息、截止时间、隐私说明及格式/大小限制（不含任何已提交记录）；链接关闭或作废返 `410`。
 - `POST /api/public/stage-forms/:token` — 提交报名（支持 `clientSubmissionId` 并发幂等占位防连点重复建档，撞重返 `200 { deduplicated: true, code, item, receiptToken: null }`）；首次成功返 `201 { code, item, receiptToken }`（回执明文仅此一次返回）。
-- `POST /api/public/stage-uploads`、`GET /api/public/stage-uploads/:uploadId`、`PUT /api/public/stage-uploads/:uploadId`、`DELETE /api/public/stage-uploads/:uploadId` — 经 `X-Stage-Token` 请求头鉴权（支持 `batch_form` / `item_receipt`）。单文件上限由 `STAGE_AUDITION_MAX_MB` 控制（默认 `200` MB），按 `8 MB` 分片顺序上传；`GET` 返回 `received` 偏移供断网续传；偏移不匹配返 `409` 及 `received`；严格音视频 MIME/扩展名白名单与批次容量/并发上限校验；令牌中途作废立即终止并返回 `410`。
+- `POST /api/public/stage-uploads`、`GET /api/public/stage-uploads/:uploadId`、`PUT /api/public/stage-uploads/:uploadId`、`DELETE /api/public/stage-uploads/:uploadId` — 经 `X-Stage-Token` 请求头鉴权（支持 `batch_form` / `item_receipt` / `deliverable_upload`）。试演片上限由 `STAGE_AUDITION_MAX_MB` 控制（默认 `200` MB），正式件上限由 `STAGE_DELIVERABLE_MAX_MB` 控制（默认 `500` MB），按 `8 MB` 分片顺序上传；`GET` 返回 `received` 偏移供断网续传；偏移不匹配返 `409` 及 `received`；严格 MIME/扩展名白名单与批次容量/并发上限校验；令牌中途作废、达次数上限或退演立即终止并返回 `410`。
+- `GET /api/public/stage-deliverables/:token` — 专属补交链元信息（单交付项白名单，含最新试播失败反馈、剩余次数与格式限制；绝不暴露已采纳文件下载 URL；吊销/耗尽/退演返 `410`）。
+- `POST /api/public/stage-deliverables/:token` — 消费 `uploadId` 提交候选版本（可选同步更新 `productionSpec`），原子递增 `usedUploads`；`sha256` 重复返 `409 duplicate_file`（`allowDuplicate=true` 可覆盖）；不会自动替换已采纳版。
 - `GET /api/public/stage-submissions/:receiptToken` — 仅返回绑定单条目的白名单字段、可编辑状态与试演媒体版本（**不含** `reviews`/`isWaitlist` 或其他条目）；旧回执返 `410 token_revoked`。
 - `PATCH /api/public/stage-submissions/:receiptToken` — 在截止时间或单条 `reopenUntil` 窗口内修改白名单字段及更换试演视频（旧媒体置 `superseded`）；传他人 `itemId` 返 `403 forbidden`；超期返 `403 edit_closed`。
 - `GET /api/public/stage-submissions/:receiptToken/media/:mediaId` — 校验回执与媒体同属该节目，支持 HTTP `Range`（`206 Partial Content`）流式播放。
