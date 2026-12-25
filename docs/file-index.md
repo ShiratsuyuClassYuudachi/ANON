@@ -34,7 +34,7 @@
 | QQ 帮助菜单 | services/{qqHelp,qqEvents,qqContext}.ts（总菜单、六类分项、欢迎消息、帮助保留会话） | help/content.ts（入口指引） | tests/qq-help.test.ts |
 | QQ AI 录单（群@ + 单聊） | services/{ai,qqIntake,qqContext,qqTodo,qqFinance,stageSignups,financeEntries,todos}.ts、qqEvents.ts（消息分发与控制回复）、models/{User,Project}.ts（稳定 QQ 身份/群授权）、config.ts（ai 块，AI_API_KEY 未配静默禁用） | —（群/单聊消息入口，群舞台授权见项目设置） | tests/{ai-intake,qq-stage-signup,qq-todo,qq-materials-finance}.test.ts |
 | QQ 物料上传 | services/{qqMaterials,qqAttachments,qqContext}.ts、qqEvents.ts、models/{Resource,ResourceType,ResourceVersion,File}.ts | project/MaterialsTab.tsx（读取上传结果） | tests/{qq-materials-finance,qq-attachments}.test.ts |
-| QQ 聊天记录导出与主动整理 | services/{qqChatExport,qqCollectSession,qqIntakeBatch,ai,qqEvents}.ts、models/{File,IntakeBatch}.ts（个人文件 + 持久化草稿批次）、routes/files.ts（个人文件权限分支） | pages/DownloadFile.tsx（/dl/:id 下载页） | tests/{qqExport,qqExportFailure,qqCollect,qqIntakeBatch,files}.test.ts |
+| QQ 聊天记录导出与主动整理 | services/{qqChatExport,qqCollectSession,qqIntakeBatch,ai,qqEvents,qqContext}.ts、models/{File,IntakeBatch}.ts（个人文件 + 持久化草稿批次）、routes/files.ts（个人文件权限分支） | pages/DownloadFile.tsx（/dl/:id 下载页） | tests/{qqExport,qqExportFailure,qqCollect,qqIntakeBatch,qqIntakeConfirm,files}.test.ts |
 | PWA 安装入口 | —（纯前端） | lib/pwaInstall.ts（事件捕获/状态）、components/PwaInstallGuide.tsx（指引弹层）、pages/ProjectHome.tsx（「更多」Sheet 行） | .walkthrough/pwa-install.mjs（走查） |
 | 试用模式 | services/trial.ts、models/TrialSession.ts、services/demoSeed.ts | components/TrialBanner.tsx | tests/trial.test.ts |
 | 纯前端演示站 | —（mock 后端契约） | demo/ 全目录、components/{DemoBadge,DemoBanner}.tsx、vite.config.ts | — |
@@ -173,13 +173,13 @@
 - `qqEvents.ts` — QQ 事件分发 handleQQEvent（webhook 路由与单测共用）：帮助（优先于绑定与草稿、复用欢迎菜单）/绑定（项目码三步换绑——一个群同时只属一个项目，重复绑定重置全选 + 群内个人码）/解绑/群@报名、待办、记账与物料分发（已有会话接收本人确认/取消/序号；群聊 `@机器人 整理` 严格阻断引导私聊）（含全量 GROUP_MESSAGE_CREATE 按 bot 提及过滤）；C2C 单聊消息经 qqIntakeBatch/qqIntake/qqMaterials/qqStageDeliverable 分发（绑定与收集/导出优先于整理与录单，「交件」/「取消交件」与其余会话互斥，AI 未配置时仅 AI 解析静默禁用）；聊天记录导出分发（C2C 102 即时导出与收集模式「结束导出」附带可选整理提示并登记内存候选，群 103+「导出」需群已绑定项目；C2C 收集模式「开始/结束/取消导出」标记拦截——收集期间一切消息入档含 102/103、不进录单，qqCollectSession 存会话）；QQ_DEBUG_EVENTS=1 打印富类型事件/带附件消息原始载荷（联调 spike）
 - `qqWebhook.ts` — QQ webhook 验签：Ed25519（appSecret 倍增取 32 字节 seed）op13 回包签名 / 事件回调验签（timestamp+rawBody）；事件 id 去重（500 条 FIFO）
 - `qqChatExport.ts` — QQ 聊天记录导出：parseForwardPayload（102/103 → 归一化消息；实测 C2C 为顶层扁平文本，按缩进递归展开嵌套转发补 📁 标题、保留 1-based 序号/作者可靠性/时间戳/无下载 URL 的文件与音视频附件元信息、限深 3 超限标记 truncated、500 条截断）+ numberExportMessages/computeMessagesDigest + renderMarkdown（线性转录，引用块前置，文末附注块）+ collectDirectMessage（收集模式直发消息：图片即时抓取内嵌 base64、语音转写、视频/文件记元信息）+ exportMessagesToFile（embedRemoteImages 抓取远程图片内嵌 data URI、失败降级 `[图片] 文件名` 文本；UTF-8 BOM；storeBuffer + File 建档，projectId 可空=个人文件）
-- `qqIntakeBatch.ts` — QQ 聊天记录主动整理引擎：导出完成后内存缓存 30 分钟剥离图片的待整理快照（零写库、零 AI），仅个人绑定账号私聊主动回复「整理」后落库 IntakeBatch、单活动直出/多活动回复序号选择并严格绑定所选活动花名册、`sourceDigest` 防重与「仍新建」确认、AI 不可用优雅回退
+- `qqIntakeBatch.ts` — QQ 聊天记录主动整理与私聊核对引擎：导出完成后内存缓存 30 分钟剥离图片的待整理快照（零写库、零 AI），仅个人绑定账号私聊主动回复「整理」后落库 IntakeBatch、单活动直出/多活动选活动并绑定花名册、`sourceDigest` 防重与「仍新建」；支持私聊「确认 1、4 / 确认全部（强拦截账目）」「记账 N → 确认记账 N（近 7 天疑似重复预警、`confirmVersion` 校验与 `rev` 乐观锁原子抢占防重投）」「补件 N / 取消补件」「跳过 N / 取消本批（不级联删已生效记录）」「改活动」及语义/时间/代词防误判闸门与实时写权限复核
 - `qqCollectSession.ts` — C2C 收集模式会话（纯内存 Map）：startCollect/getCollect（30min 惰性过期）/appendCollect（500 条上限截断）/endCollect/cancelCollect；重启丢失进行中会话
 - `qqTodo.ts` — QQ AI 录单：群@任务消息 → parseTask 解析 → createTodo 建单（记录 qqSourceGroupOpenId 来源群）；@成员三层身份对照（member_openid→union_openid→昵称唯一）；msg_id 被动回复建单结果；单聊（C2C）录单 handleC2cTaskTodo：多「进行中」活动回序号列表选择归属（内存 pending 10min TTL，0 取消/越界重试/选中复核），单活动直达，C2C 无 mentions 不做指派
 - `ai.ts` — QQ 消息 AI 解析（OpenAI 兼容 SDK，默认 DeepSeek deepseek-v4-flash）：classifyIntake 分流报名/待办/记账/歧义/闲聊，parseStageSignup/parseFinance/parseTask 提取结构化资料，extractIntakeBatch 限定单活动花名册做纯文本批量草稿提取；Flash 提示词按步骤判断并附完整 JSON 对照示例，待办直接提供活动本地时间与本周/下周日历，低随机性 JSON 输出及字段/时间校验，失败一律 null；客户端按 config.ai 缓存
 - `qqIntake.ts` — QQ 录入会话与意图分流：节目选择项目/批次、预览确认、待审核建档；内存会话按群和稳定发送者隔离，个人权限或仅限舞台的群授权复核；控制回复不重新调用 AI
 - `qqHelp.ts` — QQ 纯文本帮助：帮助/菜单/help 总菜单、绑定/待办/报名/记账/物料/导出六类主题、AI 可用状态与欢迎消息；不消费草稿、转发或附件说明
-- `qqContext.ts` — QQ 稳定个人身份、项目实时写权限、会话键/消息串行与机器人提及归一化（qqMessageText 复用于帮助与控制回复）；@成员身份对照共用于待办与记账
+- `qqContext.ts` — QQ 稳定个人身份、项目实时写权限（signup/finance/material/todo）、会话键/消息串行与机器人提及归一化（qqMessageText 复用于帮助与控制回复）；@成员身份对照共用于待办与记账
 - `qqFinance.ts` — QQ 单笔记账会话：真实提及转换引用，付款/收款与平摊身份映射，多项目选择、预览确认、绑定/角色复核；未指定人员时计入公款池，指定对象无法识别或需不等额分摊时引导至网页
 - `todos.ts` — 待办建单共用逻辑：createTodo（成员校验+落库+动态+指派通知）、assertAssigneesAreMembers/todoAssignBody/todoLink（HTTP 路由与 QQ 录单共用）
 - `workModules.ts` — buildSheet 任务单生成、moduleJson 序列化
@@ -188,7 +188,7 @@
 - `security.test.ts` — API 禁止缓存、无效和超限 JSON 安全错误响应
 - `globalSetup.ts` / `setup.ts` / `helpers.ts` — 全局共享内存 Mongo 实例 / 并发 worker 隔离库与独立上传目录 / 造号工具（createSuperAdmin/registerUser）
 - `finance-rules.test.ts` 验证规则接口。`finance-kernel.test.ts`、`finance-demo.test.ts` 在无数据库测试项目中运行，算例见 `fixtures/finance-golden.json`
-- 每域一个 `*.test.ts`：auth/admin/me/projects/invites/todos/todo-complete/todo-updates/template/finance/materials/files/physical/accounts/announcements/dashboard/onsite/workModules/stageRundowns/stageRundownRelease/stageOnsiteLookup/stageExecution/stageSignups/stageSignupGrid/stagePublicSignup/stageReviewDecision/stageRundownSync/stageDeliverables/customTools/open/lostFound/notifications/push/cron/trial/onboarding/qq/qq-help/qq-todo/qq-stage-signup/qq-materials-finance/qq-attachments/ai-intake/qq-webhook/qqExport/qqExportFailure/qqCollect/qqIntakeBatch/health
+- 每域一个 `*.test.ts`：auth/admin/me/projects/invites/todos/todo-complete/todo-updates/template/finance/materials/files/physical/accounts/announcements/dashboard/onsite/workModules/stageRundowns/stageRundownRelease/stageOnsiteLookup/stageExecution/stageSignups/stageSignupGrid/stagePublicSignup/stageReviewDecision/stageRundownSync/stageDeliverables/customTools/open/lostFound/notifications/push/cron/trial/onboarding/qq/qq-help/qq-todo/qq-stage-signup/qq-materials-finance/qq-attachments/ai-intake/qq-webhook/qqExport/qqExportFailure/qqCollect/qqIntakeBatch/qqIntakeConfirm/health
 
 ## 前端 `frontend/`
 
