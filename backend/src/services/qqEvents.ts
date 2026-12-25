@@ -8,6 +8,11 @@ import { collectDirectMessage, exportMessagesToFile, parseForwardPayload } from 
 import { appendCollect, cancelCollect, endCollect, getCollect, startCollect } from './qqCollectSession';
 import { sendC2CMessage, sendGroupMessage } from './qqApi';
 import { clearQqIntake, handleQqIntake, hasQqIntake } from './qqIntake';
+import {
+  clearPendingIntakeBatchSelection,
+  handleQqIntakeBatch,
+  recordC2cExportCandidate,
+} from './qqIntakeBatch';
 import { qqControlText, serializeQqMessage, type QqMessage } from './qqContext';
 import { beginQqFinance, handleQqFinance, hasQqFinance } from './qqFinance';
 import { clearQqMaterials, handleQqMaterials, hasQqMaterials } from './qqMaterials';
@@ -89,7 +94,7 @@ async function runChatExport(
   }
 }
 
-/** C2C 合并转发导出：仅核验 QQ 已绑定 ANON 账号，文件归个人（仅本人/超管可见） */
+/** C2C 合并转发导出：仅核验 QQ 已绑定 ANON 账号，文件归个人（仅本人/超管可见）；不写草稿、不调用 AI */
 async function handleC2cExport(d: C2CMessagePayload, openid: string): Promise<void> {
   const reply = (text: string) => (d.id ? sendC2CMessage(openid, text, { msgId: d.id }) : Promise.resolve(false));
   const user = await User.findOne({ ...ACTIVE_USER_FILTER, qqOpenId: openid }).lean();
@@ -97,7 +102,31 @@ async function handleC2cExport(d: C2CMessagePayload, openid: string): Promise<vo
     await reply('请先在 ANON「个人资料」页生成绑定码并发送「绑定 XXXXXX」，完成绑定后再导出聊天记录。');
     return;
   }
-  await runChatExport(d, { uploadedBy: user._id }, reply, '仅本人可见');
+  if (!config.publicBaseUrl) {
+    console.error('[qq] 导出失败：未配置 PUBLIC_BASE_URL');
+    await reply('服务器未配置 PUBLIC_BASE_URL，无法生成下载链接。');
+    return;
+  }
+  const { messages, truncated } = parseForwardPayload(d);
+  if (messages.length === 0) {
+    await reply('未能从该消息解析出聊天内容。');
+    return;
+  }
+  try {
+    const file = await exportMessagesToFile(messages, truncated, { uploadedBy: user._id });
+    const link = `${config.publicBaseUrl}/dl/${file._id}?name=${encodeURIComponent(file.filename)}`;
+    const { hint } = recordC2cExportCandidate(openid, {
+      userId: user._id,
+      fileId: file._id,
+      filename: file.filename,
+      messages,
+      truncated,
+    });
+    await reply(`已导出 ${messages.length} 条消息：${link}\n需登录 ANON 下载，仅本人可见。\n${hint}`);
+  } catch (err) {
+    console.error('[qq] 聊天记录导出失败:', err);
+    await reply('导出失败，请稍后重试。');
+  }
 }
 
 /** 群「引用回复转发 + @机器人 说导出」：文件归属本群绑定项目，项目成员可见 */
@@ -152,7 +181,14 @@ async function handleC2cCollectMarker(marker: string, openid: string, msgId?: st
   try {
     const file = await exportMessagesToFile(session.messages, session.truncated, { uploadedBy: session.userId });
     const link = `${config.publicBaseUrl}/dl/${file._id}?name=${encodeURIComponent(file.filename)}`;
-    await reply(`已导出 ${session.messages.length} 条消息：${link}\n需登录 ANON 下载，仅本人可见。`);
+    const { hint } = recordC2cExportCandidate(openid, {
+      userId: session.userId,
+      fileId: file._id,
+      filename: file.filename,
+      messages: session.messages,
+      truncated: session.truncated,
+    });
+    await reply(`已导出 ${session.messages.length} 条消息：${link}\n需登录 ANON 下载，仅本人可见。\n${hint}`);
   } catch (err) {
     console.error('[qq] 聊天记录导出失败:', err);
     await reply('导出失败，请稍后重试。');
@@ -170,6 +206,7 @@ async function handleC2CMessage(d: C2CMessagePayload): Promise<void> {
   // 导出控制指令优先于绑定、收录与录单。
   if (content === '开始导出' || content === '结束导出' || content === '取消导出') {
     clearQqIntake(d);
+    clearPendingIntakeBatchSelection(openid);
     await clearQqMaterials(d);
     clearQqStageDeliverable(d);
     await handleC2cCollectMarker(content, openid, d.id);
@@ -180,6 +217,7 @@ async function handleC2CMessage(d: C2CMessagePayload): Promise<void> {
   if (d.message_type !== 102) {
     if (code) {
       clearQqIntake(d);
+      clearPendingIntakeBatchSelection(openid);
       await clearQqMaterials(d);
       clearQqStageDeliverable(d);
       const bind = await consumeBindCode(code, 'user');
@@ -205,12 +243,14 @@ async function handleC2CMessage(d: C2CMessagePayload): Promise<void> {
   }
   if (await handleQqStageDeliverable(d)) {
     clearQqIntake(d);
+    clearPendingIntakeBatchSelection(openid);
     await clearQqMaterials(d);
     cancelCollect(openid);
     return;
   }
   if (await handleQqMaterials(d)) {
     clearQqIntake(d);
+    clearPendingIntakeBatchSelection(openid);
     clearQqStageDeliverable(d);
     cancelCollect(openid);
     return;
@@ -237,7 +277,13 @@ async function handleC2CMessage(d: C2CMessagePayload): Promise<void> {
   // 合并转发即时导出（转发 content 为占位文本，不应进入录单）
   if (d.message_type === 102) {
     clearQqIntake(d);
+    clearPendingIntakeBatchSelection(openid);
     await handleC2cExport(d, openid);
+    return;
+  }
+  // 主动整理合并转发/收集模式导出草稿（优先于普通单条录单，避免选活动序号误落入 qqTodo/qqFinance）
+  if (await handleQqIntakeBatch(d)) {
+    clearQqIntake(d);
     return;
   }
   if (await handleQqFinance(d)) return;
@@ -318,6 +364,17 @@ async function handleGroupAtMessage(d: GroupAtMessagePayload): Promise<void> {
     return;
   }
   if (/^记账(?:[：:\s]|$)/.test(content) && !aiConfigured()) { await beginQqFinance(d); return; }
+  // 群内隐私防线：绝不在群内公开回复聊天原文、账目草稿或联系方式，引导私聊整理
+  if (/^整理(?:\s|$|聊天|记录)/.test(content) || (d.message_type === 103 && content.includes('整理'))) {
+    if (d.id) {
+      await sendGroupMessage(
+        groupOpenid,
+        '为保护隐私，聊天记录整理仅支持私聊机器人：请将聊天记录合并转发到机器人私聊，再回复「整理」，或登录 ANON 网页处理。',
+        { msgId: d.id },
+      );
+    }
+    return;
+  }
   // 引用回复一条合并转发并说「导出」→ 导出被引用的聊天记录（置于 AI 录单之前）
   if (d.message_type === 103 && content.includes('导出')) {
     clearQqIntake(d);

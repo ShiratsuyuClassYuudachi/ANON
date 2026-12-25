@@ -299,3 +299,189 @@ type 只能是 "income"、"expense" 或 null；amount 是十进制元字符串�
     payerName: typeof o.payerName === 'string' ? o.payerName.trim() : null,
     splitNames: Array.isArray(o.splitNames) ? [...new Set(o.splitNames.map((n: string) => n.trim()))] : null };
 }
+
+export interface IntakeExtractMessage {
+  index: number;
+  author: string;
+  authorReliable: boolean;
+  timestamp: string | null;
+  text: string;
+  attachmentMetas: { kind: 'image' | 'video' | 'file' | 'audio'; name: string; sizeText?: string; hasDownloadUrl: boolean }[];
+}
+
+export interface ExtractedIntakeItem {
+  kind: 'todo' | 'finance' | 'attachment_pending' | 'note_only';
+  sourceIndices: number[];
+  excerpt: string;
+  uncertainties: string[];
+  draftPayload: Record<string, unknown>;
+}
+
+function validIsoDateOrNull(v: unknown): string | null {
+  if (v === null || v === undefined || v === '') return null;
+  if (
+    typeof v !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.test(v) ||
+    Number.isNaN(Date.parse(v))
+  ) {
+    return null;
+  }
+  return new Date(`${v.slice(0, 10)}T00:00:00Z`).toISOString().slice(0, 10) === v.slice(0, 10) ? v : null;
+}
+
+/**
+ * 从裁剪后的纯文本聊天记录中批量提取待办、已发生收支草稿、待补原件与纯备忘。
+ * 仅传纯文本摘录与当前活动名/时区/花名册姓名，严禁发送二进制、图片 data URI 或跨活动资料。
+ * 失败/未配置/输出非法时一律返回 null，绝不抛出。
+ */
+export async function extractIntakeBatch(
+  messages: IntakeExtractMessage[],
+  ctx: { projectName: string; timezone: string; now: Date; memberNames: string[] },
+): Promise<ExtractedIntakeItem[] | null> {
+  if (!aiConfigured()) return null;
+  if (messages.length === 0) return [];
+
+  const { offset, timezone: tz } = tzOffset(ctx.timezone, ctx.now);
+  const validIndices = new Set(messages.map((m) => m.index));
+  const compactMsgs = messages.slice(0, 120).map((m) => ({
+    index: m.index,
+    author: m.authorReliable ? m.author : '未知发言人',
+    authorReliable: m.authorReliable,
+    timestamp: m.timestamp,
+    text: m.text.slice(0, 500),
+    ...(m.attachmentMetas.length > 0
+      ? {
+          attachments: m.attachmentMetas.map((a) => ({
+            kind: a.kind,
+            name: a.name,
+            sizeText: a.sizeText || '',
+            hasDownloadUrl: a.hasDownloadUrl,
+          })),
+        }
+      : {}),
+  }));
+
+  const prompt = `任务：从聊天记录摘录中提取需要跟进的事项候选清单，供人工逐项确认后落库。
+${JSON_RULES}
+
+当前活动上下文（仅限本活动，禁止虚构其他活动信息）：
+活动名称：${ctx.projectName}
+活动时区：${tz}（UTC 偏移 ${offset}）
+本活动花名册姓名：${JSON.stringify(ctx.memberNames.slice(0, 100))}
+
+分类与规则（按顺序）：
+1. kind 仅限 "todo" | "finance" | "attachment_pending" | "note_only"：
+   - "todo"：需要执行的工作、跟进项、提醒、以及尚未付款的预算/报价/到货再付尾款提醒。
+   - "finance"：明确已经发生的一笔人民币实际收支/垫付/收款。凡属于报价、预算、预计、到货再付、尚未付款、已取消或同一笔重复提及 → 严禁标为 "finance"，应归为 "todo" 或 "note_only"。
+   - "attachment_pending"：消息中提到需要归档的文件/图片/音频/视频但未收到原件（hasDownloadUrl=false 或仅提及文件名）。
+   - "note_only"：重要纯备忘结论（既非执行动作也非已发生账目）。纯粹寒暄/闲聊直接忽略，不输出。
+2. sourceIndices：引用的原句 index 数组（1-based 整数，必须来自输入消息）。excerpt：最短必要原文摘录（≤300 字）。
+3. 代词与人员防误判：
+   - 说“我垫了/我付了”时，仅当原句 authorReliable=true 时把 payerHint 写为原句 author；若 authorReliable=false 则 payerHint=null 并在 uncertainties 中加入 "payer_ambiguous"，严禁猜测转发人。
+   - 未明确负责人时 assigneeHints=[] 并在 uncertainties 中加入 "assignee_ambiguous"。
+4. 时间防盲算：
+   - 相对日期（如“周五”“明天”）仅当原句 timestamp 非空时按原句 timestamp 与时区 ${tz} 换算为 ISO 8601（带时区偏移）；若原句 timestamp=null，dueAt/nodeAt/remindAt 一律置 null 并在 uncertainties 中加入 "date_unanchored"，严禁按今天盲算。
+5. draftPayload 结构：
+   - todo: {"title":"简短标题","note":"补充","dueAt":null,"nodeAt":null,"remindAt":null,"assigneeHints":[]}
+   - finance: {"type":"expense"|"income","amount":"120.00","note":"事由","payerHint":null,"splitHints":[]}
+   - attachment_pending: {"filename":"文件名","kind":"file"|"image"|"video"|"audio","sizeText":"","purposeHint":"用途说明"}
+   - note_only: {"summary":"备忘要点"}
+
+输出模板：
+{"items":[{"kind":"todo","sourceIndices":[1],"excerpt":"原句摘录","uncertainties":[],"draftPayload":{"title":"","note":"","dueAt":null,"nodeAt":null,"remindAt":null,"assigneeHints":[]}}]}`;
+
+  const raw = await intakeJson(JSON.stringify(compactMsgs), prompt);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rawItems = (raw as Record<string, unknown>).items;
+  if (!Array.isArray(rawItems)) return null;
+
+  const out: ExtractedIntakeItem[] = [];
+  for (const r of rawItems.slice(0, 50)) {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+    const o = r as Record<string, unknown>;
+    const kind = o.kind;
+    if (kind !== 'todo' && kind !== 'finance' && kind !== 'attachment_pending' && kind !== 'note_only') continue;
+    const indices = Array.isArray(o.sourceIndices)
+      ? [...new Set(o.sourceIndices.map(Number).filter((n) => Number.isInteger(n) && validIndices.has(n)))]
+      : [];
+    const excerpt = typeof o.excerpt === 'string' ? o.excerpt.trim().slice(0, 300) : '';
+    const uncertainties = Array.isArray(o.uncertainties)
+      ? [...new Set(o.uncertainties.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim().slice(0, 60)))]
+      : [];
+    const dp = o.draftPayload && typeof o.draftPayload === 'object' && !Array.isArray(o.draftPayload)
+      ? (o.draftPayload as Record<string, unknown>)
+      : {};
+
+    if (kind === 'todo') {
+      const title = typeof dp.title === 'string' ? dp.title.trim().slice(0, 200) : '';
+      if (!title) continue;
+      const assigneeHints = Array.isArray(dp.assigneeHints)
+        ? [...new Set(dp.assigneeHints.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim().slice(0, 60)))]
+        : [];
+      out.push({
+        kind,
+        sourceIndices: indices,
+        excerpt: excerpt || title,
+        uncertainties,
+        draftPayload: {
+          title,
+          note: typeof dp.note === 'string' ? dp.note.trim().slice(0, 1000) : '',
+          dueAt: validIsoDateOrNull(dp.dueAt),
+          nodeAt: validIsoDateOrNull(dp.nodeAt),
+          remindAt: validIsoDateOrNull(dp.remindAt),
+          assigneeHints,
+        },
+      });
+    } else if (kind === 'finance') {
+      const fType = dp.type === 'income' || dp.type === 'expense' ? dp.type : null;
+      const amount = typeof dp.amount === 'string' && /^\d+(?:\.\d{1,2})?$/.test(dp.amount.trim()) ? dp.amount.trim() : null;
+      const note = typeof dp.note === 'string' ? dp.note.trim().slice(0, 500) : '';
+      if (!fType || !amount) continue;
+      const payerHint = typeof dp.payerHint === 'string' && dp.payerHint.trim() ? dp.payerHint.trim().slice(0, 60) : null;
+      const splitHints = Array.isArray(dp.splitHints)
+        ? [...new Set(dp.splitHints.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim().slice(0, 60)))]
+        : [];
+      out.push({
+        kind,
+        sourceIndices: indices,
+        excerpt: excerpt || note || `${fType === 'expense' ? '支出' : '收入'} ${amount} 元`,
+        uncertainties,
+        draftPayload: {
+          type: fType,
+          amount,
+          note,
+          payerHint,
+          splitHints,
+        },
+      });
+    } else if (kind === 'attachment_pending') {
+      const filename = typeof dp.filename === 'string' ? dp.filename.trim().slice(0, 200) : '';
+      if (!filename) continue;
+      const ak = dp.kind === 'image' || dp.kind === 'video' || dp.kind === 'audio' ? dp.kind : 'file';
+      const u = uncertainties.includes('missing_binary') ? uncertainties : [...uncertainties, 'missing_binary'];
+      out.push({
+        kind,
+        sourceIndices: indices,
+        excerpt: excerpt || filename,
+        uncertainties: u,
+        draftPayload: {
+          filename,
+          kind: ak,
+          sizeText: typeof dp.sizeText === 'string' ? dp.sizeText.trim().slice(0, 40) : '',
+          purposeHint: typeof dp.purposeHint === 'string' ? dp.purposeHint.trim().slice(0, 200) : '',
+        },
+      });
+    } else {
+      const summary = typeof dp.summary === 'string' ? dp.summary.trim().slice(0, 300) : '';
+      if (!summary) continue;
+      out.push({
+        kind,
+        sourceIndices: indices,
+        excerpt: excerpt || summary,
+        uncertainties,
+        draftPayload: { summary },
+      });
+    }
+  }
+  return out;
+}
