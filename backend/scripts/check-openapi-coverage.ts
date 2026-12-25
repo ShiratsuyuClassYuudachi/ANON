@@ -20,6 +20,7 @@ import { customToolsRouter } from '../src/routes/customTools';
 import { dashboardRouter } from '../src/routes/dashboard';
 import { filesRouter, projectFilesRouter } from '../src/routes/files';
 import { financeRouter } from '../src/routes/finance';
+import { intakeBatchesRouter } from '../src/routes/intakeBatches';
 import { externalMembersRouter } from '../src/routes/externalMembers';
 import { publicInvitesRouter } from '../src/routes/personalInvites';
 import { invitesRouter } from '../src/routes/invites';
@@ -58,6 +59,7 @@ const mounts: Array<[string, unknown]> = [
   ['/api/projects/:id/work-modules', workModulesRouter],
   ['/api/projects/:id/work-sheet', workSheetRouter],
   ['/api/projects/:id/finance', financeRouter],
+  ['/api/projects/:id/intake-batches', intakeBatchesRouter],
   ['/api/projects/:id/materials', materialsRouter],
   ['/api/projects/:id/physical', physicalRouter],
   ['/api/projects/:id/accounts', accountsRouter],

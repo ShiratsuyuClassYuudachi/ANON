@@ -1623,3 +1623,30 @@ interface ApiKeyInfo {
 ### DELETE /api/open/keys/:keyId（用户态）
 
 仅可撤销本人密钥（他人 → 404 `not_found`）；硬删除，撤销后该密钥立即 401。响应 200：`{ ok: true }`。
+
+---
+
+## 整理草稿工作台（Q3，全路由 `rejectApiKey`）
+
+挂载于 `/api/projects/:id/intake-batches`，要求登录用户 JWT + 项目成员身份，**全路由拒绝 `anonk_` API 密钥**；单批次接口额外强制校验 `ownerUserId === req.userId` 且归属当前项目（他人、非发起人超管、离项成员均返回 403 `forbidden`）。
+
+- **GET /api/projects/:id/intake-batches**
+  列出本人在当前活动的整理草稿批次摘要与 `pendingItemCount`。
+- **GET /api/projects/:id/intake-batches/:batchId**
+  返回 `{ batch, context }`：`context` 按调用者实时权限与物料可见范围裁剪，包含 `people`、`eligibleProjects`、`openTodos`、`transactions`（仅本人可编辑账目）、`materialTypes`、`resources` 与 `stageDeliverables`。
+- **PATCH /api/projects/:id/intake-batches/:batchId/items/:seq**
+  编辑待办/账目/待补原件草稿（已确认条目返回 409 `already_confirmed`），递增 `item.confirmVersion` 与 `batch.rev` 使先前 QQ 私聊确认码立即失效。
+- **POST /api/projects/:id/intake-batches/:batchId/items/:seq/confirm**
+  单行确认落库（实时复核待办/财务权限与 `expectedConfirmVersion`）：待办支持 `mode: 'create'`（新建）或 `mode: 'append_update'`（追加到已有 `targetTodoId` 进度）；账目校验经手人非空并复用 `createFinanceEntry`。
+- **POST /api/projects/:id/intake-batches/:batchId/items/:seq/skip**
+  跳过单条未确认草稿（绝不级联删除已生效记录）。
+- **POST /api/projects/:id/intake-batches/:batchId/items/:seq/attach**（`multipart/form-data`，字段 `file` + `destination`）
+  将后发文件送回原记录，支持 4 种去向并严格复核实时权限与可见性（缺权限统一 403，绝不降级存为全员可见普通文件；未传文件绝不建空版本）：
+  - `material_append`（`resourceId`、`note?`）：追加已有资料为新版本；
+  - `material_create`（`typeId`、`name`、`note?`）：新建资料及 v1；
+  - `finance_receipt`（`transactionId`）：挂回已有账目凭证，按 `sha256` 去重（同图重传返回 200 `{ deduplicated: true }`，绝不新增支出或重复挂图）；
+  - `stage_deliverable`（`deliverableId`）：追加舞台节目正式件候选版（不覆盖已采纳正式版）。
+- **POST /api/projects/:id/intake-batches/:batchId/switch-project**
+  请求 `{ targetProjectId }`；已有已确认条目返回 409 `has_confirmed_items`。切换瞬间清空所有已选人员、已关联旧待办/资料与文件目标并递增全部条目 `confirmVersion`。
+- **POST /api/projects/:id/intake-batches/:batchId/cancel**
+  取消本批剩余待处理草稿，保留已生效正式待办与账目。

@@ -11381,6 +11381,223 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /api/projects/{id}/intake-batches:
+    get:
+      summary: 列出本人在当前活动的整理草稿批次（仅用户态，API 密钥拒绝）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 批次摘要与待核对计数
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [batches, pendingItemCount]
+                properties:
+                  batches: { type: array, items: { type: object } }
+                  pendingItemCount: { type: integer }
+        '403':
+          description: 非项目成员或使用 API 密钥
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/projects/{id}/intake-batches/{batchId}:
+    get:
+      summary: 获取整理草稿批次详情与按实时权限裁剪的工作台上下文（仅发起人本人可见）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 批次详情与权限裁剪上下文
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [batch, context]
+                properties:
+                  batch: { type: object }
+                  context: { type: object }
+        '403':
+          description: 非发起人、离项或跨活动访问
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/projects/{id}/intake-batches/{batchId}/items/{seq}:
+    patch:
+      summary: 编辑单条待核对草稿并递增 confirmVersion（自动作废旧 QQ 确认码）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+        - { name: seq, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: 更新后的批次
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [batch]
+                properties:
+                  batch: { type: object }
+        '403':
+          description: 无权操作
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 已确认或版本冲突
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/projects/{id}/intake-batches/{batchId}/items/{seq}/confirm:
+    post:
+      summary: 确认单条待办（新建或追加已有待办进度）或账目落库（实时权限与版本复核）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+        - { name: seq, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: 幂等去重或追加待办进度成功
+          content:
+            application/json:
+              schema: { type: object }
+        '201':
+          description: 新建待办或入账成功
+          content:
+            application/json:
+              schema: { type: object }
+        '403':
+          description: 无发起人权限或目标模块写权限被收回
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/projects/{id}/intake-batches/{batchId}/items/{seq}/skip:
+    post:
+      summary: 跳过单条未确认草稿（不级联删已生效记录）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+        - { name: seq, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200':
+          description: 更新后的批次
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [batch]
+                properties:
+                  batch: { type: object }
+
+  /api/projects/{id}/intake-batches/{batchId}/items/{seq}/attach:
+    post:
+      summary: 后发文件回挂原记录（追加资料/新建资料/挂账目凭证并去重/交舞台正式件，无权返 403 不降级存公开文件）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+        - { name: seq, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, destination]
+              properties:
+                file: { type: string, format: binary }
+                destination: { type: string, enum: [material_append, material_create, finance_receipt, stage_deliverable] }
+                resourceId: { type: string }
+                typeId: { type: string }
+                name: { type: string }
+                note: { type: string }
+                transactionId: { type: string }
+                deliverableId: { type: string }
+      responses:
+        '200':
+          description: 相同账目凭证去重返回
+          content:
+            application/json:
+              schema: { type: object }
+        '201':
+          description: 文件归属落库成功
+          content:
+            application/json:
+              schema: { type: object }
+        '403':
+          description: 缺少目标模块权限或不可见
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/projects/{id}/intake-batches/{batchId}/switch-project:
+    post:
+      summary: 安全切换未生效批次的目标活动（清空原选人与旧记录关联并递增版本）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [targetProjectId]
+              properties:
+                targetProjectId: { type: string }
+      responses:
+        '200':
+          description: 切换成功
+          content:
+            application/json:
+              schema: { type: object }
+        '409':
+          description: 已有确认生效项禁止切换
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/projects/{id}/intake-batches/{batchId}/cancel:
+    post:
+      summary: 取消批次内剩余未确认草稿（保留已确认待办与账目）
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 已取消剩余草稿
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [batch]
+                properties:
+                  batch: { type: object }
+
 components:
   securitySchemes:
     bearerAuth:
