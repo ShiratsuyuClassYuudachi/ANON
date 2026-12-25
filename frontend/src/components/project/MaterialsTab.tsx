@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, ChevronDown, ChevronRight, ChevronUp, Download, File, FileText, FileType2, MoreHorizontal, Music, Pencil, Plus, Search, Play, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { ArrowLeft, ChevronDown, ChevronRight, ChevronUp, Download, File, FileText, FileType2, Layers, MoreHorizontal, Music, Pencil, Plus, Search, Play, Trash2, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, downloadUrl, uploadMaterial, validateMaterialFile } from '../../api/client';
 import AuthImg from '../AuthImg';
@@ -13,6 +13,7 @@ import type { PersonRosterItem,
   Visibility,
 } from '../../types';
 import { FormOverlay } from '@/components/FormOverlay';
+import MaterialBatchUploadDialog from './MaterialBatchUploadDialog';
 import { VisibilityPicker } from './VisibilityPicker';
 import PhysicalTab from './PhysicalTab';
 import {
@@ -121,7 +122,7 @@ function ResourceCard({
   const [uploading, setUploading] = useState(false);
   const [uploadPercent, setUploadPercent] = useState<number | null>(0);
   const [uploadError, setUploadError] = useState('');
-  const [editDraft, setEditDraft] = useState<{ name: string; description: string; typeId: string } | null>(null);
+  const [editDraft, setEditDraft] = useState<{ name: string; description: string; typeId: string; specGroup: string; specTag: string } | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
   const loadVersions = useCallback(async () => {
@@ -226,6 +227,12 @@ function ResourceCard({
             <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
               <Badge variant="secondary" className="min-w-0 shrink"><span className="wrap-anywhere" title={categoryLabel(resource.typeId, categories)}>{categoryLabel(resource.typeId, categories)}</span></Badge>
               <Badge variant="outline" className="shrink-0">v{selected || resource.latestVersion || '—'}</Badge>
+              {resource.specGroup && (
+                <Badge variant="outline" className="min-w-0 shrink text-xs">
+                  <Layers className="mr-1 size-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{resource.specGroup}{resource.specTag ? ` · ${resource.specTag}` : ''}</span>
+                </Badge>
+              )}
             </div>
           </div>
           {canManage && (
@@ -234,7 +241,7 @@ function ResourceCard({
                 <Button variant="ghost" size="icon" className="shrink-0" aria-label={`管理 ${resource.name}`}><MoreHorizontal className="size-4" /></Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => setEditDraft({ name: resource.name, description: resource.description, typeId: resource.typeId })}>编辑资料</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setEditDraft({ name: resource.name, description: resource.description, typeId: resource.typeId, specGroup: resource.specGroup ?? '', specTag: resource.specTag ?? '' })}>编辑资料</DropdownMenuItem>
                 <DropdownMenuItem onClick={() => setUploadOpen(true)}>上传新版本</DropdownMenuItem>
                 <DropdownMenuItem
                   onClick={() => {
@@ -313,6 +320,16 @@ function ResourceCard({
                       {categories.map((type) => <SelectItem key={type.id} value={type.id}>{categoryLabel(type.id, categories)}</SelectItem>)}
                     </SelectContent>
                   </Select>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor={`edit-resource-spec-group-${resource.id}`}>规格组（可选）</Label>
+                    <Input id={`edit-resource-spec-group-${resource.id}`} placeholder="如：主视觉宣传图" value={editDraft.specGroup} onChange={(event) => setEditDraft({ ...editDraft, specGroup: event.target.value })} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={`edit-resource-spec-tag-${resource.id}`}>规格标签（可选）</Label>
+                    <Input id={`edit-resource-spec-tag-${resource.id}`} placeholder="如：小红书 3:4" value={editDraft.specTag} onChange={(event) => setEditDraft({ ...editDraft, specTag: event.target.value })} />
+                  </div>
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor={`edit-resource-description-${resource.id}`}>资料说明（可选）</Label>
@@ -423,10 +440,12 @@ export default function MaterialsTab({ project, members, people, myPermissions }
   const [filterRoot, setFilterRoot] = useState('');
   const [filterChild, setFilterChild] = useState('all');
   const [search, setSearch] = useState('');
+  const [filterSpecGroup, setFilterSpecGroup] = useState('');
   const [sort, setSort] = useState<'newest' | 'oldest' | 'name'>('newest');
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(true);
   const [resourceOpen, setResourceOpen] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
   const [resForm, setResForm] = useState({ name: '', typeId: '', description: '' });
   const [resFile, setResFile] = useState<File | null>(null);
   const [resNote, setResNote] = useState('');
@@ -596,10 +615,28 @@ export default function MaterialsTab({ project, members, people, myPermissions }
   };
 
   const typeLabel = (typeId: string) => categoryLabel(typeId, types);
+  const specGroups = useMemo(() => {
+    const map = new Map<string, { name: string; count: number; tags: string[] }>();
+    for (const r of resources) {
+      const grp = (r.specGroup ?? '').trim();
+      if (!grp) continue;
+      let entry = map.get(grp);
+      if (!entry) {
+        entry = { name: grp, count: 0, tags: [] };
+        map.set(grp, entry);
+      }
+      entry.count += 1;
+      const tag = (r.specTag ?? '').trim();
+      if (tag && !entry.tags.includes(tag)) entry.tags.push(tag);
+    }
+    return [...map.values()];
+  }, [resources]);
+
   const query = search.trim().toLocaleLowerCase();
-  const searched = resources.filter((resource) =>
-    !query || (resource.name + '\n' + resource.description).toLocaleLowerCase().includes(query),
-  );
+  const searched = resources.filter((resource) => {
+    if (filterSpecGroup && (resource.specGroup ?? '').trim() !== filterSpecGroup) return false;
+    return !query || `${resource.name}\n${resource.description}\n${resource.specGroup ?? ''}\n${resource.specTag ?? ''}`.toLocaleLowerCase().includes(query);
+  });
   const visible = [...searched].sort((a, b) => {
     if (sort === 'name') return a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' });
     const difference = new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
@@ -687,6 +724,9 @@ export default function MaterialsTab({ project, members, people, myPermissions }
             {canManage && (
               <div className="flex flex-wrap gap-2">
                 <Button variant="outline" size="sm" onClick={() => setCategoryView(true)}>分类管理</Button>
+                <Button variant="outline" size="sm" disabled={loading || !types.length} onClick={() => setBatchOpen(true)}>
+                  <Upload className="size-4" /> 批量上传 / 换稿
+                </Button>
                 <Button size="sm" disabled={loading || !types.length} onClick={openNewResource}><Plus className="size-4" /> 新建资料</Button>
               </div>
             )}
@@ -710,9 +750,37 @@ export default function MaterialsTab({ project, members, people, myPermissions }
                 </SelectContent>
               </Select>
             </div>
+            {specGroups.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="inline-flex items-center gap-1 text-muted-foreground">
+                  <Layers className="size-3.5" aria-hidden="true" /> 规格组：
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={filterSpecGroup === '' ? 'secondary' : 'ghost'}
+                  className="h-7 px-2 text-xs"
+                  onClick={() => setFilterSpecGroup('')}
+                >
+                  全部
+                </Button>
+                {specGroups.map((g) => (
+                  <Button
+                    key={g.name}
+                    type="button"
+                    size="sm"
+                    variant={filterSpecGroup === g.name ? 'default' : 'outline'}
+                    className="h-7 px-2 text-xs"
+                    onClick={() => setFilterSpecGroup(filterSpecGroup === g.name ? '' : g.name)}
+                  >
+                    {g.name}（{g.count}{g.tags.length > 0 ? ` · ${g.tags.join('/')}` : ''}）
+                  </Button>
+                ))}
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
               <span className="text-muted-foreground" role="status" aria-busy={loading}>{loading ? '正在加载…' : `共 ${visible.length} 份资料`}</span>
-              <Button variant="ghost" size="sm" disabled={!filterRoot && !search && sort === 'newest'} onClick={() => { if (filterRoot || filterChild !== 'all') setLoading(true); setFilterRoot(''); setFilterChild('all'); setSearch(''); setSort('newest'); }}>清空筛选</Button>
+              <Button variant="ghost" size="sm" disabled={!filterRoot && !filterSpecGroup && !search && sort === 'newest'} onClick={() => { if (filterRoot || filterChild !== 'all') setLoading(true); setFilterRoot(''); setFilterChild('all'); setFilterSpecGroup(''); setSearch(''); setSort('newest'); }}>清空筛选</Button>
             </div>
           </div>
 
@@ -799,6 +867,23 @@ export default function MaterialsTab({ project, members, people, myPermissions }
       </FormOverlay>
 
       <UploadErrorDialog message={uploadError} onClose={() => setUploadError('')} />
+      {canManage && (
+        <MaterialBatchUploadDialog
+          open={batchOpen}
+          onOpenChange={setBatchOpen}
+          projectId={project.id}
+          categories={types}
+          resources={resources}
+          initialTypeId={
+            filterChild !== 'all' && filterChild !== 'direct'
+              ? filterChild
+              : filterRoot && types.some((t) => t.id === filterRoot)
+                ? filterRoot
+                : types[0]?.id
+          }
+          onCommitted={load}
+        />
+      )}
       <AlertDialog open={!!deleteTypeFor} onOpenChange={(open) => { if (!open) setDeleteTypeFor(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>

@@ -21,6 +21,11 @@ interface UploadSession {
 const dir = path.resolve(config.uploadDir, '.material-uploads');
 const sessions = new Map<string, UploadSession>();
 const TTL = 24 * 60 * 60 * 1000;
+/** 单用户并发传输中的分片会话上限（未传完的活跃会话） */
+const MAX_ACTIVE_UPLOADS = 3;
+/** 单用户在单项目下已完成待确认的暂存文件上限（支撑 M1 整批最多 50 文件预览入库） */
+export const MAX_STAGED_BATCH_UPLOADS = 50;
+
 fs.mkdirSync(dir, { recursive: true });
 
 /** 清理中断上传；重启后失去会话的暂存文件也按修改时间过期回收。 */
@@ -58,9 +63,18 @@ export async function startMaterialUpload(projectId: string, userId: string, inp
     throw new AppError(400, 'bad_request', '文件大小无效');
   }
   if (input.size > MATERIAL_MAX_BYTES) throw new AppError(413, 'file_too_large', '单个物料文件不能超过 1 GB（1024 MB）');
-  if ([...sessions.values()].filter((s) => s.userId === userId && s.touchedAt >= Date.now() - TTL).length >= 3) {
+
+  const cutoff = Date.now() - TTL;
+  const userLive = [...sessions.values()].filter((s) => s.userId === userId && s.touchedAt >= cutoff);
+  const inProgressCount = userLive.filter((s) => s.received < s.size).length;
+  if (inProgressCount >= MAX_ACTIVE_UPLOADS) {
     throw new AppError(429, 'upload_limit', '同时上传的文件过多，请完成或取消其他上传后重试');
   }
+  const stagedInProject = userLive.filter((s) => s.projectId === projectId && s.received === s.size).length;
+  if (stagedInProject >= MAX_STAGED_BATCH_UPLOADS) {
+    throw new AppError(429, 'batch_stage_limit', `单批最多暂存 ${MAX_STAGED_BATCH_UPLOADS} 个已完成待确认文件，请先提交或取消已有批次`);
+  }
+
   const id = crypto.randomUUID();
   const filename = path.join(dir, id);
   const session: UploadSession = {
@@ -101,6 +115,19 @@ export async function appendMaterialChunk(id: string, projectId: string, userId:
   }
 }
 
+/** 只读检查已完成上传的暂存文件元数据（不消费、不删除），供 M1 批量预览计算 sha256/尺寸/临时缩略图 */
+export function inspectCompletedMaterialUpload(id: string, projectId: string, userId: string) {
+  const session = ownSession(id, projectId, userId);
+  if (session.received !== session.size) throw new AppError(400, 'upload_incomplete', '文件尚未上传完整');
+  return {
+    uploadId: id,
+    filename: session.filename,
+    mime: session.mime,
+    size: session.size,
+    path: session.path,
+  };
+}
+
 /** 完整上传仅能消费一次，移出暂存目录后交给既有预览与存储管线。 */
 export async function takeMaterialUpload(id: string, projectId: string, userId: string): Promise<Express.Multer.File> {
   const session = ownSession(id, projectId, userId);
@@ -126,9 +153,17 @@ export async function cancelMaterialUpload(id: string, projectId: string, userId
   const session = ownSession(id, projectId, userId);
   session.busy = true;
   try {
-    await fs.promises.unlink(session.path);
+    await fs.promises.unlink(session.path).catch(() => {});
     sessions.delete(id);
   } finally {
     session.busy = false;
   }
+}
+
+/** 静默取消指定 uploadId（批处理跳过/取消时释放暂存） */
+export async function discardMaterialUploadIfPresent(id: string, projectId: string, userId: string) {
+  const session = sessions.get(id);
+  if (!session || session.projectId !== projectId || session.userId !== userId || session.busy) return;
+  sessions.delete(id);
+  await fs.promises.unlink(session.path).catch(() => {});
 }

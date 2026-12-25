@@ -3,7 +3,7 @@ import { encryptWithPassphrase } from '../crypto';
 import type { Db, DbProject, DbStage, DbUser } from './types';
 
 /** 种子结构版本：变更时递增，旧会话数据自动作废重种，防 schema 漂移 */
-export const DB_VERSION = 19;
+export const DB_VERSION = 20;
 
 // 种子数据：全部日期相对构建时刻（new Date()）计算，保证演示站任何时候打开都「正在进行中」。
 
@@ -287,12 +287,12 @@ export async function buildSeed(): Promise<Db> {
   ];
 
   const resources: Db['resources'] = [
-    { id: 'r-01', projectId: 'p-demo', typeId: 'rt-4', name: '主视觉海报', description: '终稿为 v2，A2 印刷用', visibility: { userIds: [], roleNames: [] }, createdAt: rel(-8) },
-    { id: 'r-02', projectId: 'p-demo', typeId: 'rt-6', name: '场地平面图', description: 'B2 馆官方平面图，标注摊位 A-12', visibility: { userIds: [], roleNames: [] }, createdAt: rel(-5) },
+    { id: 'r-01', projectId: 'p-demo', typeId: 'rt-4', name: '主视觉海报', description: '终稿为 v2，A2 印刷用', specGroup: '主视觉宣传图', specTag: 'A2 印刷竖版', externalSourceKey: 'kv/poster-a2.svg', visibility: { userIds: [], roleNames: [] }, createdAt: rel(-8) },
+    { id: 'r-02', projectId: 'p-demo', typeId: 'rt-6', name: '场地平面图', description: 'B2 馆官方平面图，标注摊位 A-12', specGroup: '场地导视组', specTag: '全馆平面图', visibility: { userIds: [], roleNames: [] }, createdAt: rel(-5) },
     { id: 'r-03', projectId: 'p-demo', typeId: 'rt-7', name: '摊位号表', description: '全部参展社团摊位分配', visibility: { userIds: [], roleNames: [] }, createdAt: rel(-4) },
     { id: 'r-04', projectId: 'p-demo', typeId: 'rt-3', name: '周边清单', description: '待阿桔整理打样数量后上传', visibility: { userIds: [], roleNames: [] }, createdAt: rel(-2) },
-    { id: 'r-05', projectId: 'p-demo', typeId: 'rt-5', name: '宣传文案', description: '开票公告与日常宣发文案', visibility: { userIds: [], roleNames: [] }, createdAt: rel(-6) },
-    { id: 'r-06', projectId: 'p-demo', typeId: 'rt-6', name: '参展指南 PDF', description: '观众入场须知与摊位地图（PDF 在线预览示例）', visibility: { userIds: [], roleNames: [] }, createdAt: rel(-3) },
+    { id: 'r-05', projectId: 'p-demo', typeId: 'rt-5', name: '宣传文案', description: '开票公告与日常宣发文案', specGroup: '主视觉宣传图', specTag: '宣发配文', visibility: { userIds: [], roleNames: [] }, createdAt: rel(-6) },
+    { id: 'r-06', projectId: 'p-demo', typeId: 'rt-6', name: '参展指南 PDF', description: '观众入场须知与摊位地图（PDF 在线预览示例）', specGroup: '场地导视组', specTag: '观众手册 PDF', visibility: { userIds: [], roleNames: [] }, createdAt: rel(-3) },
   ];
 
   const versions: Db['versions'] = [

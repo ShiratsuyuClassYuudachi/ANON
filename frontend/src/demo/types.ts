@@ -114,6 +114,9 @@ export interface DbResource {
   typeId: string;
   name: string;
   description: string;
+  specGroup?: string;
+  specTag?: string;
+  externalSourceKey?: string;
   visibility: Visibility;
   createdAt: string;
 }
@@ -125,6 +128,10 @@ export interface DbResourceVersion {
   note: string;
   fileId: string;
   hasPreview: boolean;
+  sha256?: string;
+  width?: number | null;
+  height?: number | null;
+  source?: 'web' | 'web_batch' | 'qq' | 'api_key';
   createdBy: string;
   createdAt: string;
 }

@@ -467,3 +467,90 @@ progress.stage-upload-progress::-moz-progress-bar {
   from { translate: -100%; }
   to { translate: 100cqi; }
 }
+
+/* M1 物料批量上传预览表：容器查询响应式表格（宽容器标准语义表 + 粘性表头，窄容器堆叠卡片） */
+.material-batch-table-wrap {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(52vh, 480px);
+  container-type: inline-size;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.material-batch-table-wrap table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.875rem;
+}
+
+.material-batch-table-wrap thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: var(--muted);
+}
+
+.material-batch-table-wrap th,
+.material-batch-table-wrap td {
+  padding: 0.625rem 0.75rem;
+  vertical-align: top;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+
+.material-batch-table-wrap thead th {
+  font-weight: 500;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+@container (width < 620px) {
+  .material-batch-table-wrap {
+    border: 0;
+    max-block-size: none;
+    overflow: visible;
+  }
+
+  .material-batch-table-wrap table,
+  .material-batch-table-wrap thead,
+  .material-batch-table-wrap tbody,
+  .material-batch-table-wrap tr,
+  .material-batch-table-wrap th,
+  .material-batch-table-wrap td {
+    display: block;
+    width: 100%;
+  }
+
+  .material-batch-table-wrap thead {
+    display: none;
+  }
+
+  .material-batch-table-wrap tbody tr {
+    margin-block-end: 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--card);
+    overflow: hidden;
+  }
+
+  .material-batch-table-wrap tbody th,
+  .material-batch-table-wrap tbody td {
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .material-batch-table-wrap tbody td:last-child {
+    border-bottom: 0;
+  }
+
+  .material-batch-table-wrap tbody td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-block-end: 0.25rem;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--muted-foreground);
+  }
+}

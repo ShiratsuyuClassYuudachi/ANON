@@ -1,13 +1,22 @@
 import { Router, type Request } from 'express';
-import type { Types } from 'mongoose';
+import { Types } from 'mongoose';
 import { authRequired } from '../middleware/auth';
 import { loadMembership, requirePermission } from '../middleware/projectAccess';
 import { materialChunkUpload, materialUpload } from '../middleware/upload';
 import { File, type FileDoc } from '../models/File';
+import { MaterialBatch } from '../models/MaterialBatch';
 import { Resource, type ResourceDoc } from '../models/Resource';
 import { ResourceType, type ResourceTypeDoc } from '../models/ResourceType';
 import { ResourceVersion, type ResourceVersionDoc } from '../models/ResourceVersion';
 import { logActivity } from '../services/activity';
+import { computeFileSha256 } from '../services/chunkUploads';
+import {
+  cancelMaterialBatch,
+  commitMaterialBatch,
+  extractBitmapDimensions,
+  previewMaterialBatch,
+  serializeMaterialBatch,
+} from '../services/materialBatch';
 import { canSeeMaterialCategory, canSeeMaterialResource, indexMaterialCategories } from '../services/materialVisibility';
 import { generatePreview } from '../services/preview';
 import { appendMaterialChunk, cancelMaterialUpload, startMaterialUpload, takeMaterialUpload } from '../services/materialUploads';
@@ -72,6 +81,9 @@ function resourceJson(r: ResourceDoc, latest: ResourceVersionDoc | null, latestF
     typeId: r.typeId.toString(),
     name: r.name,
     description: r.description,
+    specGroup: r.specGroup ?? '',
+    specTag: r.specTag ?? '',
+    externalSourceKey: r.externalSourceKey ?? '',
     visibility: visibilityJson(r.visibility),
     latestVersion: latest?.version ?? 0,
     hasPreview: !!latest?.previewPath || (latestFile != null && inlinePreviewable(latestFile.mime, latestFile.filename)),
@@ -85,6 +97,10 @@ async function versionJson(v: ResourceVersionDoc) {
   return {
     version: v.version,
     note: v.note,
+    sha256: v.sha256 ?? '',
+    width: v.width ?? null,
+    height: v.height ?? null,
+    source: v.source ?? 'web',
     hasPreview: !!v.previewPath || (file ? inlinePreviewable(file.mime, file.filename) : false),
     createdBy: v.createdBy.toString(),
     createdAt: (v as unknown as { createdAt: Date }).createdAt,
@@ -141,6 +157,121 @@ materialsRouter.delete(
   ah(async (req, res) => {
     await cancelMaterialUpload(req.params.uploadId, req.project!._id.toString(), req.userId!);
     res.json({ ok: true });
+  }),
+);
+
+// ---------- 统一批量上传与智能匹配预览（M1，支持符合 materials:manage 作用域交集的 anonk_ 密钥） ----------
+
+materialsRouter.post(
+  '/batches/preview',
+  ...requirePermission('materials:manage'),
+  ah(async (req, res) => {
+    const body = req.body ?? {};
+    const source = req.apiKey
+      ? 'api_key'
+      : body.source === 'qq'
+        ? 'qq'
+        : 'web_batch';
+    const batch = await previewMaterialBatch({
+      projectId: req.project!._id,
+      userId: req.userId!,
+      viewer: viewerOf(req),
+      source,
+      defaultTypeId: typeof body.defaultTypeId === 'string' ? body.defaultTypeId : undefined,
+      defaultNote: typeof body.defaultNote === 'string' ? body.defaultNote : undefined,
+      files: Array.isArray(body.files) ? body.files : [],
+    });
+    res.status(201).json({ batch });
+  }),
+);
+
+materialsRouter.get(
+  '/batches/:batchId',
+  ...requirePermission('materials:manage'),
+  ah(async (req, res) => {
+    if (!Types.ObjectId.isValid(req.params.batchId)) throw new AppError(404, 'not_found', '批处理会话不存在');
+    const batch = await MaterialBatch.findOne({ _id: req.params.batchId, projectId: req.project!._id });
+    if (!batch) throw new AppError(404, 'not_found', '批处理会话不存在');
+    if (String(batch.createdBy) !== req.userId) throw new AppError(403, 'forbidden', '仅发起人可查看该批处理会话');
+    res.json({ batch: serializeMaterialBatch(batch) });
+  }),
+);
+
+materialsRouter.get(
+  '/batches/:batchId/rows/:rowId/preview',
+  ...requirePermission('materials:manage'),
+  ah(async (req, res) => {
+    if (!Types.ObjectId.isValid(req.params.batchId)) throw new AppError(404, 'not_found', '批处理会话不存在');
+    const batch = await MaterialBatch.findOne({ _id: req.params.batchId, projectId: req.project!._id });
+    if (!batch) throw new AppError(404, 'not_found', '批处理会话不存在');
+    if (String(batch.createdBy) !== req.userId) throw new AppError(403, 'forbidden', '仅发起人可查看暂存预览');
+    const item = batch.items.find((it) => it.rowId === req.params.rowId);
+    if (!item) throw new AppError(404, 'not_found', '批处理行不存在');
+    if (item.tempPreviewPath) {
+      await sendStoredFile(res, item.tempPreviewPath);
+      return;
+    }
+    if (item.status === 'committed' && item.result?.resourceId && item.result?.version) {
+      const v = await ResourceVersion.findOne({
+        resourceId: item.result.resourceId,
+        version: item.result.version,
+      });
+      if (v?.previewPath) {
+        await sendStoredFile(res, v.previewPath);
+        return;
+      }
+    }
+    throw new AppError(404, 'not_found', '该暂存稿件没有缩略预览');
+  }),
+);
+
+materialsRouter.post(
+  '/batches/:batchId/commit',
+  ...requirePermission('materials:manage'),
+  ah(async (req, res) => {
+    const body = req.body ?? {};
+    const out = await commitMaterialBatch({
+      projectId: req.project!._id,
+      batchId: req.params.batchId,
+      userId: req.userId!,
+      userName: req.user!.name,
+      viewer: viewerOf(req),
+      clientOpId: typeof body.clientOpId === 'string' ? body.clientOpId : undefined,
+      defaultNote: typeof body.defaultNote === 'string' ? body.defaultNote : undefined,
+      onlyUnambiguous: Boolean(body.onlyUnambiguous),
+      rows: Array.isArray(body.rows) ? body.rows : [],
+    });
+    res.json(out);
+  }),
+);
+
+materialsRouter.post(
+  '/batches/:batchId/retry',
+  ...requirePermission('materials:manage'),
+  ah(async (req, res) => {
+    const body = req.body ?? {};
+    const out = await commitMaterialBatch({
+      projectId: req.project!._id,
+      batchId: req.params.batchId,
+      userId: req.userId!,
+      userName: req.user!.name,
+      viewer: viewerOf(req),
+      clientOpId: typeof body.clientOpId === 'string' ? body.clientOpId : undefined,
+      defaultNote: typeof body.defaultNote === 'string' ? body.defaultNote : undefined,
+      onlyUnambiguous: Boolean(body.onlyUnambiguous),
+      rows: Array.isArray(body.rows) ? body.rows : [],
+      retryOnly: true,
+    });
+    res.json(out);
+  }),
+);
+
+materialsRouter.delete(
+  '/batches/:batchId',
+  ...requirePermission('materials:manage'),
+  ah(async (req, res) => {
+    const batch = await cancelMaterialBatch(req.project!._id, req.params.batchId, req.userId!);
+    res.json({ ok: true, batch });
   }),
 );
 
@@ -311,7 +442,7 @@ materialsRouter.post(
     let resourceDoc: ResourceDoc | null = null;
     let previewRef: string | null = null;
     try {
-      const { typeId, name, description } = req.body ?? {};
+      const { typeId, name, description, specGroup, specTag, externalSourceKey } = req.body ?? {};
       if (!name || !String(name).trim()) throw new AppError(400, 'bad_request', '资料名称必填');
       const type = await ResourceType.findOne({ _id: typeId, projectId: req.project!._id });
       if (!type) throw new AppError(400, 'bad_request', '资料分类不存在');
@@ -325,16 +456,22 @@ materialsRouter.post(
         typeId: type._id,
         name: String(name).trim(),
         description: String(description ?? ''),
+        specGroup: typeof specGroup === 'string' ? specGroup.trim().slice(0, 100) : '',
+        specTag: typeof specTag === 'string' ? specTag.trim().slice(0, 80) : '',
+        externalSourceKey: typeof externalSourceKey === 'string' ? externalSourceKey.trim().slice(0, 300) : '',
         visibility: parseVisibility(req.body?.visibility) ?? { userIds: [], roleNames: [] },
       });
       resourceDoc = r;
 
       let latest: ResourceVersionDoc | null = null;
       if (req.file) {
-        // 预览生成需要读本地暂存文件，必须在 persistUploads（S3 模式会删除暂存）之前
-        previewRef = Object.hasOwn(BITMAP_MIMES, req.file.mimetype)
-          ? await generatePreview(req.file.path)
-          : null;
+        // 预览生成与哈希/尺寸提取需要读本地暂存文件，必须在 persistUploads（S3 模式会删除暂存）之前
+        const [sha256, dims, preview] = await Promise.all([
+          computeFileSha256(req.file.path),
+          extractBitmapDimensions(req.file.path, req.file.mimetype),
+          Object.hasOwn(BITMAP_MIMES, req.file.mimetype) ? generatePreview(req.file.path) : Promise.resolve(null),
+        ]);
+        previewRef = preview;
         [fileDoc] = await persistUploads([req.file], req.project!._id, req.userId);
         latest = await ResourceVersion.create({
           resourceId: r._id,
@@ -342,6 +479,10 @@ materialsRouter.post(
           fileId: fileDoc._id,
           previewPath: previewRef,
           note: String(req.body?.note ?? ''),
+          sha256,
+          width: dims.width,
+          height: dims.height,
+          source: req.apiKey ? 'api_key' : 'web',
           createdBy: req.userId,
         });
       }
@@ -378,9 +519,12 @@ materialsRouter.patch(
       projectId: req.project!._id,
     });
     if (!resource) throw new AppError(404, 'not_found', '资料不存在');
-    const { name, description, typeId } = req.body ?? {};
+    const { name, description, typeId, specGroup, specTag, externalSourceKey } = req.body ?? {};
     if (name !== undefined) resource.name = String(name).trim();
     if (description !== undefined) resource.description = String(description);
+    if (specGroup !== undefined) resource.specGroup = String(specGroup).trim().slice(0, 100);
+    if (specTag !== undefined) resource.specTag = String(specTag).trim().slice(0, 80);
+    if (externalSourceKey !== undefined) resource.externalSourceKey = String(externalSourceKey).trim().slice(0, 300);
     if (typeId !== undefined && String(typeId) !== resource.typeId.toString()) {
       const type = await ResourceType.findOne({ _id: typeId, projectId: req.project!._id });
       if (!type) throw new AppError(400, 'bad_request', '资料分类不存在');
@@ -437,9 +581,12 @@ materialsRouter.post(
       const { resource } = await loadVisibleResource(req);
       await receiveCompletedUpload(req);
       if (!req.file) throw new AppError(400, 'bad_request', '缺少文件');
-      previewRef = Object.hasOwn(BITMAP_MIMES, req.file.mimetype)
-        ? await generatePreview(req.file.path)
-        : null;
+      const [sha256, dims, preview] = await Promise.all([
+        computeFileSha256(req.file.path),
+        extractBitmapDimensions(req.file.path, req.file.mimetype),
+        Object.hasOwn(BITMAP_MIMES, req.file.mimetype) ? generatePreview(req.file.path) : Promise.resolve(null),
+      ]);
+      previewRef = preview;
       [fileDoc] = await persistUploads([req.file], req.project!._id, req.userId);
       const latest = await latestVersionOf(resource._id);
       const v = await ResourceVersion.create({
@@ -448,6 +595,10 @@ materialsRouter.post(
         fileId: fileDoc._id,
         previewPath: previewRef,
         note: String(req.body?.note ?? ''),
+        sha256,
+        width: dims.width,
+        height: dims.height,
+        source: req.apiKey ? 'api_key' : 'web',
         createdBy: req.userId,
       });
       logActivity({ projectId: req.project!._id, actorId: req.userId!, type: 'material:upload_version', message: `${req.user!.name}上传了「${resource.name}」的新版本`, sourceType: 'material', sourceId: resource._id });
