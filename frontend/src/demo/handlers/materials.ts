@@ -135,6 +135,23 @@ function latestVersionOf(db: Db, resourceId: string): DbResourceVersion | null {
 
 function resourceJson(db: Db, r: DbResource) {
   const latest = latestVersionOf(db, r.id);
+  const latestVer = latest?.version ?? 0;
+  const activeDeliveries = (db.materialDeliveries ?? [])
+    .filter((d) => d.projectId === r.projectId && d.resourceId === r.id && d.status !== 'cancelled')
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .map((d) => ({
+      id: d.id,
+      kind: d.kind,
+      lockedVersion: d.lockedVersion,
+      orderedQty: d.orderedQty,
+      unit: d.unit || '份',
+      status: d.status,
+      vendorName: d.vendorName,
+      channel: d.channel,
+      physicalItemId: d.physicalItemId,
+      promisedAt: d.promisedAt,
+      hasNewerVersion: latestVer > d.lockedVersion,
+    }));
   return {
     id: r.id,
     typeId: r.typeId,
@@ -144,8 +161,9 @@ function resourceJson(db: Db, r: DbResource) {
     specTag: r.specTag ?? '',
     externalSourceKey: r.externalSourceKey ?? '',
     visibility: r.visibility,
-    latestVersion: latest?.version ?? 0,
+    latestVersion: latestVer,
     hasPreview: !!latest?.hasPreview,
+    activeDeliveries,
     createdAt: r.createdAt,
   };
 }
@@ -806,6 +824,12 @@ export const materialRoutes: Route[] = [
     const { db } = ctx;
     requireProject(ctx);
     const resource = findResource(ctx);
+    const active = (db.materialDeliveries ?? []).find(
+      (d) => d.projectId === resource.projectId && d.resourceId === resource.id && d.status !== 'cancelled',
+    );
+    if (active) {
+      return err(409, 'referenced_by_delivery', `该资料已被送印/交付批次（锁定 v${active.lockedVersion}）引用，无法删除；请先取消关联交付批次`);
+    }
     const fileIds = db.versions.filter((v) => v.resourceId === resource.id).map((v) => v.fileId);
     await deleteDemoFiles(db, fileIds);
     db.versions = db.versions.filter((v) => v.resourceId !== resource.id);
@@ -822,6 +846,23 @@ export const materialRoutes: Route[] = [
       .filter((v) => v.resourceId === resource.id)
       .sort((a, b) => b.version - a.version);
     return json({ versions: versions.map((v) => versionJson(db, v)) });
+  }),
+
+  def('DELETE', '/api/projects/:pid/materials/:rid/versions/:v', async (ctx) => {
+    const { db } = ctx;
+    requireProject(ctx);
+    const resource = findResource(ctx);
+    const verNum = Number(ctx.params.v);
+    const version = findVersion(db, resource.id, verNum);
+    const active = (db.materialDeliveries ?? []).find(
+      (d) => d.projectId === resource.projectId && d.resourceId === resource.id && d.lockedVersion === verNum && d.status !== 'cancelled',
+    );
+    if (active) {
+      return err(409, 'referenced_by_delivery', `版本 v${verNum} 已被未取消的送印/交付批次引用，无法删除；请先取消或改版关联交付批次`);
+    }
+    await deleteDemoFiles(db, [version.fileId]);
+    db.versions.splice(db.versions.indexOf(version), 1);
+    return json({ ok: true });
   }),
 
   def('POST', '/api/projects/:pid/materials/:rid/versions', async (ctx) => {

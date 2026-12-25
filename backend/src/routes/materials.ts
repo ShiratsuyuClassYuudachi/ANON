@@ -17,6 +17,12 @@ import {
   previewMaterialBatch,
   serializeMaterialBatch,
 } from '../services/materialBatch';
+import {
+  assertNoActiveDeliveriesForResource,
+  assertNoActiveDeliveriesForVersion,
+  getActiveDeliveriesByResource,
+  type ResourceActiveDeliverySummary,
+} from '../services/materialDeliveries';
 import { canSeeMaterialCategory, canSeeMaterialResource, indexMaterialCategories } from '../services/materialVisibility';
 import { generatePreview } from '../services/preview';
 import { appendMaterialChunk, cancelMaterialUpload, startMaterialUpload, takeMaterialUpload } from '../services/materialUploads';
@@ -75,7 +81,12 @@ function typeJson(t: ResourceTypeDoc) {
   return { id: t._id.toString(), name: t.name, parentId: t.parentId?.toString() ?? null, visibility: visibilityJson(t.visibility) };
 }
 
-function resourceJson(r: ResourceDoc, latest: ResourceVersionDoc | null, latestFile?: { mime: string; filename: string } | null) {
+function resourceJson(
+  r: ResourceDoc,
+  latest: ResourceVersionDoc | null,
+  latestFile?: { mime: string; filename: string } | null,
+  activeDeliveries: ResourceActiveDeliverySummary[] = [],
+) {
   return {
     id: r._id.toString(),
     typeId: r.typeId.toString(),
@@ -87,6 +98,7 @@ function resourceJson(r: ResourceDoc, latest: ResourceVersionDoc | null, latestF
     visibility: visibilityJson(r.visibility),
     latestVersion: latest?.version ?? 0,
     hasPreview: !!latest?.previewPath || (latestFile != null && inlinePreviewable(latestFile.mime, latestFile.filename)),
+    activeDeliveries,
     createdAt: (r as unknown as { createdAt: Date }).createdAt,
   };
 }
@@ -421,13 +433,17 @@ materialsRouter.get(
     // 无缩略预览的最新版本批量取一次文件信息，供 hasPreview 按内联白名单据实回报
     // （fileId 判空：filePath 时代的历史版本文档没有 fileId，缺文件不应拖垮整个列表）
     const fileIds = [...latestMap.values()].filter((v) => !v.previewPath && v.fileId).map((v) => v.fileId);
-    const files = await File.find({ _id: { $in: fileIds } }).lean();
+    const latestVerNumMap = new Map<string, number>([...latestMap.entries()].map(([k, v]) => [k, v.version]));
+    const [files, deliveryMap] = await Promise.all([
+      File.find({ _id: { $in: fileIds } }).lean(),
+      getActiveDeliveriesByResource(req.project!._id, visible.map((r) => r._id), latestVerNumMap),
+    ]);
     const fileMap = new Map(files.map((f) => [f._id.toString(), { mime: f.mime, filename: f.filename }]));
     res.json({
       resources: visible.map((r) => {
         const latest = latestMap.get(r._id.toString()) ?? null;
         const latestFile = latest?.fileId ? fileMap.get(latest.fileId.toString()) ?? null : null;
-        return resourceJson(r, latest, latestFile);
+        return resourceJson(r, latest, latestFile, deliveryMap.get(r._id.toString()) ?? []);
       }),
     });
   }),
@@ -505,8 +521,15 @@ materialsRouter.get(
   ah(async (req, res) => {
     const { resource } = await loadVisibleResource(req);
     const latest = await latestVersionOf(resource._id);
-    const latestFile = latest && !latest.previewPath && latest.fileId ? await File.findById(latest.fileId).lean() : null;
-    res.json({ resource: resourceJson(resource, latest, latestFile) });
+    const [latestFile, deliveryMap] = await Promise.all([
+      latest && !latest.previewPath && latest.fileId ? File.findById(latest.fileId).lean() : Promise.resolve(null),
+      getActiveDeliveriesByResource(
+        req.project!._id,
+        [resource._id],
+        new Map([[resource._id.toString(), latest?.version ?? 0]]),
+      ),
+    ]);
+    res.json({ resource: resourceJson(resource, latest, latestFile, deliveryMap.get(resource._id.toString()) ?? []) });
   }),
 );
 
@@ -552,6 +575,7 @@ materialsRouter.delete(
       projectId: req.project!._id,
     });
     if (!resource) throw new AppError(404, 'not_found', '资料不存在');
+    await assertNoActiveDeliveriesForResource(req.project!._id, resource._id);
     const name = resource.name;
     const versions = await ResourceVersion.find({ resourceId: resource._id });
     const files = await File.find({ _id: { $in: versions.map((v) => v.fileId) } });
@@ -619,6 +643,37 @@ materialsRouter.get(
     const { resource } = await loadVisibleResource(req);
     const versions = await ResourceVersion.find({ resourceId: resource._id }).sort({ version: -1 });
     res.json({ versions: await Promise.all(versions.map(versionJson)) });
+  }),
+);
+
+materialsRouter.delete(
+  '/:resourceId/versions/:version',
+  ...requirePermission('materials:manage'),
+  ah(async (req, res) => {
+    const { resource } = await loadVisibleResource(req);
+    const verNum = Number(req.params.version);
+    if (!Number.isSafeInteger(verNum) || verNum < 1) throw new AppError(400, 'bad_request', '版本号无效');
+    const v = await ResourceVersion.findOne({ resourceId: resource._id, version: verNum });
+    if (!v) throw new AppError(404, 'not_found', '版本不存在');
+    await assertNoActiveDeliveriesForVersion(req.project!._id, resource._id, verNum);
+    if (v.previewPath) await deleteStored(v.previewPath);
+    if (v.fileId) {
+      const f = await File.findById(v.fileId);
+      if (f) {
+        await deleteStored(f.path);
+        await f.deleteOne();
+      }
+    }
+    await v.deleteOne();
+    logActivity({
+      projectId: req.project!._id,
+      actorId: req.userId!,
+      type: 'material:delete_version',
+      message: `${req.user!.name}删除了「${resource.name}」的 v${verNum} 版本`,
+      sourceType: 'material',
+      sourceId: resource._id,
+    });
+    res.json({ ok: true });
   }),
 );
 
