@@ -34,7 +34,7 @@
 | QQ 帮助菜单 | services/{qqHelp,qqEvents,qqContext}.ts（总菜单、六类分项、欢迎消息、帮助保留会话） | help/content.ts（入口指引） | tests/qq-help.test.ts |
 | QQ AI 录单（群@ + 单聊） | services/{ai,qqIntake,qqContext,qqTodo,qqFinance,stageSignups,financeEntries,todos}.ts、qqEvents.ts（消息分发与控制回复）、models/{User,Project}.ts（稳定 QQ 身份/群授权）、config.ts（ai 块，AI_API_KEY 未配静默禁用） | —（群/单聊消息入口，群舞台授权见项目设置） | tests/{ai-intake,qq-stage-signup,qq-todo,qq-materials-finance}.test.ts |
 | QQ 物料上传 | services/{qqMaterials,qqAttachments,qqContext}.ts、qqEvents.ts、models/{Resource,ResourceType,ResourceVersion,File}.ts | project/MaterialsTab.tsx（读取上传结果） | tests/{qq-materials-finance,qq-attachments}.test.ts |
-| QQ 聊天记录导出与主动整理 | services/{qqChatExport,qqCollectSession,qqIntakeBatch,ai,qqEvents,qqContext}.ts、models/{File,IntakeBatch}.ts（个人文件 + 持久化草稿批次）、routes/files.ts（个人文件权限分支） | pages/DownloadFile.tsx（/dl/:id 下载页） | tests/{qqExport,qqExportFailure,qqCollect,qqIntakeBatch,qqIntakeConfirm,files}.test.ts |
+| QQ 聊天记录导出与主动整理 | services/{qqChatExport,qqCollectSession,qqIntakeBatch,ai,qqEvents,qqContext}.ts、routes/intakeBatches.ts（/api/projects/:id/intake-batches，rejectApiKey）、models/{File,IntakeBatch}.ts（个人文件 + 持久化草稿批次）、routes/files.ts（个人文件权限分支） | pages/{DownloadFile,IntakeWorkbench}.tsx（/dl/:id、/p/:id/intake/:batchId）、pages/ProjectHome.tsx（整理草稿入口）、demo/handlers/intakeBatches.ts | tests/{qqExport,qqExportFailure,qqCollect,qqIntakeBatch,qqIntakeConfirm,intakeBatches,files}.test.ts |
 | PWA 安装入口 | —（纯前端） | lib/pwaInstall.ts（事件捕获/状态）、components/PwaInstallGuide.tsx（指引弹层）、pages/ProjectHome.tsx（「更多」Sheet 行） | .walkthrough/pwa-install.mjs（走查） |
 | 试用模式 | services/trial.ts、models/TrialSession.ts、services/demoSeed.ts | components/TrialBanner.tsx | tests/trial.test.ts |
 | 纯前端演示站 | —（mock 后端契约） | demo/ 全目录、components/{DemoBadge,DemoBanner}.tsx、vite.config.ts | — |
@@ -188,13 +188,13 @@
 - `security.test.ts` — API 禁止缓存、无效和超限 JSON 安全错误响应
 - `globalSetup.ts` / `setup.ts` / `helpers.ts` — 全局共享内存 Mongo 实例 / 并发 worker 隔离库与独立上传目录 / 造号工具（createSuperAdmin/registerUser）
 - `finance-rules.test.ts` 验证规则接口。`finance-kernel.test.ts`、`finance-demo.test.ts` 在无数据库测试项目中运行，算例见 `fixtures/finance-golden.json`
-- 每域一个 `*.test.ts`：auth/admin/me/projects/invites/todos/todo-complete/todo-updates/template/finance/materials/files/physical/accounts/announcements/dashboard/onsite/workModules/stageRundowns/stageRundownRelease/stageOnsiteLookup/stageExecution/stageSignups/stageSignupGrid/stagePublicSignup/stageReviewDecision/stageRundownSync/stageDeliverables/customTools/open/lostFound/notifications/push/cron/trial/onboarding/qq/qq-help/qq-todo/qq-stage-signup/qq-materials-finance/qq-attachments/ai-intake/qq-webhook/qqExport/qqExportFailure/qqCollect/qqIntakeBatch/qqIntakeConfirm/health
+- 每域一个 `*.test.ts`：auth/admin/me/projects/invites/todos/todo-complete/todo-updates/template/finance/materials/files/physical/accounts/announcements/dashboard/onsite/workModules/stageRundowns/stageRundownRelease/stageOnsiteLookup/stageExecution/stageSignups/stageSignupGrid/stagePublicSignup/stageReviewDecision/stageRundownSync/stageDeliverables/customTools/open/lostFound/notifications/push/cron/trial/onboarding/qq/qq-help/qq-todo/qq-stage-signup/qq-materials-finance/qq-attachments/ai-intake/qq-webhook/qqExport/qqExportFailure/qqCollect/qqIntakeBatch/qqIntakeConfirm/intakeBatches/health
 
 ## 前端 `frontend/`
 
 ### 入口与基座
 - `src/main.tsx` — Provider 挂载、PWA 注册、离线队列同步、demo 动态安装
-- `src/App.tsx` — 路由表：公开 /login /register /lf/:token（失物招领公开页）、/screen/:token（现场大屏公开页）、/s/form/:token（自助报名公开页）、/s/receipt/:token（私人回执页）；RequireAuth：/projects、/p/:id（ProjectHome）、/p/:id/onsite、/me、/help、/admin、/invite/:token、/p/:id/work-sheet/print、/dl/:id（导出文件下载页）
+- `src/App.tsx` — 路由表：公开 /login /register /lf/:token（失物招领公开页）、/screen/:token（现场大屏公开页）、/s/form/:token（自助报名公开页）、/s/receipt/:token（私人回执页）、/s/deliverable/:token（正式件补交页）；RequireAuth：/projects、/p/:id（ProjectHome）、/p/:id/intake 与 /p/:id/intake/:batchId（IntakeWorkbench）、/p/:id/onsite、/me、/help、/admin、/invite/:token、/p/:id/work-sheet/print、/dl/:id（导出文件下载页）
 - `src/api/client.ts` — api/authorizedFetch/downloadFile/publicApi/uploadPublicStageMedia 与 ApiError（含 status/code/data）：Bearer 注入、401 单飞刷新重放；401 跳登录白名单 /invite/、/lf/、/screen/ 与 /s/（公开页）
 - `src/auth.tsx` — AuthProvider/useAuth：login/logout/refresh、trialExpiresAt
 - `src/theme.tsx` — ThemeProvider/ModeToggle/StylePicker/StyleSwatch：日夜 × 简洁/明快/anon tokyo（千早爱音樱粉+冲浪绿双色预览点）三档六态主题切换

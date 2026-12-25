@@ -4,6 +4,7 @@ import {
   ClipboardList,
   Download,
   FolderOpen,
+  Inbox,
   KeyRound,
   LayoutDashboard,
   ListTodo,
@@ -179,6 +180,9 @@ export default function ProjectHome() {
           })}
         </nav>
         <div className="shrink-0 space-y-2 border-t px-3 py-3">
+          <Button asChild variant="outline" className="w-full justify-start">
+            <Link to={`/p/${id}/intake`}><Inbox aria-hidden="true" /> 整理草稿</Link>
+          </Button>
           <Button asChild variant="secondary" className="w-full justify-start">
             <Link to={`/p/${id}/onsite`}><Smartphone aria-hidden="true" /> 现场模式</Link>
           </Button>
@@ -274,6 +278,16 @@ export default function ProjectHome() {
             <SheetTitle>更多板块</SheetTitle>
           </SheetHeader>
           <div className="grid min-h-0 gap-2 overflow-y-auto overscroll-contain px-4 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+            <Button
+              variant="outline"
+              className="justify-start"
+              onClick={() => {
+                setMoreOpen(false);
+                nav(`/p/${id}/intake`);
+              }}
+            >
+              <Inbox className="size-4" /> 整理草稿
+            </Button>
             <Button
               variant="secondary"
               className="justify-start"

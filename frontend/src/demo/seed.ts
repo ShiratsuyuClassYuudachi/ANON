@@ -3,7 +3,7 @@ import { encryptWithPassphrase } from '../crypto';
 import type { Db, DbProject, DbStage, DbUser } from './types';
 
 /** 种子结构版本：变更时递增，旧会话数据自动作废重种，防 schema 漂移 */
-export const DB_VERSION = 18;
+export const DB_VERSION = 19;
 
 // 种子数据：全部日期相对构建时刻（new Date()）计算，保证演示站任何时候打开都「正在进行中」。
 
@@ -843,6 +843,78 @@ export async function buildSeed(): Promise<Db> {
     stageDeliverableTokens,
     stageRundownReleases,
     stageReleaseAcks,
+    intakeBatches: [
+      {
+        id: 'ib-demo-08',
+        batchNo: 8,
+        ownerUserId: 'u-demo',
+        projectId: 'p-demo',
+        sourceExportFileId: null,
+        status: 'ready',
+        truncated: false,
+        truncateReason: '',
+        rev: 2,
+        sourceMessages: [
+          { index: 1, author: '陈阿桔', authorReliable: true, timestamp: rel(-1, -4), text: '场刊周五 18 点前一定要送印，谁负责对接印厂定一下', attachmentMetas: [] },
+          { index: 2, author: '小夏', authorReliable: true, timestamp: rel(-1, -3), text: '印刷定金 500 元我刚先垫付了，付款截图稍后补发', attachmentMetas: [] },
+          { index: 3, author: '陈阿桔', authorReliable: true, timestamp: rel(-1, -2), text: '[文件] 场刊_终稿_v3.pdf（12.4MB）', attachmentMetas: [{ kind: 'file', name: '场刊_终稿_v3.pdf', sizeText: '12.4MB', hasDownloadUrl: false }] },
+          { index: 4, author: '小夏', authorReliable: true, timestamp: rel(-1, -1), text: '印厂说到货后核对尾款 700 元，现在还没付', attachmentMetas: [] },
+        ],
+        items: [
+          {
+            seq: 1,
+            kind: 'todo',
+            sourceIndices: [1],
+            excerpt: '送印场刊，周五 18 点前',
+            uncertainties: ['assignee_ambiguous'],
+            draftPayload: { title: '送印场刊', note: '周五 18 点前送达印厂并确认打样', dueAt: dayAt(3, 18), resolvedAssignees: [] },
+            confirmVersion: 1,
+            status: 'pending',
+            targetRef: null,
+            lastError: null,
+          },
+          {
+            seq: 2,
+            kind: 'finance',
+            sourceIndices: [2],
+            excerpt: '印刷定金 500.00 元，小夏垫付，公款池，待补凭证',
+            uncertainties: [],
+            draftPayload: { type: 'expense', amount: '500.00', note: '印刷定金', payerHint: '小夏', resolvedPayer: { kind: 'external', id: 'ext-01', name: '小夏' }, resolvedSplits: [] },
+            confirmVersion: 1,
+            status: 'confirmed',
+            targetRef: { kind: 'transaction', id: 'tx-06' },
+            lastError: null,
+          },
+          {
+            seq: 3,
+            kind: 'attachment_pending',
+            sourceIndices: [3],
+            excerpt: '场刊_终稿_v3.pdf（未收到文件本体）',
+            uncertainties: ['missing_binary'],
+            draftPayload: { filename: '场刊_终稿_v3.pdf', kind: 'file', sizeText: '12.4MB', purposeHint: '场刊送印终稿，收到后追加到已有资料' },
+            confirmVersion: 1,
+            status: 'pending',
+            targetRef: null,
+            lastError: null,
+          },
+          {
+            seq: 4,
+            kind: 'todo',
+            sourceIndices: [4],
+            excerpt: '到货后核对尾款 700.00 元（尚未付款，不记账）',
+            uncertainties: [],
+            draftPayload: { title: '到货后核对尾款 700.00 元', note: '尚未付款，验收通过后再单独记账', dueAt: null, resolvedAssignees: [{ kind: 'external', id: 'ext-01', name: '小夏' }] },
+            confirmVersion: 1,
+            status: 'pending',
+            targetRef: null,
+            lastError: null,
+          },
+        ],
+        expiresAt: rel(14),
+        createdAt: rel(-1),
+        updatedAt: rel(0, -1),
+      },
+    ],
     lostFoundItems,
     lostFoundShares,
     screenShares,

@@ -1,6 +1,6 @@
 import type { AllocationMode, SplitAmounts } from './financeKernel';
 import type { RuleState } from './financeRuleLogic';
-import type { ExternalMember, PersonRef, IncidentCategory, PhysicalItemStatus, ProjectStatus, TicketType, Visibility } from '../types';
+import type { ExternalMember, IntakeBatchItem, IntakeBatchStatus, IntakeSourceMessage, PersonRef, IncidentCategory, PhysicalItemStatus, ProjectStatus, TicketType, Visibility } from '../types';
 
 // 演示站内存库：全部字段可 JSON 序列化（日期一律 ISO-8601 字符串），
 // 整体持久化到 sessionStorage（key anon-demo-db），按标签页隔离。
@@ -733,6 +733,7 @@ export interface Db {
   stageDeliverableTokens?: DbStageDeliverableToken[];
   stageRundownReleases?: DbStageRundownRelease[];
   stageReleaseAcks?: DbStageReleaseAck[];
+  intakeBatches?: DbIntakeBatch[];
   lostFoundItems: DbLostFoundItem[];
   lostFoundShares: DbLostFoundShare[];
   screenShares: DbScreenShare[];
@@ -742,6 +743,23 @@ export interface Db {
   customTools: DbCustomTool[];
   apiKeys: DbApiKey[];
   files: Record<string, DbFile>;
+}
+
+export interface DbIntakeBatch {
+  id: string;
+  batchNo: number;
+  ownerUserId: string;
+  projectId: string;
+  sourceExportFileId: string | null;
+  status: IntakeBatchStatus;
+  truncated: boolean;
+  truncateReason: string;
+  rev: number;
+  sourceMessages: IntakeSourceMessage[];
+  items: IntakeBatchItem[];
+  expiresAt: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface DbCustomTool {

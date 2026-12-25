@@ -4,6 +4,7 @@ import { authRoutes } from './auth';
 import { customToolRoutes } from './customTools';
 import { dashboardRoutes } from './dashboard';
 import { financeRoutes } from './finance';
+import { intakeBatchRoutes } from './intakeBatches';
 import { lostFoundRoutes } from './lostFound';
 import { materialRoutes } from './materials';
 import { openRoutes } from './open';
@@ -25,6 +26,7 @@ export const routes: Route[] = [
   ...dashboardRoutes,
   ...todoRoutes,
   ...financeRoutes,
+  ...intakeBatchRoutes,
   ...materialRoutes,
   ...physicalRoutes,
   ...accountRoutes,
