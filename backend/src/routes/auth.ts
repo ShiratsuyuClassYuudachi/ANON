@@ -36,7 +36,7 @@ authRouter.post(
       throw new AppError(409, 'email_taken', '该邮箱已注册');
     }
 
-    const passwordHash = await bcrypt.hash(String(password), 12);
+    const passwordHash = await bcrypt.hash(String(password), config.bcryptRounds);
     const _id = new Types.ObjectId();
     const inviteCodeId = isBootstrap ? undefined : await reserveInviteCode(inviteCode, _id);
     let user;
