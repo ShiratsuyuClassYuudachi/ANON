@@ -326,6 +326,46 @@ async function sendMaterial<T>(path: string, file: File, fields: Record<string, 
   }
 }
 
+/** M1 批量上传暂存：统一经分片接口暂存至服务端（未落库），返回 uploadId 供预览与确认 */
+export async function stageMaterialFile(
+  projectId: string,
+  file: File,
+  onProgress?: UploadProgress,
+): Promise<string> {
+  validateMaterialFile(file);
+  if (file.size <= 0) throw new Error(`「${file.name}」是空文件（0 字节），无法上传`);
+  onProgress?.(0);
+  const base = `/api/projects/${projectId}/materials/uploads`;
+  const { uploadId, chunkSize } = await api<{ uploadId: string; chunkSize: number }>(base, {
+    body: { filename: file.name, mime: file.type || 'application/octet-stream', size: file.size },
+  });
+  try {
+    for (let offset = 0; offset < file.size; offset += chunkSize) {
+      const chunk = file.slice(offset, offset + chunkSize);
+      const formData = new FormData();
+      formData.set('offset', String(offset));
+      formData.set('file', chunk, 'chunk');
+      await api(`${base}/${uploadId}`, {
+        method: 'PUT',
+        formData,
+        onUploadProgress: onProgress
+          ? (percent) =>
+              onProgress(
+                percent === null ? null : Math.floor(((offset + (chunk.size * percent) / 100) * 100) / file.size),
+              )
+          : undefined,
+      });
+      onProgress?.(Math.floor((Math.min(offset + chunk.size, file.size) * 100) / file.size));
+    }
+    onProgress?.(100);
+    return uploadId;
+  } catch (error) {
+    await api(`${base}/${uploadId}`, { method: 'DELETE' }).catch(() => {});
+    if (error instanceof TypeError) throw new Error('网络连接失败，文件无法上传，请检查网络后重试');
+    throw error;
+  }
+}
+
 export async function downloadFile(id: string, filename: string) {
   await downloadUrl(`/api/files/${id}`, filename);
 }

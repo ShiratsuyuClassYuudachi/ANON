@@ -17,6 +17,7 @@ import { Incident } from '../models/Incident';
 import { IntakeBatch } from '../models/IntakeBatch';
 import { LostFoundItem } from '../models/LostFoundItem';
 import { LostFoundShare } from '../models/LostFoundShare';
+import { MaterialBatch } from '../models/MaterialBatch';
 import { ExternalMemberBatchReceipt } from '../models/ExternalMemberBatchReceipt';
 import { ExternalMember } from '../models/ExternalMember';
 import { Membership } from '../models/Membership';
@@ -493,6 +494,7 @@ export async function deleteDemoData(ref: {
   for (const id of [projectId, ...spawned]) await deleteDemoProject(id);
   await PushSubscription.deleteMany({ userId: { $in: userIds } });
   await IntakeBatch.deleteMany({ ownerUserId: { $in: userIds } });
+  await MaterialBatch.deleteMany({ createdBy: { $in: userIds } });
   await Membership.deleteMany({ userId: { $in: userIds } });
   await User.deleteMany({ _id: { $in: userIds } });
 }
@@ -520,7 +522,7 @@ async function deleteDemoProject(projectId: Types.ObjectId) {
   const projectScoped: Model<any>[] = [
     ExternalMember, ExternalMemberBatchReceipt, ResourceType, Todo, Transaction, FinanceRuleSet, PlatformAccount, WorkModule, Announcement,
     AnnouncementConfirmation, Activity, Milestone, RiskInstance, DashboardPreference,
-    Incident, IntakeBatch, PhysicalCategory, PhysicalItem, PhysicalItemLog, ProjectInvite, WeeklyReportLog,
+    Incident, IntakeBatch, MaterialBatch, PhysicalCategory, PhysicalItem, PhysicalItemLog, ProjectInvite, WeeklyReportLog,
     StageRundown, StageScreenShare, StageSignup, StageSignupImportPreview, StageSignupImportReceipt,
     StagePublicToken, StageAuditionMedia, StageDeliverable, StageRundownRelease, StageReleaseAck, StageSubmissionReceipt, StageSyncReceipt, StageSyncProposal, LostFoundItem, LostFoundShare,
     CustomTool, ApiKey,

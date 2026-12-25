@@ -19,7 +19,7 @@
 | 项目/成员/角色/邀请 | routes/{projects,invites,personalInvites,externalMembers}.ts、models/{Project,Membership,ProjectInvite,ExternalMember,ExternalMemberBatchReceipt}.ts、services/{permissions,projectPeople,personBinding,roleDelegation}.ts | pages/{Projects,ProjectHome,InviteAccept,PersonalInvite}.tsx、project/{MembersTab,TaskAssigneePicker,RolesTab,SettingsTab}.tsx | tests/{projects,invites,external-members,personal-invites}.test.ts |
 | 待办（含模板/进度） | routes/todos.ts、models/{Todo,ReminderLog}.ts、services/{template,todos}.ts | project/{TodosTab,TodoFormDialog,TodoActionSheet}.tsx | tests/{todos,todo-complete,todo-updates,template}.test.ts |
 | 财务 | routes/finance.ts、models/{Transaction,FinanceRuleSet}.ts、services/{finance,financeEntries,financeRules,financeRuleLogic,financeKernel,financeCsv}.ts | project/FinanceTab.tsx、project/finance/（规则、结算、分摊、凭证和导出）、demo/handlers/finance.ts（同契约） | tests/{finance,finance-rules,finance-kernel,finance-demo}.test.ts |
-| 物料/资料库/文件 | routes/{materials,files}.ts、models/{Resource,ResourceType,ResourceVersion,File}.ts、services/{materialVisibility,materialUploads,preview,storage}.ts、middleware/upload.ts | project/MaterialsTab.tsx（两层类别/联动筛选/类别管理/上传进度/小图与大图预览）、components/{AuthImg,AuthMedia}.tsx | tests/{materials,material-uploads,files}.test.ts |
+| 物料/资料库/文件 | routes/{materials,files}.ts、models/{Resource,ResourceType,ResourceVersion,MaterialBatch,File}.ts、services/{materialVisibility,materialUploads,materialBatch,preview,storage}.ts、middleware/upload.ts | project/MaterialsTab.tsx（两层类别/规格组筛选/类别管理/上传进度/小图与大图预览）、project/MaterialBatchUploadDialog.tsx（多文件3并发暂存/四态预览表/新旧缩略图并排对照/冲突重试）、components/{AuthImg,AuthMedia}.tsx | tests/{materials,material-uploads,materialBatch,files}.test.ts |
 | 实物/物资台账 | routes/physical.ts、models/Physical{Category,Item,ItemLog}.ts | project/PhysicalTab.tsx | tests/physical.test.ts |
 | 平台账号（加密） | routes/accounts.ts、models/PlatformAccount.ts、services/platformCrypto.ts | project/AccountsTab.tsx、crypto.ts（浏览器端加密） | tests/accounts.test.ts |
 | 公告 | routes/announcements.ts、models/{Announcement,AnnouncementConfirmation}.ts | project/AnnouncementManager.tsx | tests/announcements.test.ts |
@@ -160,7 +160,8 @@
 - `platformCrypto.ts` — 平台账号密码 AES-256-GCM（iv:tag:data）
 - `preview.ts` — sharp 转 WebP 预览（≤800px、≤100KB）
 - `materialVisibility.ts` — 物料可见范围逐级继承（资源→子类别→一级类别），用于网页、文件直链及 QQ
-- `materialUploads.ts` — 物料 1 GB 分片上传会话、偏移/大小校验、消费与取消、过期暂存清理
+- `materialUploads.ts` — 物料 1 GB 分片上传会话、单用户 3 路活跃并发 + 50 个已完成暂存配额、偏移/大小校验、检查/消费与取消、过期暂存清理
+- `materialBatch.ts` — M1 统一批量预览与入库引擎：可见性隔离、sha256 内容去重、resourceId/externalSourceKey/归一化名称匹配、四态分类、clientOpId 幂等与 expectedCurrentVersion 乐观锁单行退回重试
 - `risk.ts` — computeRisks 规则探测 + reconcileRisks 落库/通知 + computeHealth
 - `session.ts` — 刷新令牌签发/轮换/吊销（30 天、上限 10）
 - `storage.ts` — S3/本地双后端文件存取
@@ -252,7 +253,8 @@
 - `FinanceTab.tsx` — 账目与结算、分账规则切换及门票设置，金额格式化见 `src/lib/financeMoney.ts`
 - `finance/{FinanceOverview,FinanceSettlement,FinanceTransactionList}.tsx` — 经营汇总、净额拆解与资金流、收支明细
 - `finance/{FinanceEntryOverlay,ExpenseAllocationEditor,FinanceRulesPanel,FinanceExportDialog}.tsx` — 编辑账目、分摊校验、规则试算与冲突处理、CSV 导出。配图见 `public/help/{tab-finance,finance-edit-amount,finance-rules}.png`
-- `MaterialsTab.tsx` — 两层分类联动筛选（「本分类及子分类 / 仅本分类」）、搜索排序、分类管理、资料编辑上传与预览；文件资料卡片、版本切换与可见范围弹窗；实物入口及帮助截图 public/help/materials-*.png
+- `MaterialsTab.tsx` — 两层分类联动筛选（「本分类及子分类 / 仅本分类」）、规格组快速筛选、搜索排序、分类管理、批量上传入口、资料编辑（含规格组/规格标签）上传与预览；文件资料卡片、版本切换与可见范围弹窗；实物入口及帮助截图 public/help/materials-*.png
+- `MaterialBatchUploadDialog.tsx` — 批量上传/换稿宽弹层：多文件拖放与 3 并发分片暂存、原生 progress 进度、四态智能匹配预览表（容器查询响应式堆叠）、新旧缩略图并排对照、规格组归集与版本冲突单行重试
 - `PhysicalTab.tsx` — 实物分类/台账/状态/日志
 - `AccountsTab.tsx` — 平台账号细线分栏增删/密码揭示
 - `MembersTab.tsx` — 人员花名册、单人和批量录入、邀请、归档、分账状态与手动关联复核；`RolesTab.tsx` — 角色权限；`TaskAssigneePicker.tsx` — 待办与现场共用的混合人员选择器

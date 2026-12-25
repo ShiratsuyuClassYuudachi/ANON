@@ -101,11 +101,110 @@ export interface Visibility { userIds: string[]; roleNames: string[]; }
 export interface ResourceTypeItem { id: string; name: string; parentId: string | null; visibility: Visibility; }
 export interface ResourceItem {
   id: string; typeId: string; name: string; description: string;
+  specGroup?: string; specTag?: string; externalSourceKey?: string;
   visibility: Visibility; latestVersion: number; hasPreview: boolean; createdAt: string;
 }
 export interface ResourceVersionItem {
   version: number; note: string; hasPreview: boolean; createdBy: string; createdAt: string;
+  sha256?: string; width?: number | null; height?: number | null;
+  source?: 'web' | 'web_batch' | 'qq' | 'api_key';
   file: { id: string; filename: string; mime: string; size: number } | null;
+}
+
+// --- Materials Batch Upload (M1) ---
+
+export type MaterialBatchClassification = 'create' | 'append_version' | 'skip_duplicate' | 'ambiguous';
+export type MaterialBatchItemStatus = 'pending' | 'committed' | 'skipped' | 'version_conflict' | 'failed';
+export type MaterialBatchSource = 'web_batch' | 'qq' | 'api_key';
+
+export interface MaterialBatchCandidate {
+  resourceId: string;
+  name: string;
+  typeId: string;
+  latestVersion: number;
+  hasPreview: boolean;
+  width: number | null;
+  height: number | null;
+  specGroup: string;
+  specTag: string;
+  score: number;
+}
+
+export interface MaterialBatchItemResult {
+  resourceId?: string;
+  versionId?: string;
+  version?: number;
+  sha256?: string;
+  latestVersion?: number;
+  error?: string;
+}
+
+export interface MaterialBatchItem {
+  rowId: string;
+  uploadId: string;
+  filename: string;
+  mime: string;
+  size: number;
+  sha256: string;
+  width: number | null;
+  height: number | null;
+  hasTempPreview: boolean;
+  externalSourceKey: string;
+  specGroup: string;
+  specTag: string;
+  classification: MaterialBatchClassification;
+  duplicateOfResourceId: string | null;
+  duplicateOfVersion: number | null;
+  matchedResourceId: string | null;
+  expectedCurrentVersion: number | null;
+  candidates: MaterialBatchCandidate[];
+  suggestedTypeId: string | null;
+  suggestedName: string;
+  status: MaterialBatchItemStatus;
+  result: MaterialBatchItemResult | null;
+}
+
+export interface MaterialBatchSummary {
+  create: number;
+  append_version: number;
+  skip_duplicate: number;
+  ambiguous: number;
+  committed: number;
+  skipped: number;
+  version_conflict: number;
+  failed: number;
+}
+
+export interface MaterialBatchDetail {
+  id: string;
+  projectId: string;
+  source: MaterialBatchSource;
+  status: 'previewing' | 'partial' | 'committed' | 'cancelled';
+  defaultNote: string;
+  defaultTypeId: string | null;
+  summary: MaterialBatchSummary;
+  items: MaterialBatchItem[];
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface MaterialBatchCommitRowOverride {
+  rowId: string;
+  action?: 'create' | 'append_version' | 'skip';
+  typeId?: string;
+  resourceId?: string;
+  expectedCurrentVersion?: number;
+  name?: string;
+  note?: string;
+  specGroup?: string;
+  specTag?: string;
+  externalSourceKey?: string;
+}
+
+export interface MaterialBatchCommitResponse {
+  deduplicated: boolean;
+  batch: MaterialBatchDetail;
+  results: Array<{ rowId: string; status: string } & MaterialBatchItemResult>;
 }
 export interface PlatformAccountItem {
   id: string; platform: string; account: string;
