@@ -4,14 +4,15 @@ const financeWithoutDatabase = ['tests/finance-kernel.test.ts', 'tests/finance-d
 
 export default defineConfig({
   test: {
-    maxWorkers: 1,
-    fileParallelism: false,
+    maxWorkers: 8,
+    fileParallelism: true,
     projects: [
       {
         test: {
           name: 'backend',
           include: ['tests/**/*.test.ts'],
           exclude: financeWithoutDatabase,
+          globalSetup: ['tests/globalSetup.ts'],
           setupFiles: ['tests/setup.ts'],
           environment: 'node',
           testTimeout: 60000,

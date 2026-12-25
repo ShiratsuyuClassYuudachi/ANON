@@ -55,7 +55,7 @@ export async function trialLogin(
       throw new AppError(429, 'trial_limit', '试用环境数量已达上限，请稍后再试');
     }
     const tag = keyHash.slice(0, 12);
-    const passwordHash = await bcrypt.hash(password, 12);
+    const passwordHash = await bcrypt.hash(password, config.bcryptRounds);
     const seeded = await seedDemoData({
       adminEmail: `trial-${tag}@trial.anon.local`,
       passwordHash,

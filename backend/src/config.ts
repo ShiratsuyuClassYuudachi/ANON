@@ -8,6 +8,8 @@ export const config = {
   port: Number(process.env.PORT ?? 4000),
   mongoUri: process.env.MONGO_URI ?? 'mongodb://localhost:27017/anon',
   jwtSecret: jwtSecret || 'dev-only-insecure-secret',
+  // 密码哈希成本因子：生产与开发固定 12，仅自动化测试降至 4 以加速套测
+  bcryptRounds: process.env.NODE_ENV === 'test' ? 4 : 12,
   uploadDir: process.env.UPLOAD_DIR ?? 'uploads',
   // S3 对象存储：endpoint 为空时回退到本地磁盘（uploadDir）
   s3: {

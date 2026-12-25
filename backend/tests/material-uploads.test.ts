@@ -114,7 +114,8 @@ describe('物料分片上传', () => {
     const versions = await request(app).get(`${base}/${created.body.resource.id}/versions`).auth(token, { type: 'bearer' });
     expect(versions.body.versions[0]).toMatchObject({ note: '初版', file: { filename: '设计稿.bin', size: first.length + last.length } });
     const download = await request(app).get(`${base}/${created.body.resource.id}/versions/1/download`).auth(token, { type: 'bearer' });
-    expect(download.body).toEqual(Buffer.concat([first, last]));
+    const expectedBody = Buffer.concat([first, last]);
+    expect(Buffer.isBuffer(download.body) && download.body.equals(expectedBody)).toBe(true);
     expect((await finish()).status).toBe(404);
   });
 
