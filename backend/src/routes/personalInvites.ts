@@ -43,7 +43,7 @@ export const registerPersonalInvite = ah(async (req, res) => {
   const target = new Types.ObjectId();
   await bindPerson({
     profile, target, actor: target, kind: 'register', invite: { hash },
-    registration: { name: name.trim(), email, passwordHash: await bcrypt.hash(password, 12), inviteCode, direct: preview.allowDirectRegister },
+    registration: { name: name.trim(), email, passwordHash: await bcrypt.hash(password, config.bcryptRounds), inviteCode, direct: preview.allowDirectRegister },
   });
   const user = await User.findById(target);
   if (!user || user.accountStatus !== 'active') throw new AppError(409, 'invite_in_progress', '账号正在激活，请稍后登录');
