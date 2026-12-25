@@ -10,11 +10,25 @@ import { storeBuffer } from './storage';
  * 被引用内容嵌在 103 的 msg_elements 中（结构化元素或「=== 消息 N ===」扁平文本）。
  */
 
+export interface ExportAttachmentMeta {
+  kind: 'image' | 'video' | 'file' | 'audio';
+  name: string;
+  sizeText?: string;
+  hasDownloadUrl: boolean;
+}
+
 export interface ExportMessage {
+  /** 1-based 原句序号（parseForwardPayload 返回前统一编号） */
+  index?: number;
   author: string;
+  /** 是否拿到可信原消息发送者（非 '未知'、非 openid 截断占位） */
+  authorReliable?: boolean;
+  /** 解析到的原消息时间（ISO 或原始串）；缺失为 undefined，绝不猜测 */
+  timestamp?: string;
   text: string;
   images: { url: string; name?: string }[];
   files?: { url: string; name: string }[];
+  attachmentMetas?: ExportAttachmentMeta[];
   voiceText?: string;
   quote?: { author: string; text: string };
   card?: { title: string; desc?: string; url?: string };
@@ -45,19 +59,39 @@ function clip(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 }
 
-function authorName(author: unknown): string {
+function authorInfo(author: unknown): { name: string; reliable: boolean } {
   const a = asDict(author);
   const username = asStr(a?.username).trim();
-  if (username) return username;
+  if (username && username !== '未知') return { name: username, reliable: true };
   const openid = asStr(a?.member_openid) || asStr(a?.user_openid) || asStr(a?.id);
-  return openid ? openid.slice(0, 6) : '未知';
+  return { name: openid ? openid.slice(0, 6) : '未知', reliable: false };
+}
+
+function parseOptionalTimestamp(v: unknown): string | undefined {
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+    const ms = v < 1e12 ? v * 1000 : v;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+  }
+  if (typeof v === 'string') {
+    const s = v.trim();
+    if (!s) return undefined;
+    const d = new Date(s);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+    // 兼容常见中文/横杠时间串如 2026-12-18 14:20:00
+    const normalized = s.replace(/\//g, '-').replace(' ', 'T');
+    const d2 = new Date(normalized);
+    if (!Number.isNaN(d2.getTime())) return d2.toISOString();
+    return s;
+  }
+  return undefined;
 }
 
 /** 扁平形态：「=== 消息 N ===」分块；[关联消息] 引入「--- 第N条 ---」子块，缩进层级 = 嵌套层级 */
 const FLAT_TEST_RE = /===\s*消息\s*\d+\s*===/;
 const RE_MSG_START = /^===\s*消息\s*\d+\s*===\s*$/;
 const RE_SUB_START = /^---\s*第\s*\d+\s*条\s*---\s*$/;
-const RE_FIELD = /^\[(消息内容|发送者|消息类型|关联消息)\]\s?([\s\S]*)$/;
+const RE_FIELD = /^\[(消息内容|发送者|消息类型|关联消息|时间|发送时间)\]\s?([\s\S]*)$/;
 const RE_ATTACH = /^\[附件\d+\]\s?([\s\S]*)$/;
 const RE_ATTACH_URL = /(?:^|\s)URL:(\S+)/;
 const RE_ATTACH_NAME = /文件名:(\S+)/;
@@ -66,6 +100,8 @@ const RE_ATTACH_META = /^类型:([^\s]+)\s+文件名:([\s\S]+?)(?:\s+尺寸:\S+)
 
 interface RawMsg {
   author: string;
+  authorReliable: boolean;
+  timestamp?: string;
   textLines: string[];
   type: string;
   attachLines: string[];
@@ -83,7 +119,7 @@ function isSeparator(line: string): boolean {
 
 /** 消费一个消息块：字段行 + 多行续行 + [关联消息] 子作用域；遇同级/上级分隔符或 dedent 停止 */
 function parseFlatBlock(lines: string[], start: number, sepIndent: number): { msg: RawMsg; next: number } {
-  const msg: RawMsg = { author: '未知', textLines: [], type: '', attachLines: [], children: [] };
+  const msg: RawMsg = { author: '未知', authorReliable: false, textLines: [], type: '', attachLines: [], children: [] };
   let inContent = false;
   let i = start;
   while (i < lines.length) {
@@ -106,9 +142,15 @@ function parseFlatBlock(lines: string[], start: number, sepIndent: number): { ms
         if (field[2]) msg.textLines.push(field[2]);
       } else if (field[1] === '发送者') {
         const name = field[2].trim();
-        if (name) msg.author = name;
+        if (name && name !== '未知') {
+          msg.author = name;
+          msg.authorReliable = true;
+        }
       } else if (field[1] === '消息类型') {
         msg.type = field[2].trim();
+      } else if (field[1] === '时间' || field[1] === '发送时间') {
+        const ts = parseOptionalTimestamp(field[2]);
+        if (ts) msg.timestamp = ts;
       } else {
         // [关联消息]：子块分隔符与本行同缩进，递归解析
         const sub = parseFlatScope(lines, i + 1, RE_SUB_START, ind);
@@ -169,23 +211,59 @@ function parseFlatScope(
   return { msgs, next: i };
 }
 
-/** RawMsg → ExportMessage：合并转发消息发 header 并递归展开（过深折叠占位）；其余 [关联消息] 子块作引用 */
-function convertFlatMsg(raw: RawMsg, depth: number, out: ExportMessage[]): void {
+function attachKindOfLabel(label: string): ExportAttachmentMeta['kind'] {
+  if (label === '图片') return 'image';
+  if (label === '视频') return 'video';
+  if (label === '语音' || label === '音频') return 'audio';
+  return 'file';
+}
+
+/** RawMsg → ExportMessage：合并转发消息发 header 并递归展开（过深折叠占位并标记截断）；其余 [关联消息] 子块作引用 */
+function convertFlatMsg(raw: RawMsg, depth: number, out: ExportMessage[], onTruncate: () => void): void {
   if (raw.type === '合并转发消息') {
     if (depth >= MAX_DEPTH) {
-      out.push({ author: raw.author, text: '[嵌套聊天记录（层级过深，已略）]', images: [] });
+      onTruncate();
+      out.push({
+        author: raw.author,
+        authorReliable: raw.authorReliable,
+        ...(raw.timestamp ? { timestamp: raw.timestamp } : {}),
+        text: '[嵌套聊天记录（层级过深，已略）]',
+        images: [],
+      });
       return;
     }
-    out.push({ author: raw.author, text: `📁 ${raw.textLines.join('\n')}`.trimEnd(), images: [] });
-    for (const child of raw.children) convertFlatMsg(child, depth + 1, out);
+    out.push({
+      author: raw.author,
+      authorReliable: raw.authorReliable,
+      ...(raw.timestamp ? { timestamp: raw.timestamp } : {}),
+      text: `📁 ${raw.textLines.join('\n')}`.trimEnd(),
+      images: [],
+    });
+    for (const child of raw.children) convertFlatMsg(child, depth + 1, out, onTruncate);
     return;
   }
   const textLines = [...raw.textLines];
   const images: { url: string; name?: string }[] = [];
+  const attachmentMetas: ExportAttachmentMeta[] = [];
   for (const att of raw.attachLines) {
     const meta = RE_ATTACH_META.exec(att);
     const url = meta?.[4] ?? RE_ATTACH_URL.exec(att)?.[1];
     const isImage = meta ? meta[1] === '图片' : att.includes('类型:图片');
+    if (meta) {
+      attachmentMetas.push({
+        kind: attachKindOfLabel(meta[1]),
+        name: meta[2],
+        sizeText: meta[3],
+        hasDownloadUrl: Boolean(url),
+      });
+    } else {
+      const name = RE_ATTACH_NAME.exec(att)?.[1] ?? att.slice(0, 80);
+      attachmentMetas.push({
+        kind: isImage ? 'image' : 'file',
+        name,
+        hasDownloadUrl: Boolean(url),
+      });
+    }
     if (url && isImage) {
       images.push({ url, name: meta?.[2] ?? RE_ATTACH_NAME.exec(att)?.[1] });
     } else if (meta) {
@@ -204,18 +282,26 @@ function convertFlatMsg(raw: RawMsg, depth: number, out: ExportMessage[]): void 
     MAX_QUOTE_TEXT,
   );
   if (!text && images.length === 0 && !quoteText) return; // 空消息（仅发送者等）丢弃
-  const msg: ExportMessage = { author: raw.author, text, images };
+  const msg: ExportMessage = {
+    author: raw.author,
+    authorReliable: raw.authorReliable,
+    ...(raw.timestamp ? { timestamp: raw.timestamp } : {}),
+    text,
+    images,
+    ...(attachmentMetas.length > 0 ? { attachmentMetas } : {}),
+  };
   if (quoteText) msg.quote = { author: '未知', text: quoteText };
   out.push(msg);
 }
 
-function parseFlat(content: string): ExportMessage[] | null {
+function parseFlat(content: string): { messages: ExportMessage[]; truncated: boolean } | null {
   if (!FLAT_TEST_RE.test(content)) return null;
   // 首块前为「[xxx的聊天记录]」标题或空，由 parseFlatScope 作为前言跳过
   const { msgs } = parseFlatScope(content.split('\n'), 0, RE_MSG_START, 0);
   const out: ExportMessage[] = [];
-  for (const m of msgs) convertFlatMsg(m, 1, out);
-  return out.length > 0 ? out : null;
+  let truncated = false;
+  for (const m of msgs) convertFlatMsg(m, 1, out, () => { truncated = true; });
+  return out.length > 0 ? { messages: out, truncated } : null;
 }
 
 interface ParseBudget {
@@ -228,20 +314,21 @@ function parseElement(el: Dict, depth: number, budget: ParseBudget): ExportMessa
   // 扁平文本优先：一个元素可能承载整段转发的文本化内容
   const flat = content ? parseFlat(content) : null;
   if (flat) {
-    if (flat.length > budget.left) budget.truncated = true;
-    const out = flat.slice(0, budget.left);
+    if (flat.truncated || flat.messages.length > budget.left) budget.truncated = true;
+    const out = flat.messages.slice(0, budget.left);
     budget.left -= out.length;
     return out;
   }
   if (el.message_type === 102) {
-    // 嵌套合并转发：深度内递归展开，过深折叠为占位（占位本身即标注，不算截断）
+    // 嵌套合并转发：深度内递归展开，过深折叠为占位并标 truncated=true 提醒提取端部分内容未展开
     if (depth >= MAX_DEPTH) {
+      budget.truncated = true;
       if (budget.left <= 0) {
-        budget.truncated = true;
         return [];
       }
       budget.left -= 1;
-      return [{ author: authorName(el.author), text: '[嵌套聊天记录（层级过深，已略）]', images: [] }];
+      const a = authorInfo(el.author);
+      return [{ author: a.name, authorReliable: a.reliable, text: '[嵌套聊天记录（层级过深，已略）]', images: [] }];
     }
     return parseElements(el.msg_elements, depth + 1, budget);
   }
@@ -249,21 +336,51 @@ function parseElement(el: Dict, depth: number, budget: ParseBudget): ExportMessa
     if (elementHasContent(el)) budget.truncated = true;
     return [];
   }
-  const msg: ExportMessage = { author: authorName(el.author), text: clip(content.trim(), MAX_TEXT), images: [] };
+  const a = authorInfo(el.author);
+  const ts = parseOptionalTimestamp(el.timestamp);
+  const msg: ExportMessage = {
+    author: a.name,
+    authorReliable: a.reliable,
+    ...(ts ? { timestamp: ts } : {}),
+    text: clip(content.trim(), MAX_TEXT),
+    images: [],
+  };
+  const metas: ExportAttachmentMeta[] = [];
+  const textExtra: string[] = [];
   for (const rawAtt of Array.isArray(el.attachments) ? el.attachments : []) {
     const att = asDict(rawAtt);
     if (!att) continue;
     const ct = asStr(att.content_type);
     const url = asStr(att.url);
+    const name = asStr(att.filename) || '附件';
+    const sizeText = typeof att.size === 'number' && att.size > 0 ? humanSize(att.size) : undefined;
     if (ct === 'voice') {
       const asr = asStr(att.asr_refer_text).trim();
       if (asr) msg.voiceText = clip(asr, MAX_TEXT);
+      metas.push({ kind: 'audio', name, ...(sizeText ? { sizeText } : {}), hasDownloadUrl: Boolean(url) });
     } else if (ct.startsWith('image/')) {
       if (url) msg.images.push({ url, name: asStr(att.filename) || undefined });
-    } else if (url) {
-      (msg.files ??= []).push({ url, name: asStr(att.filename) || '附件' });
+      else textExtra.push(`[图片] ${name}${sizeText ? `（${sizeText}）` : ''}`);
+      metas.push({ kind: 'image', name, ...(sizeText ? { sizeText } : {}), hasDownloadUrl: Boolean(url) });
+    } else {
+      const kind: ExportAttachmentMeta['kind'] = ct.startsWith('video/')
+        ? 'video'
+        : ct.startsWith('audio/')
+          ? 'audio'
+          : 'file';
+      metas.push({ kind, name, ...(sizeText ? { sizeText } : {}), hasDownloadUrl: Boolean(url) });
+      if (url) {
+        (msg.files ??= []).push({ url, name });
+      } else {
+        const label = kind === 'video' ? '视频' : kind === 'audio' ? '音频' : '文件';
+        textExtra.push(`[${label}] ${name}${sizeText ? `（${sizeText}）` : ''}`);
+      }
     }
   }
+  if (textExtra.length > 0) {
+    msg.text = clip([msg.text, ...textExtra].filter(Boolean).join('\n'), MAX_TEXT);
+  }
+  if (metas.length > 0) msg.attachmentMetas = metas;
   const ark = asDict(el.ark_data);
   if (ark) {
     const fields = asDict(ark.fields) ?? {};
@@ -276,11 +393,11 @@ function parseElement(el: Dict, depth: number, budget: ParseBudget): ExportMessa
     const quoted = (Array.isArray(el.msg_elements) ? el.msg_elements : []).map(asDict).find(Boolean);
     if (quoted) {
       const quoteText = clip(asStr(quoted.content).trim(), MAX_QUOTE_TEXT);
-      if (quoteText) msg.quote = { author: authorName(quoted.author), text: quoteText };
+      if (quoteText) msg.quote = { author: authorInfo(quoted.author).name, text: quoteText };
     }
   }
-  // 内容全空（无文本/图片/语音/卡片/文件）的元素跳过
-  if (!msg.text && msg.images.length === 0 && !msg.files?.length && !msg.voiceText && !msg.card && !msg.quote) return [];
+  // 内容全空（无文本/图片/语音/卡片/文件/附件元信息）的元素跳过
+  if (!msg.text && msg.images.length === 0 && !msg.files?.length && !msg.attachmentMetas?.length && !msg.voiceText && !msg.card && !msg.quote) return [];
   budget.left -= 1;
   return [msg];
 }
@@ -310,6 +427,21 @@ function parseElements(elements: unknown, depth: number, budget: ParseBudget): E
   return out;
 }
 
+/** 为归一化消息列表分配 1-based 原句序号并生成稳定内容哈希（识别重复转发） */
+export function numberExportMessages(messages: ExportMessage[]): ExportMessage[] {
+  return messages.map((m, i) => ({ ...m, index: i + 1 }));
+}
+
+export function computeMessagesDigest(messages: ExportMessage[]): string {
+  const canonical = messages.map((m) => ({
+    a: m.author.trim(),
+    t: m.text.trim(),
+    v: (m.voiceText ?? '').trim(),
+    f: (m.attachmentMetas ?? []).map((x) => `${x.kind}:${x.name}`),
+  }));
+  return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
 /** 解析 102（合并转发）或 103（引用）事件载荷为归一化消息列表 */
 export function parseForwardPayload(d: unknown): ParseResult {
   const payload = asDict(d);
@@ -320,11 +452,11 @@ export function parseForwardPayload(d: unknown): ParseResult {
   if (messages.length === 0) {
     const flat = parseFlat(asStr(payload.content));
     if (flat) {
-      if (flat.length > budget.left) budget.truncated = true;
-      return { messages: flat.slice(0, budget.left), truncated: budget.truncated };
+      const truncated = flat.truncated || flat.messages.length > budget.left;
+      return { messages: numberExportMessages(flat.messages.slice(0, budget.left)), truncated };
     }
   }
-  return { messages, truncated: budget.truncated };
+  return { messages: numberExportMessages(messages), truncated: budget.truncated };
 }
 
 function humanSize(bytes: number): string {
@@ -338,30 +470,42 @@ export async function collectDirectMessage(
   attachments: unknown,
   author: string,
 ): Promise<ExportMessage[]> {
-  const msg: ExportMessage = { author, text: clip(content.trim(), MAX_TEXT), images: [] };
+  const msg: ExportMessage = {
+    author,
+    authorReliable: Boolean(author.trim() && author !== '未知'),
+    timestamp: new Date().toISOString(),
+    text: clip(content.trim(), MAX_TEXT),
+    images: [],
+  };
   const textExtra: string[] = [];
+  const metas: ExportAttachmentMeta[] = [];
   for (const rawAtt of Array.isArray(attachments) ? attachments : []) {
     const att = asDict(rawAtt);
     if (!att) continue;
     const ct = asStr(att.content_type);
     const url = asStr(att.url);
     const name = asStr(att.filename) || '未命名';
+    const sizeText = typeof att.size === 'number' && att.size > 0 ? humanSize(att.size) : undefined;
     if (ct === 'voice') {
       const asr = asStr(att.asr_refer_text).trim();
       if (asr) msg.voiceText = clip(asr, MAX_TEXT);
+      metas.push({ kind: 'audio', name, ...(sizeText ? { sizeText } : {}), hasDownloadUrl: Boolean(url) });
       continue;
     }
     if (ct.startsWith('image/')) {
       const r = url ? await fetchImageDataUri(url) : null;
       if (r) msg.images.push({ url: r.uri, name });
       else textExtra.push(`[图片] ${name}（临时链接已失效）`);
+      metas.push({ kind: 'image', name, ...(sizeText ? { sizeText } : {}), hasDownloadUrl: Boolean(r) });
       continue;
     }
     // 视频/文件：体积大且链接短时效，仅记元信息
     const type = ct.startsWith('video/') ? '视频' : '文件';
-    const size = typeof att.size === 'number' ? `（${humanSize(att.size)}）` : '';
+    const size = sizeText ? `（${sizeText}）` : '';
     textExtra.push(`[${type}] ${name}${size}`);
+    metas.push({ kind: ct.startsWith('video/') ? 'video' : 'file', name, ...(sizeText ? { sizeText } : {}), hasDownloadUrl: false });
   }
+  if (metas.length > 0) msg.attachmentMetas = metas;
   msg.text = [msg.text, ...textExtra].filter(Boolean).join('\n');
   if (!msg.text && msg.images.length === 0 && !msg.voiceText) return [];
   return [msg];
