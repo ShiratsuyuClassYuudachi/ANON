@@ -3925,6 +3925,221 @@ paths:
           description: 会话不存在、过期或不属于当前用户与项目
         '409':
           description: 会话正在处理（upload_busy）
+  /api/projects/{id}/materials/batches/preview:
+    post:
+      tags: [物料管理]
+      summary: 批量上传智能匹配预览
+      description: 需 materials:manage 权限（允许符合作用域交集的 anonk_ 密钥调用）。基于已完成分片暂存的 uploadId 列表（最多 50 个），严格在调用者可见范围内计算内容重复（sha256）、显式 resourceId / externalSourceKey / 归一化名称匹配，返回四态分类（create / append_version / skip_duplicate / ambiguous）及暂存预览图引用；跨分类同名强制标 ambiguous 绝不自动覆盖，且不向低权限用户泄露不可见资料的存在。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [files]
+              properties:
+                defaultTypeId: { type: string }
+                defaultNote: { type: string }
+                source: { type: string, enum: [web_batch, qq, api_key] }
+                files:
+                  type: array
+                  items:
+                    type: object
+                    required: [uploadId]
+                    properties:
+                      uploadId: { type: string }
+                      resourceId: { type: string }
+                      typeId: { type: string }
+                      externalSourceKey: { type: string }
+                      specGroup: { type: string }
+                      specTag: { type: string }
+                      name: { type: string }
+      responses:
+        '201':
+          description: 批处理预览会话已创建（24 小时有效）
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [batch]
+                properties:
+                  batch: { type: object }
+        '400':
+          description: 参数无效或暂存文件不完整
+        '401':
+          description: 未认证
+        '403':
+          description: 无物料管理权限或默认分类不可见
+  /api/projects/{id}/materials/batches/{batchId}:
+    get:
+      tags: [物料管理]
+      summary: 获取批量上传会话详情
+      description: 需 materials:manage 权限，仅发起人本人可查看。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 批处理会话详情
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [batch]
+                properties:
+                  batch: { type: object }
+        '401':
+          description: 未认证
+        '403':
+          description: 非发起人或无物料管理权限
+        '404':
+          description: 批处理会话不存在
+    delete:
+      tags: [物料管理]
+      summary: 取消批量上传会话并清理未落库暂存文件
+      description: 需 materials:manage 权限，仅发起人本人可取消；已提交行保留，未落库暂存文件立即回收。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 已取消
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, batch]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  batch: { type: object }
+        '401':
+          description: 未认证
+        '403':
+          description: 非发起人或无物料管理权限
+        '404':
+          description: 批处理会话不存在
+  /api/projects/{id}/materials/batches/{batchId}/rows/{rowId}/preview:
+    get:
+      tags: [物料管理]
+      summary: 获取批量暂存稿件缩略预览图
+      description: 需 materials:manage 权限且为批次发起人，供预览表新旧缩略图并排对照。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+        - { name: rowId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: WebP 缩略预览图
+          content:
+            image/webp:
+              schema: { type: string, format: binary }
+        '401':
+          description: 未认证
+        '403':
+          description: 非发起人或无物料管理权限
+        '404':
+          description: 会话、行不存在或无缩略图
+  /api/projects/{id}/materials/batches/{batchId}/commit:
+    post:
+      tags: [物料管理]
+      summary: 逐行确认并批量入库
+      description: 需 materials:manage 权限（支持符合作用域交集的 anonk_ 密钥）且为批次发起人。支持 clientOpId 幂等、defaultNote 整批变更说明、onlyUnambiguous 仅提交无争议项、以及每行 expectedCurrentVersion 乐观版本校验（他人抢先传新版时仅冲突行退回 version_conflict 并保留暂存文件，其余行正常落库）。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                clientOpId: { type: string }
+                defaultNote: { type: string }
+                onlyUnambiguous: { type: boolean }
+                rows:
+                  type: array
+                  items:
+                    type: object
+                    required: [rowId]
+                    properties:
+                      rowId: { type: string }
+                      action: { type: string, enum: [create, append_version, skip] }
+                      typeId: { type: string }
+                      resourceId: { type: string }
+                      expectedCurrentVersion: { type: integer }
+                      name: { type: string }
+                      note: { type: string }
+                      specGroup: { type: string }
+                      specTag: { type: string }
+                      externalSourceKey: { type: string }
+      responses:
+        '200':
+          description: 逐行落库结果与更新后的批处理会话
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deduplicated, batch, results]
+                properties:
+                  deduplicated: { type: boolean }
+                  batch: { type: object }
+                  results:
+                    type: array
+                    items: { type: object }
+        '401':
+          description: 未认证
+        '403':
+          description: 非发起人或无物料管理权限
+        '404':
+          description: 批处理会话不存在
+        '409':
+          description: 批处理会话已取消（batch_cancelled）
+  /api/projects/{id}/materials/batches/{batchId}/retry:
+    post:
+      tags: [物料管理]
+      summary: 单独重试批量上传中的失败行或版本冲突行
+      description: 需 materials:manage 权限（支持符合作用域交集的 anonk_ 密钥）且为批次发起人。已提交行保持幂等跳过，仅重新处理 failed / version_conflict 或 rows 中显式指定的行。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: batchId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                clientOpId: { type: string }
+                defaultNote: { type: string }
+                onlyUnambiguous: { type: boolean }
+                rows:
+                  type: array
+                  items: { type: object }
+      responses:
+        '200':
+          description: 重试结果与更新后的批处理会话
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deduplicated, batch, results]
+                properties:
+                  deduplicated: { type: boolean }
+                  batch: { type: object }
+                  results:
+                    type: array
+                    items: { type: object }
+        '401':
+          description: 未认证
+        '403':
+          description: 非发起人或无物料管理权限
+        '404':
+          description: 批处理会话不存在
+        '409':
+          description: 批处理会话已取消（batch_cancelled）
   /api/projects/{id}/materials/types:
     get:
       tags: [物料管理]

@@ -760,13 +760,13 @@ interface ResourceVersionItem {
 - **GET /api/projects/:id/materials**（成员）
   列出可见资源（可见范围按资源 → 子类别 → 一级类别取第一个非空）。查询参数：`typeId`（按类别精确筛选，一级与子类别都可直接放资源）、`includeChildren`（配合 `typeId`，true 时含该类别直属资源及其子类别资源，省略或 false 仅直属）。响应 200：`{ resources: ResourceItem[] }`
 - **POST /api/projects/:id/materials**（materials:manage）
-  请求 `{ typeId: string, name: string, description?: string, uploadId?: string, visibility?: Visibility }`；也可用 multipart/form-data 附带 `file`（≤1GB）与 `note`（首版本备注）。`file` 与 `uploadId` 不能同时提交，位图自动生成 WebP 缩略预览。
+  请求 `{ typeId: string, name: string, description?: string, specGroup?: string, specTag?: string, externalSourceKey?: string, uploadId?: string, visibility?: Visibility }`；也可用 multipart/form-data 附带 `file`（≤1GB）与 `note`（首版本备注）。`file` 与 `uploadId` 不能同时提交，位图自动生成 WebP 缩略预览并计算 `sha256`、`width`/`height` 与 `source`。
   大文件先用 `POST /materials/uploads` 建会话、按 8MB 分片上传，完成后把 `uploadId` 交给本接口消费（一次性，仅本人同项目可用）。
   响应 201：`{ resource: ResourceItem }`；400 名称为空/类型不存在/同时提交 file 与 uploadId。
 - **GET /api/projects/:id/materials/:resourceId**
   响应 200：`{ resource: ResourceItem }`；不可见返回 403
 - **PATCH /api/projects/:id/materials/:resourceId**（materials:manage）
-  请求（均可选）`{ name?, description?, typeId?, visibility? }` → 200 `{ resource: ResourceItem }`
+  请求（均可选）`{ name?, description?, typeId?, specGroup?, specTag?, externalSourceKey?, visibility? }` → 200 `{ resource: ResourceItem }`
 - **DELETE /api/projects/:id/materials/:resourceId**（materials:manage）
   删除资源及其全部版本与文件。响应 200：`{ ok: true }`
 
@@ -785,22 +785,35 @@ interface ResourceVersionItem {
   指定/当前版本的预览。响应 200：有缩略预览回 `image/webp`；无预览但文件 mime 命中内联白名单（位图 / `application/pdf` / `text/markdown` / `video/mp4` / `video/webm` / `video/quicktime` / `audio/mpeg` / `audio/wav` / `audio/ogg`，另 `.md`/`.markdown` 扩展名兜底 `text/plain` 或空 mime）回原始文件流；否则 404 `not_found`。
   `hasPreview`（ResourceItem/ResourceVersionItem）语义 = 预览接口将返回 200。
 
-### 分片上传（大文件）
+### 分片上传（大文件）与统一批量预览入库
 
-单文件最大 1GB，按 8MB 分片串行上传；会话绑定当前用户与项目，每人同时最多 3 个，中断暂存文件 24 小时后回收，服务重启需重传。
+单文件最大 1GB，按 8MB 分片串行上传；会话绑定当前用户与项目，每人同时最多 3 个进行中活跃上传，单批最多暂存 50 个已完成待确认文件，中断暂存文件 24 小时后回收，服务重启需重传。
 
-- **POST /api/projects/:id/materials/uploads**（materials:manage）
+- **POST /api/projects/:id/materials/uploads**（materials:manage，支持符合作用域交集的 `anonk_` 密钥）
   请求 `{ filename: string, mime?: string, size: number }` → 201 `{ uploadId: string, chunkSize: 8388608 }`
-  错误：400 文件名/大小无效、413 `file_too_large`（>1GB）、429 `upload_limit`（并发会话超 3）
+  错误：400 文件名/大小无效、413 `file_too_large`（>1GB）、429 `upload_limit`（活跃会话超 3 或暂存完成超 50）
 - **PUT /api/projects/:id/materials/uploads/:uploadId**（materials:manage）
   multipart `offset`（已确认字节数，首片 0）+ `file`（当前分片 ≤8MB）→ 200 `{ received: number }`
   必须按偏移顺序串行；偏移不匹配或会话占用 409（`upload_offset` / `upload_busy`），分片长度错误 400
 - **DELETE /api/projects/:id/materials/uploads/:uploadId**（materials:manage）
   → 200 `{ ok: true }`，删除会话与暂存文件并释放名额；已消费或已取消 404
 
-完成后把 `uploadId` 交给 `POST /materials` 或 `POST /materials/:resourceId/versions` 消费。
+完成后可将单个 `uploadId` 交给 `POST /materials` / `POST /materials/:resourceId/versions` 直传消费，或将整批 `uploadId` 交给下方批量预览引擎：
 
-前端说明：「物料」Tab（`MaterialsTab.tsx`）提供文件资料两级分类筛选与默认折叠的等高资料卡片，缩略区固定为 80×80；展开详情后可查看描述、文件名、版本下拉与下载。上传新版本、可见范围与删除在卡片管理菜单中，可见范围使用居中表单弹层。预览图与原图均需鉴权，前端使用 `AuthImg` 组件（fetch + Blob → objectURL）；点击小图打开按视口宽高等比缩放的原图，关闭按钮保持在屏幕内。非图片内联预览走 `AuthMedia`：PDF 用 iframe、音/视频用 `<video>`/`<audio>` 标签、Markdown 用 react-markdown 渲染（原始 HTML 按文本转义）；不可预览格式显示同尺寸占位，展开后查看文件名并下载。折叠、尺寸与预览弹窗均为前端展示行为，HTTP 契约不变。
+- **POST /api/projects/:id/materials/batches/preview**（materials:manage，支持符合作用域交集的 `anonk_` 密钥）
+  请求 `{ defaultTypeId?, defaultNote?, source?: 'web_batch' | 'qq' | 'api_key', files: [{ uploadId, resourceId?, typeId?, externalSourceKey?, specGroup?, specTag?, name? }] }`（1–50 个已完成暂存文件）→ 201 `{ batch }`。仅在调用者可见范围内检索匹配（绝不泄露不可见保密资料），按 `sha256` 去重 → 显式 `resourceId` → `externalSourceKey` → 归一化名称/分类/图片尺寸规格返回四态分类：`create`、`append_version`、`skip_duplicate`、`ambiguous`（跨分类重名强制待人工选定，绝不自动覆盖）。会话 24 小时 TTL。
+- **GET /api/projects/:id/materials/batches/:batchId**（materials:manage，仅发起人）
+  → 200 `{ batch }`
+- **GET /api/projects/:id/materials/batches/:batchId/rows/:rowId/preview**（materials:manage，仅发起人）
+  → 200 暂存稿件 WebP 缩略图，供前端新旧缩略图并排对照。
+- **POST /api/projects/:id/materials/batches/:batchId/commit**（materials:manage，仅发起人，支持 `anonk_`）
+  请求 `{ clientOpId?, defaultNote?, onlyUnambiguous?, rows?: [{ rowId, action?, typeId?, resourceId?, expectedCurrentVersion?, name?, note?, specGroup?, specTag?, externalSourceKey? }] }` → 200 `{ deduplicated, batch, results }`。带 `clientOpId` 幂等；他人抢先追加版本时仅冲突行退回 `version_conflict`（附 `latestVersion` 并保留暂存文件），其余无争议行正常落库；每行返回 `{ rowId, status, resourceId?, versionId?, version?, sha256?, latestVersion?, error? }`。
+- **POST /api/projects/:id/materials/batches/:batchId/retry**（materials:manage，仅发起人，支持 `anonk_`）
+  请求同 `/commit`，仅重试 `failed` / `version_conflict` 或 `rows` 中显式指定行，已提交行保持幂等只读。
+- **DELETE /api/projects/:id/materials/batches/:batchId**（materials:manage，仅发起人）
+  → 200 `{ ok: true, batch }`，取消批次并清理所有未落库暂存文件。
+
+前端说明：「物料」Tab（`MaterialsTab.tsx`）提供文件资料两级分类联动筛选、规格组快速归集筛选与默认折叠的等高资料卡片（80×80 小图 + 可选规格组/规格标签徽标）；管理者可点击「批量上传 / 换稿」打开 `MaterialBatchUploadDialog.tsx`（浮动居中宽弹层，3 并发分片暂存、四态智能匹配预览表、新旧缩略图并排对照、规格组归集与版本冲突单行重试）。展开详情后可查看描述、文件名、版本下拉与下载。上传新版本、可见范围与删除在卡片管理菜单中，可见范围使用居中表单弹层。预览图与原图均需鉴权，前端使用 `AuthImg` 组件（fetch + Blob → objectURL）；点击小图打开按视口宽高等比缩放的原图，关闭按钮保持在屏幕内。非图片内联预览走 `AuthMedia`：PDF 用 iframe、音/视频用 `<video>`/`<audio>` 标签、Markdown 用 react-markdown 渲染（原始 HTML 按文本转义）；不可预览格式显示同尺寸占位，展开后查看文件名并下载。折叠、尺寸与预览弹窗均为前端展示行为，HTTP 契约不变。
 
 ---
 
