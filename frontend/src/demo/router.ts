@@ -81,7 +81,7 @@ export async function route(
     if (isKey && !key) return err(401, 'unauthorized', 'API 密钥无效或已过期');
     if (key && !open && url.pathname !== '/api/open/me') {
       const projectId = params.pid;
-      if (!projectId || method === 'POST' && /\/(?:launch|invitation)$/.test(url.pathname) ||
+      if (!projectId || url.pathname.includes('/intake-batches') || method === 'POST' && /\/(?:launch|invitation)$/.test(url.pathname) ||
           method === 'DELETE' && url.pathname.endsWith('/invitation')) {
         return err(403, 'api_key_forbidden', '该接口不支持 API 密钥访问');
       }

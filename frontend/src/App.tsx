@@ -10,6 +10,7 @@ import { Skeleton } from './components/ui/skeleton';
 import Admin from './pages/Admin';
 import DocsPage from './pages/DocsPage';
 import DownloadFile from './pages/DownloadFile';
+import IntakeWorkbench from './pages/IntakeWorkbench';
 import PersonalInvite from './pages/PersonalInvite';
 import InviteAccept from './pages/InviteAccept';
 import Login from './pages/Login';
@@ -109,6 +110,8 @@ export default function App() {
           <Route path="/" element={<Navigate to="/projects" replace />} />
           <Route path="/projects" element={<Projects />} />
           <Route path="/p/:id" element={<ProjectHome />} />
+          <Route path="/p/:id/intake" element={<IntakeWorkbench />} />
+          <Route path="/p/:id/intake/:batchId" element={<IntakeWorkbench />} />
           <Route path="/p/:id/onsite" element={<OnsitePage />} />
           <Route path="/me" element={<Me />} />
           <Route path="/help" element={<DocsPage />} />

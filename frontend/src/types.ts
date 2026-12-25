@@ -1254,3 +1254,117 @@ export interface ApiKeyInfo {
   lastUsedAt: string | null;
   expiresAt: string | null;
 }
+
+// --- QQ 聊天记录整理工作台（Q3） ---
+
+export type IntakeBatchStatus =
+  | 'awaiting_project'
+  | 'extracting'
+  | 'ready'
+  | 'completed'
+  | 'cancelled'
+  | 'expired';
+
+export type IntakeItemKind = 'todo' | 'finance' | 'attachment_pending' | 'note_only';
+export type IntakeItemStatus = 'pending' | 'confirming' | 'confirmed' | 'skipped' | 'failed';
+
+export interface IntakeAttachmentMeta {
+  kind: 'image' | 'video' | 'file' | 'audio';
+  name: string;
+  sizeText?: string;
+  hasDownloadUrl: boolean;
+}
+
+export interface IntakeSourceMessage {
+  index: number;
+  author: string;
+  authorReliable: boolean;
+  timestamp: string | null;
+  text: string;
+  attachmentMetas: IntakeAttachmentMeta[];
+}
+
+export interface IntakeRosterPerson {
+  kind: 'user' | 'external';
+  id: string;
+  name: string;
+}
+
+export interface IntakeTargetRef {
+  kind: string;
+  id: string;
+}
+
+export interface IntakeBatchItem {
+  seq: number;
+  kind: IntakeItemKind;
+  sourceIndices: number[];
+  excerpt: string;
+  uncertainties: string[];
+  draftPayload: Record<string, unknown>;
+  confirmVersion: number;
+  status: IntakeItemStatus;
+  targetRef: IntakeTargetRef | null;
+  lastError: string | null;
+}
+
+export interface IntakeBatchSummary {
+  id: string;
+  batchNo: number;
+  status: IntakeBatchStatus;
+  totalItems: number;
+  pendingItems: number;
+  confirmedItems: number;
+  truncated: boolean;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+}
+
+export interface IntakeBatchDetail {
+  id: string;
+  batchNo: number;
+  projectId: string | null;
+  projectName: string;
+  sourceExportFileId: string | null;
+  status: IntakeBatchStatus;
+  truncated: boolean;
+  truncateReason: string;
+  rev: number;
+  sourceMessages: IntakeSourceMessage[];
+  items: IntakeBatchItem[];
+  expiresAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IntakeWorkbenchContext {
+  myPermissions: string[];
+  canCreateTodo: boolean;
+  canAddFinance: boolean;
+  canManageFinance: boolean;
+  canManageMaterials: boolean;
+  people: IntakeRosterPerson[];
+  eligibleProjects: { id: string; name: string }[];
+  openTodos: { id: string; title: string; dueAt: string | null }[];
+  transactions: { id: string; type: string; amountCents: number; note: string; createdAt: string }[];
+  materialTypes: { id: string; name: string }[];
+  resources: { id: string; typeId: string; name: string; latestVersion: number }[];
+  stageDeliverables: {
+    id: string;
+    signupId: string;
+    signupTitle: string;
+    itemId: string;
+    itemCode: string;
+    itemTitle: string;
+    kind: string;
+    label: string;
+    status: string;
+    adoptedVersion: number | null;
+  }[];
+}
+
+export interface IntakeBatchDetailResponse {
+  batch: IntakeBatchDetail;
+  context: IntakeWorkbenchContext;
+}
