@@ -97,12 +97,19 @@ export async function resolveQqUser(d: QqMessage): Promise<UserDoc | null> {
   return null;
 }
 
-export type QqWriteKind = 'signup' | 'finance' | 'material';
+export type QqWriteKind = 'signup' | 'finance' | 'material' | 'todo';
 export async function qqCanWrite(user: UserDoc, project: ProjectDoc, kind: QqWriteKind): Promise<boolean> {
   if (user.isSuperAdmin) return true;
   const member = await Membership.findOne({ ...ACTIVE_MEMBERSHIP_FILTER, projectId: project._id, userId: user._id }).lean();
   const permissions = project.roles.find((r) => r.name === member?.roleName)?.permissions ?? [];
-  const required = kind === 'signup' ? ['tools:manage'] : kind === 'material' ? ['materials:manage'] : ['finance:add', 'finance:manage'];
+  const required =
+    kind === 'signup'
+      ? ['tools:manage']
+      : kind === 'material'
+        ? ['materials:manage']
+        : kind === 'todo'
+          ? ['todo:create', 'todo:manage']
+          : ['finance:add', 'finance:manage'];
   return !!member && ['project:manage', ...required].some((p) => permissions.includes(p));
 }
 
