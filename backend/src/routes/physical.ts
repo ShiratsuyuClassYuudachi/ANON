@@ -3,6 +3,7 @@ import { Types, isValidObjectId } from 'mongoose';
 import { authRequired } from '../middleware/auth';
 import { loadMembership, requirePermission } from '../middleware/projectAccess';
 import { MaterialDelivery, MATERIAL_DELIVERY_KINDS, MATERIAL_DELIVERY_STATUSES, type MaterialDeliveryKind, type MaterialDeliveryStatus } from '../models/MaterialDelivery';
+import { MaterialReceipt } from '../models/MaterialReceipt';
 import { PhysicalCategory, DEFAULT_PHYSICAL_CATEGORIES } from '../models/PhysicalCategory';
 import { PhysicalItem, PHYSICAL_ITEM_STATUSES, type PhysicalItemStatus } from '../models/PhysicalItem';
 import { PhysicalItemLog } from '../models/PhysicalItemLog';
@@ -14,6 +15,14 @@ import {
   upgradeMaterialDelivery,
   type DeliveryViewContext,
 } from '../services/materialDeliveries';
+import {
+  computeDeliveryProgressMap,
+  createBatchMaterialReceipts,
+  createMaterialReceipt,
+  resolveReceiptDefect,
+  reverseMaterialReceipt,
+  serializeReceipts,
+} from '../services/materialReceipts';
 import { loadProjectPeople, type ProjectPeople } from '../services/projectPeople';
 import { assertAssignablePerson, parsePersonRef } from '../services/personRefs';
 import { ah } from '../utils/async';
@@ -419,7 +428,95 @@ physicalRouter.get(
       filter.status = req.query.status;
     }
     const docs = await MaterialDelivery.find(filter).sort({ createdAt: -1 }).lean();
-    res.json({ deliveries: await serializeDeliveries(req.project!._id, docs, deliveryViewCtx(req)) });
+    let serialized = await serializeDeliveries(req.project!._id, docs, deliveryViewCtx(req));
+    if (req.query.needsAttention === 'true') {
+      serialized = serialized.filter((d) => Boolean(d.progress?.needsAttention));
+    }
+    res.json({ deliveries: serialized });
+  }),
+);
+
+// ---------- 分批验收与差异结案（M3） ----------
+
+physicalRouter.post(
+  '/receipts/batch',
+  ...requirePermission('materials:manage'),
+  ah(async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const out = await createBatchMaterialReceipts({
+      projectId: req.project!._id,
+      userId: req.userId!,
+      userName: req.user!.name,
+      clientOpId: typeof body.clientOpId === 'string' ? body.clientOpId : undefined,
+      entries: Array.isArray(body.entries) ? (body.entries as Array<Record<string, unknown>>) : [],
+    });
+    res.status(201).json(out);
+  }),
+);
+
+physicalRouter.get(
+  '/deliveries/:deliveryId/receipts',
+  ah(async (req, res) => {
+    if (!isValidObjectId(req.params.deliveryId)) throw new AppError(404, 'not_found', '送印/交付批次不存在');
+    const delivery = await MaterialDelivery.findOne({ _id: req.params.deliveryId, projectId: req.project!._id }).lean();
+    if (!delivery) throw new AppError(404, 'not_found', '送印/交付批次不存在');
+    const [docs, progressMap] = await Promise.all([
+      MaterialReceipt.find({ projectId: req.project!._id, deliveryId: delivery._id }).sort({ createdAt: -1 }).lean(),
+      computeDeliveryProgressMap(req.project!._id, [delivery]),
+    ]);
+    res.json({
+      receipts: await serializeReceipts(req.project!._id, docs),
+      progress: progressMap.get(String(delivery._id))!,
+    });
+  }),
+);
+
+physicalRouter.post(
+  '/deliveries/:deliveryId/receipts',
+  ...requirePermission('materials:manage'),
+  ah(async (req, res) => {
+    const out = await createMaterialReceipt({
+      projectId: req.project!._id,
+      deliveryId: req.params.deliveryId,
+      userId: req.userId!,
+      userName: req.user!.name,
+      body: (req.body ?? {}) as Record<string, unknown>,
+    });
+    res.status(out.deduplicated ? 200 : 201).json(out);
+  }),
+);
+
+physicalRouter.post(
+  '/deliveries/:deliveryId/receipts/:receiptId/reverse',
+  ...requirePermission('materials:manage'),
+  ah(async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const out = await reverseMaterialReceipt({
+      projectId: req.project!._id,
+      deliveryId: req.params.deliveryId,
+      receiptId: req.params.receiptId,
+      userId: req.userId!,
+      userName: req.user!.name,
+      reason: String(body.reason ?? ''),
+      clientOpId: typeof body.clientOpId === 'string' ? body.clientOpId : undefined,
+    });
+    res.status(out.deduplicated ? 200 : 201).json(out);
+  }),
+);
+
+physicalRouter.post(
+  '/deliveries/:deliveryId/defects/:defectId/resolve',
+  ...requirePermission('materials:manage'),
+  ah(async (req, res) => {
+    const out = await resolveReceiptDefect({
+      projectId: req.project!._id,
+      deliveryId: req.params.deliveryId,
+      defectId: req.params.defectId,
+      userId: req.userId!,
+      userName: req.user!.name,
+      body: (req.body ?? {}) as Record<string, unknown>,
+    });
+    res.json(out);
   }),
 );
 

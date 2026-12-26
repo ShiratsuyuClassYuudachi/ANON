@@ -478,9 +478,78 @@ export interface MaterialDeliveryItem {
   note: string;
   revisionHistory: MaterialDeliveryRevisionItem[];
   parentDeliveryId: string | null;
+  progress?: DeliveryProgressMetrics | null;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+// --- Material Receipts & Defect Resolution (M3 分批验收与差异结案) ---
+
+export type MaterialDefectCategory = 'damaged' | 'other';
+export type MaterialDefectResolution = 'open' | 'reprint' | 'refund' | 'accept_shortage';
+
+export const MATERIAL_DEFECT_RESOLUTION_LABELS: Record<MaterialDefectResolution, string> = {
+  open: '待处理',
+  reprint: '补印结案',
+  refund: '退款结案',
+  accept_shortage: '接受差异',
+};
+
+export interface DeliveryProgressMetrics {
+  orderedQty: number;
+  deliveredQty: number;
+  ownQualifiedQty: number;
+  effectiveQualifiedQty: number;
+  undeliveredQty: number;
+  openDefectQty: number;
+  shortageQty: number;
+  refundClosedQty: number;
+  acceptedShortageQty: number;
+  reprintClosedQty: number;
+  returnedQty: number;
+  currentOnHandQty: number | null;
+  readyForFinalPaymentCheck: boolean;
+  needsAttention: boolean;
+}
+
+export interface MaterialReceiptDefectItem {
+  id: string;
+  category: MaterialDefectCategory;
+  qty: number;
+  returnedQty: number;
+  reason: string;
+  photos: { id: string; filename: string; mime: string; size: number }[];
+  resolution: MaterialDefectResolution;
+  resolutionNote: string;
+  reprintDeliveryId: string | null;
+  resolvedBy: string | null;
+  resolvedByName: string | null;
+  resolvedAt: string | null;
+}
+
+export interface MaterialReceiptItem {
+  id: string;
+  projectId: string;
+  deliveryId: string;
+  physicalItemId: string | null;
+  clientOpId: string;
+  kind: 'receive' | 'reversal';
+  isReversed: boolean;
+  deliveredQty: number;
+  qualifiedQty: number;
+  damagedQty: number;
+  otherDefectQty: number;
+  defectItems: MaterialReceiptDefectItem[];
+  photos: { id: string; filename: string; mime: string; size: number }[];
+  note: string;
+  receivedAt: string;
+  receivedBy: string;
+  receivedByName: string;
+  stockSyncState: 'pending' | 'synced';
+  reversalOfReceiptId: string | null;
+  reversalReason: string;
+  createdAt: string;
 }
 
 // --- Tools (实用工具) · 舞台 Rundown ---

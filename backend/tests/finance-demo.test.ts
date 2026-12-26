@@ -5,7 +5,7 @@ import { defaultRule } from '../src/services/financeRuleLogic';
 
 it('演示站镜像规则试算、版本冲突、绑定裁决、记账与严格响应裁剪', async () => {
   const db = await buildSeed();
-  expect(DB_VERSION).toBe(21);
+  expect(DB_VERSION).toBe(22);
   const projectPath = '/api/projects/p-demo';
   const financePath = projectPath + '/finance';
   const mock = (path: string, method = 'GET', body?: unknown, token = 'demo-token:' + db.currentUserId) =>

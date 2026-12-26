@@ -17,6 +17,7 @@ import { ResourceVersion } from '../models/ResourceVersion';
 import { Transaction } from '../models/Transaction';
 import { logActivity } from './activity';
 import { canSeeMaterialResource, indexMaterialCategories } from './materialVisibility';
+import { computeDeliveryProgressMap, type DeliveryProgressMetrics } from './materialReceipts';
 import { assertAssignablePerson, parsePersonRef } from './personRefs';
 import { loadProjectPeople, type ProjectPeople } from './projectPeople';
 import type { Viewer } from './visibility';
@@ -164,7 +165,7 @@ export async function serializeDeliveries(
   const txIds = [...new Set(docs.map((d) => (d.depositTransactionId ? String(d.depositTransactionId) : '')).filter(Boolean))];
   const fileIds = [...new Set(docs.map((d) => (d.lockedFileId ? String(d.lockedFileId) : '')).filter(Boolean))];
 
-  const [types, resources, versions, physicalItems, files, transactions, people] = await Promise.all([
+  const [types, resources, versions, physicalItems, files, transactions, people, progressMap] = await Promise.all([
     ResourceType.find({ projectId }),
     Resource.find({ _id: { $in: resourceIds }, projectId }),
     ResourceVersion.find({ resourceId: { $in: resourceIds } }).sort({ version: -1 }).lean(),
@@ -176,6 +177,7 @@ export async function serializeDeliveries(
           .lean()
       : Promise.resolve([]),
     loadProjectPeople(projectId),
+    computeDeliveryProgressMap(projectId, docs),
   ]);
 
   const typeMap = indexMaterialCategories(types);
@@ -189,7 +191,9 @@ export async function serializeDeliveries(
   const fileMap = new Map(files.map((f) => [String(f._id), f]));
   const txMap = new Map(transactions.map((t) => [String(t._id), t]));
 
-  return docs.map((d) => formatDelivery(d, { ctx, typeMap, resMap, latestVerMap, physicalMap, fileMap, txMap, people }));
+  return docs.map((d) =>
+    formatDelivery(d, { ctx, typeMap, resMap, latestVerMap, physicalMap, fileMap, txMap, people, progress: progressMap.get(String(d._id)) }),
+  );
 }
 
 function formatDelivery(
@@ -203,9 +207,10 @@ function formatDelivery(
     fileMap: Map<string, { _id: Types.ObjectId; filename: string; mime: string; size: number }>;
     txMap: Map<string, { _id: Types.ObjectId; type: string; amountCents: number; note: string; createdAt?: Date }>;
     people: ProjectPeople;
+    progress?: DeliveryProgressMetrics;
   },
 ) {
-  const { ctx, typeMap, resMap, latestVerMap, physicalMap, fileMap, txMap, people } = bag;
+  const { ctx, typeMap, resMap, latestVerMap, physicalMap, fileMap, txMap, people, progress } = bag;
   const rid = String(d.resourceId);
   const resDoc = resMap.get(rid) ?? null;
   const canSeeResource = resDoc
@@ -311,6 +316,7 @@ function formatDelivery(
       changedAt: rev.changedAt,
     })),
     parentDeliveryId: d.parentDeliveryId ? String(d.parentDeliveryId) : null,
+    progress: progress ?? null,
     createdBy: String(d.createdBy),
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,
