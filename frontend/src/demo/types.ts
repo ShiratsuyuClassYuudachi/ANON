@@ -1,6 +1,6 @@
 import type { AllocationMode, SplitAmounts } from './financeKernel';
 import type { RuleState } from './financeRuleLogic';
-import type { ExternalMember, IntakeBatchItem, IntakeBatchStatus, IntakeSourceMessage, PersonRef, IncidentCategory, PhysicalItemStatus, ProjectStatus, TicketType, Visibility } from '../types';
+import type { ExternalMember, IntakeBatchItem, IntakeBatchStatus, IntakeSourceMessage, MaterialDeliveryKind, MaterialDeliveryStatus, PersonRef, IncidentCategory, PhysicalItemStatus, ProjectStatus, TicketType, Visibility } from '../types';
 
 // 演示站内存库：全部字段可 JSON 序列化（日期一律 ISO-8601 字符串），
 // 整体持久化到 sessionStorage（key anon-demo-db），按标签页隔离。
@@ -212,6 +212,41 @@ export interface DbPhysicalItem {
   location: string;
   tags: string[];
   note: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DbMaterialDelivery {
+  id: string;
+  projectId: string;
+  kind: MaterialDeliveryKind;
+  resourceId: string;
+  resourceVersionId: string;
+  lockedVersion: number;
+  lockedFileId: string | null;
+  physicalItemId: string | null;
+  vendorName: string;
+  channel: string;
+  releaseAt: string | null;
+  specNote: string;
+  orderedQty: number;
+  receivedQty: number;
+  unit: string;
+  promisedAt: string | null;
+  responsibleId: string | null;
+  responsibleExternalMemberId?: string | null;
+  status: MaterialDeliveryStatus;
+  depositTransactionId: string | null;
+  note: string;
+  revisionHistory: {
+    fromVersion: number;
+    toVersion: number;
+    reason: string;
+    changedBy: string;
+    changedAt: string;
+  }[];
+  parentDeliveryId: string | null;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -727,6 +762,7 @@ export interface Db {
   physicalCategories: DbPhysicalCategory[];
   physicalItems: DbPhysicalItem[];
   physicalLogs: DbPhysicalLog[];
+  materialDeliveries?: DbMaterialDelivery[];
   announcements: DbAnnouncement[];
   risks: DbRisk[];
   activities: DbActivity[];

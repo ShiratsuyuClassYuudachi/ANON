@@ -99,10 +99,25 @@ export interface FinancePreview {
 }
 export interface Visibility { userIds: string[]; roleNames: string[]; }
 export interface ResourceTypeItem { id: string; name: string; parentId: string | null; visibility: Visibility; }
+export interface ResourceActiveDeliverySummary {
+  id: string;
+  kind: MaterialDeliveryKind;
+  lockedVersion: number;
+  orderedQty: number;
+  unit: string;
+  status: MaterialDeliveryStatus;
+  vendorName: string;
+  channel: string;
+  physicalItemId: string | null;
+  promisedAt: string | null;
+  hasNewerVersion: boolean;
+}
 export interface ResourceItem {
   id: string; typeId: string; name: string; description: string;
   specGroup?: string; specTag?: string; externalSourceKey?: string;
-  visibility: Visibility; latestVersion: number; hasPreview: boolean; createdAt: string;
+  visibility: Visibility; latestVersion: number; hasPreview: boolean;
+  activeDeliveries?: ResourceActiveDeliverySummary[];
+  createdAt: string;
 }
 export interface ResourceVersionItem {
   version: number; note: string; hasPreview: boolean; createdBy: string; createdAt: string;
@@ -391,6 +406,81 @@ export interface PhysicalLogItem {
 export interface PhysicalSummary {
   total: { planned: number; onHand: number; used: number; lost: number; count: number };
   byCategory: { categoryId: string; planned: number; onHand: number; used: number; lost: number; count: number }[];
+}
+
+// --- Material Deliveries (M2 送印 / 交付版本锁定) ---
+
+export type MaterialDeliveryKind = 'print_production' | 'digital_release';
+export type MaterialDeliveryStatus =
+  | 'ordered'
+  | 'in_production'
+  | 'partially_received'
+  | 'completed'
+  | 'cancelled';
+
+export const MATERIAL_DELIVERY_STATUS_LABELS: Record<MaterialDeliveryStatus, string> = {
+  ordered: '已下单',
+  in_production: '制作/印制中',
+  partially_received: '部分到货',
+  completed: '已完成',
+  cancelled: '已取消',
+};
+
+export interface MaterialDeliveryRevisionItem {
+  fromVersion: number;
+  toVersion: number;
+  reason: string;
+  changedBy: string;
+  changedByName: string;
+  changedAt: string;
+}
+
+export type MaterialDeliveryDepositSummary =
+  | { id: string; restricted: false; type: string; amountCents: number; note: string; createdAt?: string }
+  | { id: null; restricted: true; summary: string };
+
+export interface MaterialDeliveryItem {
+  id: string;
+  projectId: string;
+  kind: MaterialDeliveryKind;
+  resourceId: string;
+  resource: {
+    id: string;
+    name: string;
+    typeId: string | null;
+    visible: boolean;
+    latestVersion: number | null;
+  };
+  resourceVersionId: string;
+  lockedVersion: number;
+  lockedFile: { id: string; filename: string; mime: string; size: number } | null;
+  hasNewerVersion: boolean;
+  physicalItemId: string | null;
+  physicalItem: {
+    id: string;
+    name: string;
+    unit: string;
+    plannedQty: number;
+    onHandQty: number;
+    status: PhysicalItemStatus;
+  } | null;
+  vendorName: string;
+  channel: string;
+  releaseAt: string | null;
+  specNote: string;
+  orderedQty: number;
+  receivedQty: number;
+  unit: string;
+  promisedAt: string | null;
+  responsible: PhysicalItemRef | null;
+  status: MaterialDeliveryStatus;
+  depositTransaction: MaterialDeliveryDepositSummary | null;
+  note: string;
+  revisionHistory: MaterialDeliveryRevisionItem[];
+  parentDeliveryId: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 // --- Tools (实用工具) · 舞台 Rundown ---

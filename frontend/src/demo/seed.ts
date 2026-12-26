@@ -3,7 +3,7 @@ import { encryptWithPassphrase } from '../crypto';
 import type { Db, DbProject, DbStage, DbUser } from './types';
 
 /** 种子结构版本：变更时递增，旧会话数据自动作废重种，防 schema 漂移 */
-export const DB_VERSION = 20;
+export const DB_VERSION = 21;
 
 // 种子数据：全部日期相对构建时刻（new Date()）计算，保证演示站任何时候打开都「正在进行中」。
 
@@ -830,6 +830,36 @@ export async function buildSeed(): Promise<Db> {
     physicalCategories,
     physicalItems: physicalItems.map((item, i) => i === 0 ? { ...item, responsibleId: null, responsibleExternalMemberId: 'ext-01' } : item),
     physicalLogs,
+    materialDeliveries: [
+      {
+        id: 'md-01',
+        projectId: 'p-demo',
+        kind: 'print_production',
+        resourceId: 'r-01',
+        resourceVersionId: 'rv-011',
+        lockedVersion: 1,
+        lockedFileId: 'f-poster-v1',
+        physicalItemId: 'pi-05',
+        vendorName: '星火快印',
+        channel: '',
+        releaseAt: null,
+        specNote: 'A2 200g 铜版纸覆哑膜',
+        orderedQty: 200,
+        receivedQty: 0,
+        unit: '张',
+        promisedAt: dayAt(12, 18),
+        responsibleId: 'u-01',
+        responsibleExternalMemberId: null,
+        status: 'in_production',
+        depositTransactionId: 'tx-03',
+        note: '首批展馆张贴海报（最新稿已更新至 v2，待确认原单改版或另开加印）',
+        revisionHistory: [],
+        parentDeliveryId: null,
+        createdBy: 'u-demo',
+        createdAt: rel(-6),
+        updatedAt: rel(-3),
+      },
+    ],
     announcements,
     risks,
     activities,

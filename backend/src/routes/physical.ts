@@ -2,10 +2,18 @@ import { Router, type Request } from 'express';
 import { Types, isValidObjectId } from 'mongoose';
 import { authRequired } from '../middleware/auth';
 import { loadMembership, requirePermission } from '../middleware/projectAccess';
+import { MaterialDelivery, MATERIAL_DELIVERY_KINDS, MATERIAL_DELIVERY_STATUSES, type MaterialDeliveryKind, type MaterialDeliveryStatus } from '../models/MaterialDelivery';
 import { PhysicalCategory, DEFAULT_PHYSICAL_CATEGORIES } from '../models/PhysicalCategory';
 import { PhysicalItem, PHYSICAL_ITEM_STATUSES, type PhysicalItemStatus } from '../models/PhysicalItem';
 import { PhysicalItemLog } from '../models/PhysicalItemLog';
 import { ACTIVE_USER_FILTER, User } from '../models/User';
+import {
+  createMaterialDelivery,
+  serializeDeliveries,
+  updateMaterialDelivery,
+  upgradeMaterialDelivery,
+  type DeliveryViewContext,
+} from '../services/materialDeliveries';
 import { loadProjectPeople, type ProjectPeople } from '../services/projectPeople';
 import { assertAssignablePerson, parsePersonRef } from '../services/personRefs';
 import { ah } from '../utils/async';
@@ -275,6 +283,8 @@ physicalRouter.delete(
   ah(async (req, res) => {
     const it = await loadItem(req);
     await PhysicalItemLog.deleteMany({ itemId: it._id });
+    // 解除交付单对该实物的引用但不删除交付追溯记录
+    await MaterialDelivery.updateMany({ projectId: req.project!._id, physicalItemId: it._id }, { $set: { physicalItemId: null } });
     await it.deleteOne();
     res.json({ ok: true });
   }),
@@ -367,5 +377,119 @@ physicalRouter.get(
       total,
       byCategory: [...byCategory.entries()].map(([categoryId, v]) => ({ categoryId, ...v })),
     });
+  }),
+);
+
+// ---------- 送印 / 交付批次追踪（M2） ----------
+
+function deliveryViewCtx(req: Request): DeliveryViewContext {
+  const perms = req.myPermissions;
+  const canViewFinance =
+    Boolean(req.user?.isSuperAdmin) ||
+    Boolean(perms?.has('project:manage')) ||
+    Boolean(perms?.has('finance:manage'));
+  return {
+    viewer: {
+      userId: req.userId!,
+      roleName: req.membership?.roleName ?? null,
+      isSuperAdmin: req.user?.isSuperAdmin ?? false,
+    },
+    canViewFinance,
+  };
+}
+
+physicalRouter.get(
+  '/deliveries',
+  ah(async (req, res) => {
+    const filter: Record<string, unknown> = { projectId: req.project!._id };
+    if (req.query.resourceId) {
+      const rid = String(req.query.resourceId);
+      if (!isValidObjectId(rid)) throw new AppError(400, 'bad_request', '筛选参数无效');
+      filter.resourceId = rid;
+    }
+    if (req.query.physicalItemId) {
+      const pid = String(req.query.physicalItemId);
+      if (!isValidObjectId(pid)) throw new AppError(400, 'bad_request', '筛选参数无效');
+      filter.physicalItemId = pid;
+    }
+    if (req.query.kind && MATERIAL_DELIVERY_KINDS.includes(req.query.kind as MaterialDeliveryKind)) {
+      filter.kind = req.query.kind;
+    }
+    if (req.query.status && MATERIAL_DELIVERY_STATUSES.includes(req.query.status as MaterialDeliveryStatus)) {
+      filter.status = req.query.status;
+    }
+    const docs = await MaterialDelivery.find(filter).sort({ createdAt: -1 }).lean();
+    res.json({ deliveries: await serializeDeliveries(req.project!._id, docs, deliveryViewCtx(req)) });
+  }),
+);
+
+physicalRouter.post(
+  '/deliveries',
+  ...requirePermission('materials:manage'),
+  ah(async (req, res) => {
+    const delivery = await createMaterialDelivery({
+      projectId: req.project!._id,
+      userId: req.userId!,
+      userName: req.user!.name,
+      ctx: deliveryViewCtx(req),
+      body: (req.body ?? {}) as Record<string, unknown>,
+    });
+    res.status(201).json({ delivery });
+  }),
+);
+
+physicalRouter.get(
+  '/deliveries/:deliveryId',
+  ah(async (req, res) => {
+    if (!isValidObjectId(req.params.deliveryId)) throw new AppError(404, 'not_found', '送印/交付批次不存在');
+    const doc = await MaterialDelivery.findOne({ _id: req.params.deliveryId, projectId: req.project!._id }).lean();
+    if (!doc) throw new AppError(404, 'not_found', '送印/交付批次不存在');
+    const [delivery] = await serializeDeliveries(req.project!._id, [doc], deliveryViewCtx(req));
+    res.json({ delivery });
+  }),
+);
+
+physicalRouter.patch(
+  '/deliveries/:deliveryId',
+  ...requirePermission('materials:manage'),
+  ah(async (req, res) => {
+    const delivery = await updateMaterialDelivery({
+      projectId: req.project!._id,
+      deliveryId: req.params.deliveryId,
+      ctx: deliveryViewCtx(req),
+      body: (req.body ?? {}) as Record<string, unknown>,
+    });
+    res.json({ delivery });
+  }),
+);
+
+physicalRouter.post(
+  '/deliveries/:deliveryId/upgrade',
+  ...requirePermission('materials:manage'),
+  ah(async (req, res) => {
+    const out = await upgradeMaterialDelivery({
+      projectId: req.project!._id,
+      deliveryId: req.params.deliveryId,
+      userId: req.userId!,
+      userName: req.user!.name,
+      ctx: deliveryViewCtx(req),
+      body: (req.body ?? {}) as Record<string, unknown>,
+    });
+    res.status(out.mode === 'reprint_batch' ? 201 : 200).json(out);
+  }),
+);
+
+physicalRouter.delete(
+  '/deliveries/:deliveryId',
+  ...requirePermission('materials:manage'),
+  ah(async (req, res) => {
+    if (!isValidObjectId(req.params.deliveryId)) throw new AppError(404, 'not_found', '送印/交付批次不存在');
+    const doc = await MaterialDelivery.findOne({ _id: req.params.deliveryId, projectId: req.project!._id });
+    if (!doc) throw new AppError(404, 'not_found', '送印/交付批次不存在');
+    if (doc.status !== 'cancelled') {
+      throw new AppError(409, 'delivery_not_cancelled', '仅已取消的交付批次可彻底删除，请先将状态改为已取消');
+    }
+    await doc.deleteOne();
+    res.json({ ok: true });
   }),
 );

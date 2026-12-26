@@ -1,9 +1,11 @@
 import { assignablePeople, personRef } from '../../lib/people';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { ArrowLeft, ArrowRight, Check, ChevronDown, History, Package, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, ChevronDown, Download, History, Lock, Package, Pencil, Plus, Printer, Search, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
-import { api } from '../../api/client';
+import { api, downloadUrl } from '../../api/client';
 import type { PersonRosterItem,
+  MaterialDeliveryItem,
+  MaterialDeliveryStatus,
   Member,
   PhysicalCategoryItem,
   PhysicalItemItem,
@@ -12,8 +14,9 @@ import type { PersonRosterItem,
   PhysicalSummary,
   ProjectDetail,
 } from '../../types';
-import { PHYSICAL_STATUS_LABELS } from '../../types';
+import { MATERIAL_DELIVERY_STATUS_LABELS, PHYSICAL_STATUS_LABELS } from '../../types';
 import { FormOverlay } from '@/components/FormOverlay';
+import { DeliveryUpgradeDialog } from './DeliveryFormDialog';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -96,6 +99,8 @@ export default function PhysicalTab({ project, members, people, myPermissions }:
 
   const [categories, setCategories] = useState<PhysicalCategoryItem[]>([]);
   const [items, setItems] = useState<PhysicalItemItem[]>([]);
+  const [deliveries, setDeliveries] = useState<MaterialDeliveryItem[]>([]);
+  const [upgradeFor, setUpgradeFor] = useState<MaterialDeliveryItem | null>(null);
   const [summary, setSummary] = useState<PhysicalSummary | null>(null);
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(true);
@@ -121,16 +126,27 @@ export default function PhysicalTab({ project, members, people, myPermissions }:
   });
 
   const load = useCallback(async () => {
-    const [c, it, s] = await Promise.all([
+    const [c, it, s, deliv] = await Promise.all([
       api<{ categories: PhysicalCategoryItem[] }>(`${base}/categories`),
       api<{ items: PhysicalItemItem[] }>(`${base}/items`),
       api<PhysicalSummary>(`${base}/summary`),
+      api<{ deliveries: MaterialDeliveryItem[] }>(`${base}/deliveries`),
     ]);
     setCategories(c.categories);
     setItems(it.items);
     setSummary(s);
+    setDeliveries(deliv.deliveries);
     setErr('');
   }, [base]);
+
+  const updateDeliveryStatus = async (deliveryId: string, status: MaterialDeliveryStatus) => {
+    try {
+      await api(`${base}/deliveries/${deliveryId}`, { method: 'PATCH', body: { status } });
+      await load();
+    } catch (e2) {
+      toast.error((e2 as Error).message);
+    }
+  };
 
   useEffect(() => {
     load()
@@ -420,6 +436,129 @@ export default function PhysicalTab({ project, members, people, myPermissions }:
       )}
 
       <section className="space-y-3">
+        <header className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h2 className="editorial-subheading">送印 / 交付追踪</h2>
+            <Badge variant="secondary">{deliveries.length}</Badge>
+          </div>
+          <p className="text-xs text-muted-foreground">在「文件资料」任意版本上点击「确认送印 / 标记交付」可锁定追溯批次</p>
+        </header>
+        {deliveries.length === 0 ? (
+          <p className="rounded-md border border-dashed py-4 text-center text-xs text-muted-foreground">
+            暂无送印或线上交付批次。
+          </p>
+        ) : (
+          <div className="editorial-list">
+            {deliveries.map((d) => (
+              <article key={d.id} className="editorial-row space-y-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Printer className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <span className="font-medium">{d.resource.name}</span>
+                      <Badge variant="default">锁定 v{d.lockedVersion}</Badge>
+                      {d.resource.visible && d.resource.latestVersion !== null && (
+                        <Badge variant="outline">最新 v{d.resource.latestVersion}</Badge>
+                      )}
+                      <Badge variant={d.status === 'cancelled' ? 'destructive' : 'secondary'}>
+                        {MATERIAL_DELIVERY_STATUS_LABELS[d.status]}
+                      </Badge>
+                      {d.parentDeliveryId && <Badge variant="outline">加印/补印批次</Badge>}
+                    </div>
+                    {d.hasNewerVersion && d.status !== 'cancelled' && (
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+                        <span className="inline-flex items-center gap-1 font-medium">
+                          <AlertTriangle className="size-3.5" aria-hidden="true" />
+                          交付后有更新（v{d.lockedVersion} → v{d.resource.latestVersion}）
+                        </span>
+                        {canManage && (
+                          <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => setUpgradeFor(d)}>
+                            原单改版 / 另开加印
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {d.resource.visible && d.lockedFile && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-8 text-xs"
+                        onClick={() =>
+                          downloadUrl(
+                            `/api/projects/${project.id}/materials/${d.resourceId}/versions/${d.lockedVersion}/download`,
+                            d.lockedFile!.filename,
+                          ).catch((e) => toast.error((e as Error).message))
+                        }
+                      >
+                        <Download className="size-3.5" /> 追溯 v{d.lockedVersion}
+                      </Button>
+                    )}
+                    {canManage && (
+                      <Select value={d.status} onValueChange={(v) => void updateDeliveryStatus(d.id, v as MaterialDeliveryStatus)}>
+                        <SelectTrigger aria-label="修改交付状态" className="h-8 w-32 text-xs"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {(['ordered', 'in_production', 'partially_received', 'completed', 'cancelled'] as MaterialDeliveryStatus[]).map((st) => (
+                            <SelectItem key={st} value={st}>{MATERIAL_DELIVERY_STATUS_LABELS[st]}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                  {d.kind === 'print_production' ? (
+                    <>
+                      <span>数量：<b className="text-foreground">{d.orderedQty}</b> {d.unit}</span>
+                      {d.vendorName && <span>供应方：{d.vendorName}</span>}
+                      {d.specNote && <span>规格：{d.specNote}</span>}
+                      {d.promisedAt && <span>承诺交付：{new Date(d.promisedAt).toLocaleDateString()}</span>}
+                      {d.physicalItem && <span>关联实物：{d.physicalItem.name}</span>}
+                    </>
+                  ) : (
+                    <>
+                      <span>纯线上交付</span>
+                      {d.channel && <span>渠道：{d.channel}</span>}
+                      {d.releaseAt && <span>计划发布：{new Date(d.releaseAt).toLocaleString()}</span>}
+                    </>
+                  )}
+                  {d.responsible && <span>负责人：{d.responsible.name}</span>}
+                </div>
+
+                {d.depositTransaction && (
+                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <Lock className="size-3.5 shrink-0" aria-hidden="true" />
+                    {d.depositTransaction.restricted ? (
+                      <span>{d.depositTransaction.summary}</span>
+                    ) : (
+                      <span>
+                        关联定金：¥{(d.depositTransaction.amountCents / 100).toFixed(2)}（{d.depositTransaction.note || '无说明'} · 凭证请至财务模块查看）
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {d.revisionHistory.length > 0 && (
+                  <div className="space-y-0.5 rounded bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground">
+                    {d.revisionHistory.map((rev, idx) => (
+                      <p key={idx}>
+                        原单改版：v{rev.fromVersion} → v{rev.toVersion}（{rev.changedByName}{rev.reason ? ` · ${rev.reason}` : ''}）
+                      </p>
+                    ))}
+                  </div>
+                )}
+
+                {d.note && <p className="text-xs text-muted-foreground">备注：{d.note}</p>}
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="space-y-3">
         <header>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="editorial-subheading">物资清单</h2>
@@ -675,6 +814,17 @@ export default function PhysicalTab({ project, members, people, myPermissions }:
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {canManage && (
+        <DeliveryUpgradeDialog
+          open={!!upgradeFor}
+          onOpenChange={(o) => { if (!o) setUpgradeFor(null); }}
+          projectId={project.id}
+          delivery={upgradeFor}
+          targetVersion={upgradeFor?.resource.latestVersion ?? (upgradeFor?.lockedVersion ?? 1)}
+          onUpgraded={load}
+        />
+      )}
     </div>
   );
 }

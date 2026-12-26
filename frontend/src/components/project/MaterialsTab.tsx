@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, ChevronDown, ChevronRight, ChevronUp, Download, File, FileText, FileType2, Layers, MoreHorizontal, Music, Pencil, Plus, Search, Play, Trash2, Upload } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, ChevronUp, Download, File, FileText, FileType2, Layers, MoreHorizontal, Music, Pencil, Plus, Printer, Search, Play, Trash2, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, downloadUrl, uploadMaterial, validateMaterialFile } from '../../api/client';
 import AuthImg from '../AuthImg';
 import AuthMedia, { previewKindOf } from '../AuthMedia';
 import type { PersonRosterItem,
+  MaterialDeliveryItem,
   Member,
   ProjectDetail,
   ResourceItem,
@@ -12,7 +13,9 @@ import type { PersonRosterItem,
   ResourceVersionItem,
   Visibility,
 } from '../../types';
+import { MATERIAL_DELIVERY_STATUS_LABELS } from '../../types';
 import { FormOverlay } from '@/components/FormOverlay';
+import { DeliveryFormDialog, DeliveryUpgradeDialog } from './DeliveryFormDialog';
 import MaterialBatchUploadDialog from './MaterialBatchUploadDialog';
 import { VisibilityPicker } from './VisibilityPicker';
 import PhysicalTab from './PhysicalTab';
@@ -96,16 +99,20 @@ function ResourceCard({
   resource,
   categories,
   members,
+  people,
   roles,
   canManage,
+  canViewFinance,
   onChanged,
 }: {
   project: ProjectDetail;
   resource: ResourceItem;
   categories: ResourceTypeItem[];
   members: Member[];
+  people: PersonRosterItem[];
   roles: string[];
   canManage: boolean;
+  canViewFinance: boolean;
   onChanged: () => Promise<void>;
 }) {
   const base = `/api/projects/${project.id}/materials/${resource.id}`;
@@ -124,6 +131,17 @@ function ResourceCard({
   const [uploadError, setUploadError] = useState('');
   const [editDraft, setEditDraft] = useState<{ name: string; description: string; typeId: string; specGroup: string; specTag: string } | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [deliveryOpen, setDeliveryOpen] = useState(false);
+  const [upgradeDelivery, setUpgradeDelivery] = useState<MaterialDeliveryItem | null>(null);
+
+  const openUpgrade = async (deliveryId: string) => {
+    try {
+      const d = await api<{ delivery: MaterialDeliveryItem }>(`/api/projects/${project.id}/physical/deliveries/${deliveryId}`);
+      setUpgradeDelivery(d.delivery);
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+  };
 
   const loadVersions = useCallback(async () => {
     const d = await api<{ versions: ResourceVersionItem[] }>(`${base}/versions`);
@@ -226,7 +244,20 @@ function ResourceCard({
             <p className="line-clamp-2 wrap-anywhere text-sm font-medium leading-5" title={resource.name}>{resource.name}</p>
             <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
               <Badge variant="secondary" className="min-w-0 shrink"><span className="wrap-anywhere" title={categoryLabel(resource.typeId, categories)}>{categoryLabel(resource.typeId, categories)}</span></Badge>
-              <Badge variant="outline" className="shrink-0">v{selected || resource.latestVersion || '—'}</Badge>
+              <Badge variant="outline" className="shrink-0">最新 v{selected || resource.latestVersion || '—'}</Badge>
+              {(resource.activeDeliveries ?? []).map((deliv) => (
+                <Badge
+                  key={deliv.id}
+                  variant={deliv.hasNewerVersion ? 'destructive' : 'default'}
+                  className="shrink-0 gap-1 text-xs"
+                >
+                  {deliv.hasNewerVersion ? <AlertTriangle className="size-3" aria-hidden="true" /> : <Printer className="size-3" aria-hidden="true" />}
+                  {deliv.kind === 'print_production'
+                    ? `已送印 v${deliv.lockedVersion}${deliv.orderedQty > 0 ? `（${deliv.orderedQty}${deliv.unit}）` : ''}`
+                    : `已交付 v${deliv.lockedVersion}`}
+                  {deliv.hasNewerVersion && ` · 有更新`}
+                </Badge>
+              ))}
               {resource.specGroup && (
                 <Badge variant="outline" className="min-w-0 shrink text-xs">
                   <Layers className="mr-1 size-3 shrink-0" aria-hidden="true" />
@@ -294,9 +325,62 @@ function ResourceCard({
                 >
                   <Download className="size-4" /> 下载当前版本
                 </Button>
+                {canManage && selected > 0 && (
+                  <Button variant="secondary" size="sm" onClick={() => setDeliveryOpen(true)}>
+                    <Printer className="size-4" /> 确认送印 / 标记交付
+                  </Button>
+                )}
               </div>
             ) : (
               <p className="text-sm text-muted-foreground">{canManage ? '暂未上传文件，可通过右上角菜单上传初始版本。' : '暂未上传文件。'}</p>
+            )}
+            {(resource.activeDeliveries?.length ?? 0) > 0 && (
+              <div className="space-y-1.5 rounded-md border bg-muted/20 p-2.5 text-xs">
+                <p className="font-medium text-muted-foreground">已锁定送印 / 交付批次</p>
+                {resource.activeDeliveries!.map((deliv) => (
+                  <div key={deliv.id} className="flex flex-wrap items-center justify-between gap-2 border-t pt-1.5 first:border-t-0 first:pt-0">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="font-medium">
+                        {deliv.kind === 'print_production'
+                          ? `送印 v${deliv.lockedVersion} · ${deliv.orderedQty} ${deliv.unit}${deliv.vendorName ? ` · ${deliv.vendorName}` : ''}`
+                          : `线上交付 v${deliv.lockedVersion}${deliv.channel ? ` · ${deliv.channel}` : ''}`}
+                        {' · '}
+                        <span className="text-muted-foreground">{MATERIAL_DELIVERY_STATUS_LABELS[deliv.status]}</span>
+                      </p>
+                      {deliv.hasNewerVersion && (
+                        <p className="text-destructive">
+                          交付后有更新（v{deliv.lockedVersion} → v{resource.latestVersion}），请确认原单改版或另开加印
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 flex-wrap gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        onClick={() =>
+                          downloadUrl(`${base}/versions/${deliv.lockedVersion}/download`, `${resource.name}-v${deliv.lockedVersion}`).catch((e) =>
+                            toast.error((e as Error).message),
+                          )
+                        }
+                      >
+                        下载锁定 v{deliv.lockedVersion}
+                      </Button>
+                      {canManage && deliv.hasNewerVersion && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="h-7 px-2 text-xs"
+                          onClick={() => void openUpgrade(deliv.id)}
+                        >
+                          处理新稿
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         )}
@@ -414,6 +498,32 @@ function ResourceCard({
 
       <UploadErrorDialog message={uploadError} onClose={() => setUploadError('')} />
 
+      {canManage && selected > 0 && (
+        <DeliveryFormDialog
+          open={deliveryOpen}
+          onOpenChange={setDeliveryOpen}
+          projectId={project.id}
+          resourceId={resource.id}
+          resourceName={resource.name}
+          lockedVersion={selected}
+          members={members}
+          people={people}
+          canViewFinance={canViewFinance}
+          onCreated={onChanged}
+        />
+      )}
+
+      {canManage && (
+        <DeliveryUpgradeDialog
+          open={!!upgradeDelivery}
+          onOpenChange={(o) => { if (!o) setUpgradeDelivery(null); }}
+          projectId={project.id}
+          delivery={upgradeDelivery}
+          targetVersion={resource.latestVersion}
+          onUpgraded={onChanged}
+        />
+      )}
+
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -434,6 +544,7 @@ export default function MaterialsTab({ project, members, people, myPermissions }
   const [view, setView] = useState<'digital' | 'physical'>('digital');
   const [categoryView, setCategoryView] = useState(false);
   const canManage = myPermissions.includes('project:manage') || myPermissions.includes('materials:manage');
+  const canViewFinance = myPermissions.includes('project:manage') || myPermissions.includes('finance:manage');
   const roles = project.roles.map((r) => r.name);
   const [types, setTypes] = useState<ResourceTypeItem[]>([]);
   const [resources, setResources] = useState<ResourceItem[]>([]);
@@ -788,7 +899,7 @@ export default function MaterialsTab({ project, members, people, myPermissions }
             {loading ? (
               <><Skeleton className="h-40 w-full" /><Skeleton className="h-40 w-full" /></>
             ) : !err && visible.map((resource) => (
-              <ResourceCard key={resource.id} project={project} resource={resource} categories={types} members={members} roles={roles} canManage={canManage} onChanged={load} />
+              <ResourceCard key={resource.id} project={project} resource={resource} categories={types} members={members} people={people} roles={roles} canManage={canManage} canViewFinance={canViewFinance} onChanged={load} />
             ))}
           </div>
           {!loading && !err && !visible.length && <p className="py-6 text-center text-sm text-muted-foreground">{!types.length ? '请先在「分类管理」中创建一级分类，再新建资料。' : search.trim() || filterRoot ? '没有找到匹配的资料' : '还没有上传文件资料'}</p>}

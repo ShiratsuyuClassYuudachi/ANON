@@ -768,7 +768,7 @@ interface ResourceVersionItem {
 - **PATCH /api/projects/:id/materials/:resourceId**（materials:manage）
   请求（均可选）`{ name?, description?, typeId?, specGroup?, specTag?, externalSourceKey?, visibility? }` → 200 `{ resource: ResourceItem }`
 - **DELETE /api/projects/:id/materials/:resourceId**（materials:manage）
-  删除资源及其全部版本与文件。响应 200：`{ ok: true }`
+  删除资源及其全部版本与文件。若存在未取消的关联送印/交付批次拒绝删除并返回 409 `referenced_by_delivery`。响应 200：`{ ok: true }`
 
 ### 版本
 
@@ -778,6 +778,8 @@ interface ResourceVersionItem {
   响应 201：`{ version: ResourceVersionItem }`
 - **GET /api/projects/:id/materials/:resourceId/versions**（成员 + 可见范围）
   按版本号倒序。响应 200：`{ versions: ResourceVersionItem[] }`
+- **DELETE /api/projects/:id/materials/:resourceId/versions/:version**（materials:manage + 可见范围）
+  删除指定历史版本及其文件；若该版本被未取消的送印/交付批次锁定引用，返回 409 `referenced_by_delivery`。响应 200：`{ ok: true }`
 - **GET /api/projects/:id/materials/:resourceId/versions/:version/download**（成员 + 可见范围）
   下载指定版本原文件。响应 200：文件流（`Content-Disposition: attachment`）
 - **GET /api/projects/:id/materials/:resourceId/versions/:version/preview**（成员 + 可见范围）
@@ -879,6 +881,21 @@ interface PhysicalSummary {
 
 - **GET /api/projects/:id/physical/summary**（成员）
   响应 200：`PhysicalSummary`，含总计与按分类聚合的计划/在库/使用/损耗/条目数。
+
+### 送印 / 交付批次锁定与追溯（M2）
+
+- **GET /api/projects/:id/physical/deliveries**（成员）
+  查询参数可选：`resourceId`、`physicalItemId`、`kind`（`print_production` / `digital_release`）、`status`（`ordered` / `in_production` / `partially_received` / `completed` / `cancelled`）。返回 `{ deliveries }`；实时按资料可见范围与财务权限裁剪：不可见资料脱敏为「受限资料」且 `lockedFile: null`，无 `finance:manage` 权限时 `depositTransaction` 仅返回 `{ id: null, restricted: true, summary }`，且对财务管理者也不透出账目凭证附件。
+- **POST /api/projects/:id/physical/deliveries**（materials:manage + 资料可见）
+  请求 `{ kind?: 'print_production' | 'digital_release', resourceId, version, vendorName?, channel?, releaseAt?, specNote?, orderedQty?, receivedQty?, unit?, promisedAt?, responsible?, physicalItemId?, createPhysicalItem?, depositTransactionId?, note? }` → 201 `{ delivery }`。绑定 `depositTransactionId` 需具备财务管理权限。
+- **GET /api/projects/:id/physical/deliveries/:deliveryId**（成员）
+  → 200 `{ delivery }`（同样实时执行权限裁剪）
+- **PATCH /api/projects/:id/physical/deliveries/:deliveryId**（materials:manage）
+  更新状态、数量、供应方、工艺、交付日、负责人或关联实物/定金；状态变化与到期绝不自动生成财务尾款记录。→ 200 `{ delivery }`
+- **POST /api/projects/:id/physical/deliveries/:deliveryId/upgrade**（materials:manage + 资料可见）
+  处理「交付后有更新」两路径：`{ mode: 'revise_in_place' | 'reprint_batch', targetVersion, orderedQty?, reason?, vendorName?, channel?, specNote?, promisedAt?, note? }`。原单改版将旧版写入 `revisionHistory` 并返回 200；另开加印批次保持原单数量与定金不变并建独立新批次返回 201。
+- **DELETE /api/projects/:id/physical/deliveries/:deliveryId**（materials:manage）
+  仅允许彻底删除已取消（`cancelled`）批次，非取消态返 409 `delivery_not_cancelled`。→ 200 `{ ok: true }`
 
 
 ## 平台账号（第二阶段）
