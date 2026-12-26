@@ -897,6 +897,20 @@ interface PhysicalSummary {
 - **DELETE /api/projects/:id/physical/deliveries/:deliveryId**（materials:manage）
   仅允许彻底删除已取消（`cancelled`）批次，非取消态返 409 `delivery_not_cancelled`。→ 200 `{ ok: true }`
 
+### 分批到货验收与差异结案（M3）
+
+- **GET /api/projects/:id/physical/deliveries** 另支持查询参数 `needsAttention=true`（仅返回仍有未到货或未结案差异的批次），每条交付单附带 `progress` 五口径汇总（`orderedQty`、`deliveredQty`、`effectiveQualifiedQty`、`undeliveredQty`、`openDefectQty`、`shortageQty`、`refundClosedQty`、`acceptedShortageQty`、`reprintClosedQty`、`returnedQty`、`currentOnHandQty`、`readyForFinalPaymentCheck`、`needsAttention`）。
+- **GET /api/projects/:id/physical/deliveries/:deliveryId/receipts**（成员）
+  → 200 `{ receipts, progress }`，按时间倒序返回该批次所有验收与冲销记录（含不合格项 `defectItems[]` 与现场破损照片元数据）。
+- **POST /api/projects/:id/physical/deliveries/:deliveryId/receipts**（materials:manage）
+  请求 `{ clientOpId?, deliveredQty, qualifiedQty, damagedQty?, otherDefectQty?, returnedQty?, defectReason?, defectItems?, photoFileIds?, receivedAt?, note? }`。强制校验 `deliveredQty === qualifiedQty + damagedQty + otherDefectQty` 与 `returnedQty <= damagedQty + otherDefectQty`。基于 `(projectId, clientOpId)` 唯一索引 + `PhysicalItem.appliedReceiptIds` 条件原子更新 + 按 `receiptId` 幂等补齐 `PhysicalItemLog` 实现 FerretDB 无多文档事务下的幂等入库与断线补偿自愈。→ 201（新建或恢复）/ 200（幂等命中） `{ deduplicated, recovered, receipt, progress }`
+- **POST /api/projects/:id/physical/receipts/batch**（materials:manage）
+  同车多批到货拆分验收：`{ clientOpId?, entries: [{ deliveryId, deliveredQty, qualifiedQty, ... }] }` → 201 `{ results }`。
+- **POST /api/projects/:id/physical/deliveries/:deliveryId/receipts/:receiptId/reverse**（materials:manage）
+  验收冲销纠错（不原地删改库存）：`{ reason, clientOpId? }` → 201 `{ deduplicated, receipt, progress }`，追加反向验收记录与反向库存变动日志。
+- **POST /api/projects/:id/physical/deliveries/:deliveryId/defects/:defectId/resolve**（materials:manage）
+  不合格结案：`{ resolution: 'reprint' | 'refund' | 'accept_shortage', createReprintDelivery?, reprintDeliveryId?, returnedQty?, promisedAt?, note? }` → 200 `{ receipt, reprintDeliveryId, progress }`。退款或接受差异绝不增加库存、绝不自动生成财务尾款或退款账目。
+
 
 ## 平台账号（第二阶段）
 

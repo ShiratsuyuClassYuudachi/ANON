@@ -3,7 +3,7 @@ import { encryptWithPassphrase } from '../crypto';
 import type { Db, DbProject, DbStage, DbUser } from './types';
 
 /** 种子结构版本：变更时递增，旧会话数据自动作废重种，防 schema 漂移 */
-export const DB_VERSION = 21;
+export const DB_VERSION = 22;
 
 // 种子数据：全部日期相对构建时刻（new Date()）计算，保证演示站任何时候打开都「正在进行中」。
 
@@ -858,6 +858,43 @@ export async function buildSeed(): Promise<Db> {
         createdBy: 'u-demo',
         createdAt: rel(-6),
         updatedAt: rel(-3),
+      },
+    ],
+    materialReceipts: [
+      {
+        id: 'mr-01',
+        projectId: 'p-demo',
+        deliveryId: 'md-01',
+        physicalItemId: 'pi-05',
+        clientOpId: 'demo-rcpt-01',
+        kind: 'receive',
+        deliveredQty: 120,
+        qualifiedQty: 116,
+        damagedQty: 4,
+        otherDefectQty: 0,
+        defectItems: [
+          {
+            id: 'mdf-01',
+            category: 'damaged',
+            qty: 4,
+            returnedQty: 4,
+            reason: '首批边角折损',
+            photoFileIds: [],
+            resolution: 'open',
+            resolutionNote: '',
+            reprintDeliveryId: null,
+            resolvedBy: null,
+            resolvedAt: null,
+          },
+        ],
+        photoFileIds: [],
+        note: '首批到货 120 张（剩余 80 张待发，4 张破损待补印或退款）',
+        receivedAt: rel(-2),
+        receivedBy: 'u-01',
+        stockSyncState: 'synced',
+        reversalOfReceiptId: null,
+        reversalReason: '',
+        createdAt: rel(-2),
       },
     ],
     announcements,

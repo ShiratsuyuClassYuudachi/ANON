@@ -1,11 +1,13 @@
 import { assignablePeople, personRef } from '../../lib/people';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { AlertTriangle, ArrowLeft, ArrowRight, Check, ChevronDown, Download, History, Lock, Package, Pencil, Plus, Printer, Search, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, ChevronDown, ClipboardCheck, Download, History, Lock, Package, Pencil, Plus, Printer, RotateCcw, Search, Trash2, Truck, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, downloadUrl } from '../../api/client';
 import type { PersonRosterItem,
   MaterialDeliveryItem,
   MaterialDeliveryStatus,
+  MaterialReceiptDefectItem,
+  MaterialReceiptItem,
   Member,
   PhysicalCategoryItem,
   PhysicalItemItem,
@@ -14,9 +16,12 @@ import type { PersonRosterItem,
   PhysicalSummary,
   ProjectDetail,
 } from '../../types';
-import { MATERIAL_DELIVERY_STATUS_LABELS, PHYSICAL_STATUS_LABELS } from '../../types';
+import { MATERIAL_DEFECT_RESOLUTION_LABELS, MATERIAL_DELIVERY_STATUS_LABELS, PHYSICAL_STATUS_LABELS } from '../../types';
 import { FormOverlay } from '@/components/FormOverlay';
+import AuthImg from '../AuthImg';
+import DefectResolveDialog from './DefectResolveDialog';
 import { DeliveryUpgradeDialog } from './DeliveryFormDialog';
+import ReceiptFormDialog from './ReceiptFormDialog';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -100,7 +105,16 @@ export default function PhysicalTab({ project, members, people, myPermissions }:
   const [categories, setCategories] = useState<PhysicalCategoryItem[]>([]);
   const [items, setItems] = useState<PhysicalItemItem[]>([]);
   const [deliveries, setDeliveries] = useState<MaterialDeliveryItem[]>([]);
+  const [deliveryFilter, setDeliveryFilter] = useState<'all' | 'attention' | 'closed'>('all');
   const [upgradeFor, setUpgradeFor] = useState<MaterialDeliveryItem | null>(null);
+  const [receiptDialogOpen, setReceiptDialogOpen] = useState(false);
+  const [receiptInitialDeliveryId, setReceiptInitialDeliveryId] = useState<string | null>(null);
+  const [expandedDeliveryIds, setExpandedDeliveryIds] = useState<Record<string, boolean>>({});
+  const [receiptsByDelivery, setReceiptsByDelivery] = useState<Record<string, MaterialReceiptItem[]>>({});
+  const [resolveTarget, setResolveTarget] = useState<{ delivery: MaterialDeliveryItem; defect: MaterialReceiptDefectItem } | null>(null);
+  const [reverseTarget, setReverseTarget] = useState<{ deliveryId: string; receipt: MaterialReceiptItem } | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [reversing, setReversing] = useState(false);
   const [summary, setSummary] = useState<PhysicalSummary | null>(null);
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(true);
@@ -138,6 +152,47 @@ export default function PhysicalTab({ project, members, people, myPermissions }:
     setDeliveries(deliv.deliveries);
     setErr('');
   }, [base]);
+
+  const loadReceipts = useCallback(async (deliveryId: string) => {
+    try {
+      const d = await api<{ receipts: MaterialReceiptItem[] }>(`${base}/deliveries/${deliveryId}/receipts`);
+      setReceiptsByDelivery((prev) => ({ ...prev, [deliveryId]: d.receipts }));
+    } catch (e2) {
+      toast.error((e2 as Error).message);
+    }
+  }, [base]);
+
+  const reloadAllAndExpanded = useCallback(async () => {
+    await load();
+    const openIds = Object.entries(expandedDeliveryIds).filter(([, v]) => v).map(([k]) => k);
+    await Promise.all(openIds.map((id) => loadReceipts(id)));
+  }, [load, expandedDeliveryIds, loadReceipts]);
+
+  const toggleReceipts = (deliveryId: string) => {
+    const next = !expandedDeliveryIds[deliveryId];
+    setExpandedDeliveryIds((prev) => ({ ...prev, [deliveryId]: next }));
+    if (next) void loadReceipts(deliveryId);
+  };
+
+  const submitReverse = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!reverseTarget || reversing || !reverseReason.trim()) return;
+    setReversing(true);
+    try {
+      await api(`${base}/deliveries/${reverseTarget.deliveryId}/receipts/${reverseTarget.receipt.id}/reverse`, {
+        method: 'POST',
+        body: { reason: reverseReason.trim() },
+      });
+      toast.success('已追加冲销记录并扣回相应在库数量');
+      setReverseTarget(null);
+      setReverseReason('');
+      await reloadAllAndExpanded();
+    } catch (e2) {
+      toast.error((e2 as Error).message);
+    } finally {
+      setReversing(false);
+    }
+  };
 
   const updateDeliveryStatus = async (deliveryId: string, status: MaterialDeliveryStatus) => {
     try {
@@ -437,125 +492,359 @@ export default function PhysicalTab({ project, members, people, myPermissions }:
 
       <section className="space-y-3">
         <header className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h2 className="editorial-subheading">送印 / 交付追踪</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="editorial-subheading">送印 / 交付与分批验收</h2>
             <Badge variant="secondary">{deliveries.length}</Badge>
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  ['all', '全部'],
+                  ['attention', '有缺口 / 待处理'],
+                  ['closed', '已闭环'],
+                ] as const
+              ).map(([key, label]) => (
+                <Button
+                  key={key}
+                  type="button"
+                  size="sm"
+                  variant={deliveryFilter === key ? 'default' : 'outline'}
+                  className="h-7 px-2 text-xs"
+                  onClick={() => setDeliveryFilter(key)}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
           </div>
-          <p className="text-xs text-muted-foreground">在「文件资料」任意版本上点击「确认送印 / 标记交付」可锁定追溯批次</p>
+          <div className="flex flex-wrap items-center gap-2">
+            {canManage && deliveries.some((d) => d.kind === 'print_production' && d.status !== 'cancelled') && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setReceiptInitialDeliveryId(null);
+                  setReceiptDialogOpen(true);
+                }}
+              >
+                <Truck className="size-4" /> 同车多批验收
+              </Button>
+            )}
+          </div>
         </header>
-        {deliveries.length === 0 ? (
-          <p className="rounded-md border border-dashed py-4 text-center text-xs text-muted-foreground">
-            暂无送印或线上交付批次。
-          </p>
-        ) : (
-          <div className="editorial-list">
-            {deliveries.map((d) => (
-              <article key={d.id} className="editorial-row space-y-2">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Printer className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                      <span className="font-medium">{d.resource.name}</span>
-                      <Badge variant="default">锁定 v{d.lockedVersion}</Badge>
-                      {d.resource.visible && d.resource.latestVersion !== null && (
-                        <Badge variant="outline">最新 v{d.resource.latestVersion}</Badge>
-                      )}
-                      <Badge variant={d.status === 'cancelled' ? 'destructive' : 'secondary'}>
-                        {MATERIAL_DELIVERY_STATUS_LABELS[d.status]}
-                      </Badge>
-                      {d.parentDeliveryId && <Badge variant="outline">加印/补印批次</Badge>}
-                    </div>
-                    {d.hasNewerVersion && d.status !== 'cancelled' && (
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-destructive">
-                        <span className="inline-flex items-center gap-1 font-medium">
-                          <AlertTriangle className="size-3.5" aria-hidden="true" />
-                          交付后有更新（v{d.lockedVersion} → v{d.resource.latestVersion}）
-                        </span>
-                        {canManage && (
-                          <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => setUpgradeFor(d)}>
-                            原单改版 / 另开加印
+        {(() => {
+          const shownDeliveries = deliveries.filter((d) => {
+            if (deliveryFilter === 'all') return true;
+            if (deliveryFilter === 'attention') return Boolean(d.progress?.needsAttention);
+            return d.status === 'completed' || Boolean(d.progress?.readyForFinalPaymentCheck);
+          });
+          if (shownDeliveries.length === 0) {
+            return (
+              <p className="rounded-md border border-dashed py-4 text-center text-xs text-muted-foreground">
+                {deliveries.length === 0
+                  ? '暂无送印或线上交付批次。可在「文件资料」任意版本上点击「确认送印 / 标记交付」。'
+                  : '当前筛选下没有匹配的交付批次。'}
+              </p>
+            );
+          }
+          return (
+            <div className="editorial-list">
+              {shownDeliveries.map((d) => {
+                const prog = d.progress;
+                const isExpanded = Boolean(expandedDeliveryIds[d.id]);
+                const rcpts = receiptsByDelivery[d.id] ?? [];
+                return (
+                  <article key={d.id} className="editorial-row space-y-2.5">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Printer className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          <span className="font-medium">{d.resource.name}</span>
+                          <Badge variant="default">锁定 v{d.lockedVersion}</Badge>
+                          {d.resource.visible && d.resource.latestVersion !== null && (
+                            <Badge variant="outline">最新 v{d.resource.latestVersion}</Badge>
+                          )}
+                          <Badge variant={d.status === 'cancelled' ? 'destructive' : 'secondary'}>
+                            {MATERIAL_DELIVERY_STATUS_LABELS[d.status]}
+                          </Badge>
+                          {d.parentDeliveryId && <Badge variant="outline">补印 / 加印批次</Badge>}
+                          {prog?.readyForFinalPaymentCheck && (
+                            <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">
+                              <CheckCircle2 className="mr-1 size-3" /> 差异已全清 · 可核对尾款
+                            </Badge>
+                          )}
+                        </div>
+                        {d.hasNewerVersion && d.status !== 'cancelled' && (
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+                            <span className="inline-flex items-center gap-1 font-medium">
+                              <AlertTriangle className="size-3.5" aria-hidden="true" />
+                              交付后有更新（v{d.lockedVersion} → v{d.resource.latestVersion}）
+                            </span>
+                            {canManage && (
+                              <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => setUpgradeFor(d)}>
+                                原单改版 / 另开加印
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex max-w-full flex-wrap items-center gap-1.5">
+                        {canManage && d.kind === 'print_production' && d.status !== 'cancelled' && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="h-8 text-xs"
+                            onClick={() => {
+                              setReceiptInitialDeliveryId(d.id);
+                              setReceiptDialogOpen(true);
+                            }}
+                          >
+                            <ClipboardCheck className="size-3.5" /> 登记到货
                           </Button>
+                        )}
+                        {d.kind === 'print_production' && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-8 text-xs"
+                            aria-expanded={isExpanded}
+                            onClick={() => toggleReceipts(d.id)}
+                          >
+                            {isExpanded ? '收起验收明细' : '验收明细'}
+                          </Button>
+                        )}
+                        {d.resource.visible && d.lockedFile && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-8 text-xs"
+                            onClick={() =>
+                              downloadUrl(
+                                `/api/projects/${project.id}/materials/${d.resourceId}/versions/${d.lockedVersion}/download`,
+                                d.lockedFile!.filename,
+                              ).catch((e) => toast.error((e as Error).message))
+                            }
+                          >
+                            <Download className="size-3.5" /> 追溯 v{d.lockedVersion}
+                          </Button>
+                        )}
+                        {canManage && (
+                          <Select value={d.status} onValueChange={(v) => void updateDeliveryStatus(d.id, v as MaterialDeliveryStatus)}>
+                            <SelectTrigger aria-label="修改交付状态" className="h-8 w-32 text-xs"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              {(['ordered', 'in_production', 'partially_received', 'completed', 'cancelled'] as MaterialDeliveryStatus[]).map((st) => (
+                                <SelectItem key={st} value={st}>{MATERIAL_DELIVERY_STATUS_LABELS[st]}</SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* M3 五口径互不混淆进度条（实物送印专属） */}
+                    {d.kind === 'print_production' && prog && (
+                      <div className="space-y-1.5 rounded-md border bg-muted/20 p-2.5">
+                        <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-6">
+                          <div>
+                            <span className="text-muted-foreground">本次订购</span>
+                            <p className="font-semibold">{prog.orderedQty} {d.unit}</p>
+                          </div>
+                          <div>
+                            <span className="text-muted-foreground">累计送到</span>
+                            <p className="font-semibold">{prog.deliveredQty} {d.unit}</p>
+                          </div>
+                          <div>
+                            <span className="text-muted-foreground">原单未到</span>
+                            <p className={cn('font-semibold', prog.undeliveredQty > 0 ? 'text-amber-600 dark:text-amber-400' : '')}>
+                              {prog.undeliveredQty} {d.unit}
+                            </p>
+                          </div>
+                          <div>
+                            <span className="text-muted-foreground">破损待处理</span>
+                            <p className={cn('font-semibold', prog.openDefectQty > 0 ? 'text-destructive' : '')}>
+                              {prog.openDefectQty} {d.unit}
+                            </p>
+                          </div>
+                          <div>
+                            <span className="text-muted-foreground">备齐合格 / 差额</span>
+                            <p className="font-semibold">
+                              {prog.effectiveQualifiedQty} / {prog.orderedQty}
+                              <span className={cn('ml-1 text-[11px]', prog.shortageQty > 0 ? 'text-destructive' : 'text-emerald-600')}>
+                                （差 {prog.shortageQty}）
+                              </span>
+                            </p>
+                          </div>
+                          <div>
+                            <span className="text-muted-foreground">即时可用库存</span>
+                            <p className="font-semibold">
+                              {prog.currentOnHandQty !== null ? `${prog.currentOnHandQty} ${d.unit}` : '未关联实物'}
+                            </p>
+                          </div>
+                        </div>
+                        {(prog.refundClosedQty > 0 || prog.acceptedShortageQty > 0 || prog.reprintClosedQty > 0) && (
+                          <p className="text-[11px] text-muted-foreground">
+                            差异结案记录：
+                            {prog.reprintClosedQty > 0 && ` 补印结案 ${prog.reprintClosedQty} ${d.unit}`}
+                            {prog.refundClosedQty > 0 && ` 已退款结案 ${prog.refundClosedQty} ${d.unit}（不计入可用库存）`}
+                            {prog.acceptedShortageQty > 0 && ` 已接受差异 ${prog.acceptedShortageQty} ${d.unit}`}
+                          </p>
                         )}
                       </div>
                     )}
-                  </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    {d.resource.visible && d.lockedFile && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="h-8 text-xs"
-                        onClick={() =>
-                          downloadUrl(
-                            `/api/projects/${project.id}/materials/${d.resourceId}/versions/${d.lockedVersion}/download`,
-                            d.lockedFile!.filename,
-                          ).catch((e) => toast.error((e as Error).message))
-                        }
-                      >
-                        <Download className="size-3.5" /> 追溯 v{d.lockedVersion}
-                      </Button>
+
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                      {d.kind === 'print_production' ? (
+                        <>
+                          {d.vendorName && <span>供应方：{d.vendorName}</span>}
+                          {d.specNote && <span>规格：{d.specNote}</span>}
+                          {d.promisedAt && <span>承诺交付：{new Date(d.promisedAt).toLocaleDateString()}</span>}
+                          {d.physicalItem && <span>关联实物：{d.physicalItem.name}</span>}
+                        </>
+                      ) : (
+                        <>
+                          <span>纯线上交付</span>
+                          {d.channel && <span>渠道：{d.channel}</span>}
+                          {d.releaseAt && <span>计划发布：{new Date(d.releaseAt).toLocaleString()}</span>}
+                        </>
+                      )}
+                      {d.responsible && <span>负责人：{d.responsible.name}</span>}
+                    </div>
+
+                    {d.depositTransaction && (
+                      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                        <Lock className="size-3.5 shrink-0" aria-hidden="true" />
+                        {d.depositTransaction.restricted ? (
+                          <span>{d.depositTransaction.summary}</span>
+                        ) : (
+                          <span>
+                            关联定金：¥{(d.depositTransaction.amountCents / 100).toFixed(2)}（{d.depositTransaction.note || '无说明'} · 凭证请至财务模块查看）
+                          </span>
+                        )}
+                      </div>
                     )}
-                    {canManage && (
-                      <Select value={d.status} onValueChange={(v) => void updateDeliveryStatus(d.id, v as MaterialDeliveryStatus)}>
-                        <SelectTrigger aria-label="修改交付状态" className="h-8 w-32 text-xs"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          {(['ordered', 'in_production', 'partially_received', 'completed', 'cancelled'] as MaterialDeliveryStatus[]).map((st) => (
-                            <SelectItem key={st} value={st}>{MATERIAL_DELIVERY_STATUS_LABELS[st]}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
+
+                    {d.revisionHistory.length > 0 && (
+                      <div className="space-y-0.5 rounded bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground">
+                        {d.revisionHistory.map((rev, idx) => (
+                          <p key={idx}>
+                            原单改版：v{rev.fromVersion} → v{rev.toVersion}（{rev.changedByName}{rev.reason ? ` · ${rev.reason}` : ''}）
+                          </p>
+                        ))}
+                      </div>
                     )}
-                  </div>
-                </div>
 
-                <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                  {d.kind === 'print_production' ? (
-                    <>
-                      <span>数量：<b className="text-foreground">{d.orderedQty}</b> {d.unit}</span>
-                      {d.vendorName && <span>供应方：{d.vendorName}</span>}
-                      {d.specNote && <span>规格：{d.specNote}</span>}
-                      {d.promisedAt && <span>承诺交付：{new Date(d.promisedAt).toLocaleDateString()}</span>}
-                      {d.physicalItem && <span>关联实物：{d.physicalItem.name}</span>}
-                    </>
-                  ) : (
-                    <>
-                      <span>纯线上交付</span>
-                      {d.channel && <span>渠道：{d.channel}</span>}
-                      {d.releaseAt && <span>计划发布：{new Date(d.releaseAt).toLocaleString()}</span>}
-                    </>
-                  )}
-                  {d.responsible && <span>负责人：{d.responsible.name}</span>}
-                </div>
+                    {d.note && <p className="text-xs text-muted-foreground">备注：{d.note}</p>}
 
-                {d.depositTransaction && (
-                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <Lock className="size-3.5 shrink-0" aria-hidden="true" />
-                    {d.depositTransaction.restricted ? (
-                      <span>{d.depositTransaction.summary}</span>
-                    ) : (
-                      <span>
-                        关联定金：¥{(d.depositTransaction.amountCents / 100).toFixed(2)}（{d.depositTransaction.note || '无说明'} · 凭证请至财务模块查看）
-                      </span>
+                    {/* 展开的分批验收历史与破损结案 */}
+                    {isExpanded && (
+                      <div className="space-y-2 border-t pt-2.5">
+                        <p className="text-xs font-medium text-muted-foreground">分批到货验收记录（{rcpts.length}）</p>
+                        {rcpts.length === 0 ? (
+                          <p className="text-xs text-muted-foreground">暂无到货验收记录。</p>
+                        ) : (
+                          <div className="space-y-2">
+                            {rcpts.map((r) => (
+                              <div
+                                key={r.id}
+                                className={cn(
+                                  'space-y-1.5 rounded-md border p-2.5 text-xs',
+                                  r.kind === 'reversal' ? 'border-amber-500/40 bg-amber-500/5' : 'bg-background',
+                                )}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <Badge variant={r.kind === 'reversal' ? 'outline' : 'secondary'}>
+                                      {r.kind === 'reversal' ? '冲销纠错' : '到货验收'}
+                                    </Badge>
+                                    {r.isReversed && <Badge variant="destructive">已冲销</Badge>}
+                                    <span className="font-medium">
+                                      送到 {r.deliveredQty} · 合格 {r.qualifiedQty}
+                                      {r.damagedQty !== 0 && ` · 破损 ${r.damagedQty}`}
+                                      {r.otherDefectQty !== 0 && ` · 其他不合格 ${r.otherDefectQty}`}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-2 text-muted-foreground">
+                                    <span>{r.receivedByName} · {new Date(r.receivedAt).toLocaleString()}</span>
+                                    {canManage && r.kind === 'receive' && !r.isReversed && (
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-6 px-2 text-[11px]"
+                                        onClick={() => {
+                                          setReverseTarget({ deliveryId: d.id, receipt: r });
+                                          setReverseReason('');
+                                        }}
+                                      >
+                                        <RotateCcw className="mr-1 size-3" /> 冲销纠错
+                                      </Button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {r.note && <p className="text-muted-foreground">{r.note}</p>}
+
+                                {r.photos.length > 0 && (
+                                  <div className="flex flex-wrap gap-2 pt-1">
+                                    {r.photos.map((ph) => (
+                                      <div key={ph.id} className="size-12 overflow-hidden rounded border bg-muted/40">
+                                        <AuthImg
+                                          src={`/api/files/${ph.id}`}
+                                          alt={ph.filename}
+                                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                        />
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {r.defectItems.length > 0 && (
+                                  <div className="space-y-1.5 rounded bg-destructive/5 p-2">
+                                    {r.defectItems.map((df) => (
+                                      <div key={df.id} className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="min-w-0 space-y-0.5">
+                                          <p>
+                                            <span className="font-medium text-destructive">
+                                              {df.category === 'damaged' ? '破损' : '其他不合格'} {df.qty} {d.unit}
+                                            </span>
+                                            {df.returnedQty > 0 && `（已退回 ${df.returnedQty} ${d.unit}）`}
+                                            {df.reason && ` · ${df.reason}`}
+                                          </p>
+                                          <p className="text-[11px] text-muted-foreground">
+                                            结案状态：{MATERIAL_DEFECT_RESOLUTION_LABELS[df.resolution]}
+                                            {df.resolutionNote && ` · ${df.resolutionNote}`}
+                                            {df.resolvedByName && `（${df.resolvedByName}）`}
+                                          </p>
+                                        </div>
+                                        {canManage && df.resolution === 'open' && !r.isReversed && (
+                                          <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-7 px-2 text-xs"
+                                            onClick={() => setResolveTarget({ delivery: d, defect: df })}
+                                          >
+                                            处理破损 / 差异
+                                          </Button>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     )}
-                  </div>
-                )}
-
-                {d.revisionHistory.length > 0 && (
-                  <div className="space-y-0.5 rounded bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground">
-                    {d.revisionHistory.map((rev, idx) => (
-                      <p key={idx}>
-                        原单改版：v{rev.fromVersion} → v{rev.toVersion}（{rev.changedByName}{rev.reason ? ` · ${rev.reason}` : ''}）
-                      </p>
-                    ))}
-                  </div>
-                )}
-
-                {d.note && <p className="text-xs text-muted-foreground">备注：{d.note}</p>}
-              </article>
-            ))}
-          </div>
-        )}
+                  </article>
+                );
+              })}
+            </div>
+          );
+        })()}
       </section>
 
       <section className="space-y-3">
@@ -816,14 +1105,58 @@ export default function PhysicalTab({ project, members, people, myPermissions }:
       </AlertDialog>
 
       {canManage && (
-        <DeliveryUpgradeDialog
-          open={!!upgradeFor}
-          onOpenChange={(o) => { if (!o) setUpgradeFor(null); }}
-          projectId={project.id}
-          delivery={upgradeFor}
-          targetVersion={upgradeFor?.resource.latestVersion ?? (upgradeFor?.lockedVersion ?? 1)}
-          onUpgraded={load}
-        />
+        <>
+          <DeliveryUpgradeDialog
+            open={!!upgradeFor}
+            onOpenChange={(o) => { if (!o) setUpgradeFor(null); }}
+            projectId={project.id}
+            delivery={upgradeFor}
+            targetVersion={upgradeFor?.resource.latestVersion ?? (upgradeFor?.lockedVersion ?? 1)}
+            onUpgraded={reloadAllAndExpanded}
+          />
+          <ReceiptFormDialog
+            open={receiptDialogOpen}
+            onOpenChange={setReceiptDialogOpen}
+            projectId={project.id}
+            deliveries={deliveries}
+            initialDeliveryId={receiptInitialDeliveryId}
+            onRecorded={reloadAllAndExpanded}
+          />
+          <DefectResolveDialog
+            open={!!resolveTarget}
+            onOpenChange={(o) => { if (!o) setResolveTarget(null); }}
+            projectId={project.id}
+            delivery={resolveTarget?.delivery ?? null}
+            defect={resolveTarget?.defect ?? null}
+            onResolved={reloadAllAndExpanded}
+          />
+          <FormOverlay
+            open={!!reverseTarget}
+            onOpenChange={(o) => { if (!o && !reversing) setReverseTarget(null); }}
+            title="验收冲销纠错"
+            description="不原地删除或篡改原验收单，将追加一条反向验收记录与反向库存变动日志。"
+          >
+            <form className="space-y-3" onSubmit={submitReverse}>
+              <fieldset disabled={reversing} className="space-y-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="reverse-reason">冲销原因</Label>
+                  <Textarea
+                    id="reverse-reason"
+                    required
+                    rows={2}
+                    placeholder="请说明录错原因（如：误把 B 批次数量登记到了 A 批次）"
+                    value={reverseReason}
+                    onChange={(e) => setReverseReason(e.target.value)}
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <Button type="button" variant="ghost" onClick={() => setReverseTarget(null)}>取消</Button>
+                  <Button type="submit" variant="destructive">{reversing ? '提交中…' : '确认追加冲销记录'}</Button>
+                </div>
+              </fieldset>
+            </form>
+          </FormOverlay>
+        </>
       )}
     </div>
   );

@@ -1,6 +1,6 @@
 import type { AllocationMode, SplitAmounts } from './financeKernel';
 import type { RuleState } from './financeRuleLogic';
-import type { ExternalMember, IntakeBatchItem, IntakeBatchStatus, IntakeSourceMessage, MaterialDeliveryKind, MaterialDeliveryStatus, PersonRef, IncidentCategory, PhysicalItemStatus, ProjectStatus, TicketType, Visibility } from '../types';
+import type { ExternalMember, IntakeBatchItem, IntakeBatchStatus, IntakeSourceMessage, MaterialDefectCategory, MaterialDefectResolution, MaterialDeliveryKind, MaterialDeliveryStatus, PersonRef, IncidentCategory, PhysicalItemStatus, ProjectStatus, TicketType, Visibility } from '../types';
 
 // 演示站内存库：全部字段可 JSON 序列化（日期一律 ISO-8601 字符串），
 // 整体持久化到 sessionStorage（key anon-demo-db），按标签页隔离。
@@ -250,6 +250,42 @@ export interface DbMaterialDelivery {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface DbMaterialReceiptDefect {
+  id: string;
+  category: MaterialDefectCategory;
+  qty: number;
+  returnedQty: number;
+  reason: string;
+  photoFileIds: string[];
+  resolution: MaterialDefectResolution;
+  resolutionNote: string;
+  reprintDeliveryId: string | null;
+  resolvedBy: string | null;
+  resolvedAt: string | null;
+}
+
+export interface DbMaterialReceipt {
+  id: string;
+  projectId: string;
+  deliveryId: string;
+  physicalItemId: string | null;
+  clientOpId: string;
+  kind: 'receive' | 'reversal';
+  deliveredQty: number;
+  qualifiedQty: number;
+  damagedQty: number;
+  otherDefectQty: number;
+  defectItems: DbMaterialReceiptDefect[];
+  photoFileIds: string[];
+  note: string;
+  receivedAt: string;
+  receivedBy: string;
+  stockSyncState: 'pending' | 'synced';
+  reversalOfReceiptId: string | null;
+  reversalReason: string;
+  createdAt: string;
 }
 
 export interface DbPhysicalLog {
@@ -763,6 +799,7 @@ export interface Db {
   physicalItems: DbPhysicalItem[];
   physicalLogs: DbPhysicalLog[];
   materialDeliveries?: DbMaterialDelivery[];
+  materialReceipts?: DbMaterialReceipt[];
   announcements: DbAnnouncement[];
   risks: DbRisk[];
   activities: DbActivity[];

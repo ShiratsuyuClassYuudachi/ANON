@@ -30,6 +30,7 @@ export interface IPhysicalItem {
   location: string;
   tags: string[];
   note: string;
+  appliedReceiptIds?: Types.ObjectId[];
   createdBy: Types.ObjectId;
 }
 
@@ -52,6 +53,7 @@ const schema = new Schema<IPhysicalItem>(
     location: { type: String, default: '' },
     tags: [{ type: String }],
     note: { type: String, default: '' },
+    appliedReceiptIds: { type: [Schema.Types.ObjectId], default: [] },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
   { timestamps: true },

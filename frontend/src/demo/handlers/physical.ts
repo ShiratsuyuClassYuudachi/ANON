@@ -1,16 +1,251 @@
 import { badRequest, bodyObj, currentUser, err, json, nameOf, notFound, nowIso, requireProject, uid } from '../helpers';
 import { assertAssignable, linkedUser, parseRef, requirePeoplePermission } from '../people';
 import { def, type Route } from '../router';
-import type { Ctx, Db, DbMaterialDelivery, DbPhysicalItem } from '../types';
-import type { MaterialDeliveryKind, MaterialDeliveryStatus, PhysicalItemStatus } from '../../types';
+import type { Ctx, Db, DbMaterialDelivery, DbMaterialReceipt, DbMaterialReceiptDefect, DbPhysicalItem } from '../types';
+import type { DeliveryProgressMetrics, MaterialDefectResolution, MaterialDeliveryKind, MaterialDeliveryStatus, PhysicalItemStatus } from '../../types';
 
 const STATUSES: PhysicalItemStatus[] = ['planned', 'in_stock', 'in_use', 'returned', 'disposed'];
 const DELIVERY_KINDS: MaterialDeliveryKind[] = ['print_production', 'digital_release'];
 const DELIVERY_STATUSES: MaterialDeliveryStatus[] = ['ordered', 'in_production', 'partially_received', 'completed', 'cancelled'];
+const DEFECT_RESOLUTIONS: MaterialDefectResolution[] = ['open', 'reprint', 'refund', 'accept_shortage'];
 
 function deliveriesOf(db: Db): DbMaterialDelivery[] {
   if (!db.materialDeliveries) db.materialDeliveries = [];
   return db.materialDeliveries;
+}
+
+function receiptsOf(db: Db): DbMaterialReceipt[] {
+  if (!db.materialReceipts) db.materialReceipts = [];
+  return db.materialReceipts;
+}
+
+function computeDemoProgress(db: Db, d: DbMaterialDelivery): DeliveryProgressMetrics {
+  const allReceipts = receiptsOf(db).filter((r) => r.projectId === d.projectId);
+  const ownReceipts = allReceipts.filter((r) => r.deliveryId === d.id);
+  const reversedIds = new Set(ownReceipts.map((r) => r.reversalOfReceiptId).filter((x): x is string => Boolean(x)));
+
+  const deliveredQty = Math.max(0, ownReceipts.reduce((s, r) => s + r.deliveredQty, 0));
+  const ownQualifiedQty = Math.max(0, ownReceipts.reduce((s, r) => s + r.qualifiedQty, 0));
+
+  let openDefectQty = 0;
+  let refundClosedQty = 0;
+  let acceptedShortageQty = 0;
+  let reprintClosedQty = 0;
+  let returnedQty = 0;
+  const childIds = new Set<string>();
+
+  for (const r of ownReceipts) {
+    if (r.kind === 'reversal' || reversedIds.has(r.id)) continue;
+    for (const df of r.defectItems) {
+      returnedQty += df.returnedQty;
+      if (df.reprintDeliveryId) childIds.add(df.reprintDeliveryId);
+      if (df.resolution === 'open') openDefectQty += df.qty;
+      else if (df.resolution === 'refund') refundClosedQty += df.qty;
+      else if (df.resolution === 'accept_shortage') acceptedShortageQty += df.qty;
+      else if (df.resolution === 'reprint') reprintClosedQty += df.qty;
+    }
+  }
+
+  let childQualifiedQty = 0;
+  for (const cid of childIds) {
+    const child = deliveriesOf(db).find((x) => x.id === cid && x.projectId === d.projectId);
+    if (!child || child.status === 'cancelled') continue;
+    const cReceipts = allReceipts.filter((r) => r.deliveryId === cid);
+    const cRev = new Set(cReceipts.map((r) => r.reversalOfReceiptId).filter((x): x is string => Boolean(x)));
+    childQualifiedQty += Math.max(0, cReceipts.reduce((s, r) => s + r.qualifiedQty, 0));
+    for (const r of cReceipts) {
+      if (r.kind === 'reversal' || cRev.has(r.id)) continue;
+      for (const df of r.defectItems) {
+        if (df.resolution === 'open') openDefectQty += df.qty;
+      }
+    }
+  }
+
+  const effectiveQualifiedQty = ownQualifiedQty + childQualifiedQty;
+  const undeliveredQty = Math.max(0, d.orderedQty - deliveredQty);
+  const shortageQty = Math.max(0, d.orderedQty - effectiveQualifiedQty);
+  const physical = d.physicalItemId ? db.physicalItems.find((p) => p.id === d.physicalItemId) : null;
+  const readyForFinalPaymentCheck =
+    d.kind === 'print_production' &&
+    d.status !== 'cancelled' &&
+    d.orderedQty > 0 &&
+    undeliveredQty === 0 &&
+    openDefectQty === 0 &&
+    deliveredQty > 0;
+  const needsAttention =
+    d.status !== 'cancelled' && (undeliveredQty > 0 || openDefectQty > 0 || (shortageQty > 0 && refundClosedQty + acceptedShortageQty < shortageQty));
+
+  return {
+    orderedQty: d.orderedQty,
+    deliveredQty,
+    ownQualifiedQty,
+    effectiveQualifiedQty,
+    undeliveredQty,
+    openDefectQty,
+    shortageQty,
+    refundClosedQty,
+    acceptedShortageQty,
+    reprintClosedQty,
+    returnedQty,
+    currentOnHandQty: physical ? physical.onHandQty : null,
+    readyForFinalPaymentCheck,
+    needsAttention,
+  };
+}
+
+function serializeDemoReceipt(db: Db, r: DbMaterialReceipt, allForDelivery: DbMaterialReceipt[]) {
+  const isReversed = allForDelivery.some((x) => x.reversalOfReceiptId === r.id);
+  const mapFile = (fid: string) => {
+    const f = db.files[fid];
+    return f ? { id: fid, filename: f.filename, mime: f.mime, size: f.size } : null;
+  };
+  return {
+    id: r.id,
+    projectId: r.projectId,
+    deliveryId: r.deliveryId,
+    physicalItemId: r.physicalItemId,
+    clientOpId: r.clientOpId,
+    kind: r.kind,
+    isReversed,
+    deliveredQty: r.deliveredQty,
+    qualifiedQty: r.qualifiedQty,
+    damagedQty: r.damagedQty,
+    otherDefectQty: r.otherDefectQty,
+    defectItems: r.defectItems.map((df) => ({
+      id: df.id,
+      category: df.category,
+      qty: df.qty,
+      returnedQty: df.returnedQty,
+      reason: df.reason,
+      photos: df.photoFileIds.map(mapFile).filter(Boolean),
+      resolution: df.resolution,
+      resolutionNote: df.resolutionNote,
+      reprintDeliveryId: df.reprintDeliveryId,
+      resolvedBy: df.resolvedBy,
+      resolvedByName: df.resolvedBy ? nameOf(db, df.resolvedBy) : null,
+      resolvedAt: df.resolvedAt,
+    })),
+    photos: r.photoFileIds.map(mapFile).filter(Boolean),
+    note: r.note,
+    receivedAt: r.receivedAt,
+    receivedBy: r.receivedBy,
+    receivedByName: nameOf(db, r.receivedBy),
+    stockSyncState: r.stockSyncState,
+    reversalOfReceiptId: r.reversalOfReceiptId,
+    reversalReason: r.reversalReason,
+    createdAt: r.createdAt,
+  };
+}
+
+function recordDemoReceipt(db: Db, projectId: string, delivery: DbMaterialDelivery, b: Record<string, unknown>) {
+  const clientOpId = typeof b.clientOpId === 'string' && b.clientOpId.trim() ? b.clientOpId.trim() : `rcpt-${uid()}`;
+  const all = receiptsOf(db);
+  const existing = all.find((x) => x.projectId === projectId && x.clientOpId === clientOpId);
+  if (existing) {
+    const delivReceipts = all.filter((x) => x.deliveryId === delivery.id);
+    return { deduplicated: true, recovered: false, receipt: serializeDemoReceipt(db, existing, delivReceipts), progress: computeDemoProgress(db, delivery) };
+  }
+  const deliveredQty = nonNegInt(b.deliveredQty ?? 0, '本次送到数量');
+  const qualifiedQty = nonNegInt(b.qualifiedQty ?? 0, '本次合格数量');
+  const damagedQty = nonNegInt(b.damagedQty ?? 0, '破损数量');
+  const otherDefectQty = nonNegInt(b.otherDefectQty ?? 0, '其他不合格数量');
+  if (deliveredQty <= 0) throw badRequest('本次送到数量必须大于 0');
+  if (deliveredQty !== qualifiedQty + damagedQty + otherDefectQty) {
+    throw err(400, 'qty_conservation_violation', '数量不守恒：本次送到必须等于合格 + 破损 + 其他不合格');
+  }
+  const photoFileIds = Array.isArray(b.photoFileIds) ? b.photoFileIds.map(String) : [];
+  const returnedQty = nonNegInt(b.returnedQty ?? 0, '退回数量');
+  if (returnedQty > damagedQty + otherDefectQty) throw err(400, 'invalid_returned_qty', '退回数量不能大于不合格总数');
+
+  const defectItems: DbMaterialReceiptDefect[] = [];
+  let rem = returnedQty;
+  if (damagedQty > 0) {
+    const ret = Math.min(damagedQty, rem);
+    rem -= ret;
+    defectItems.push({
+      id: `mdf-${uid()}`,
+      category: 'damaged',
+      qty: damagedQty,
+      returnedQty: ret,
+      reason: String(b.defectReason ?? '到货破损').trim(),
+      photoFileIds,
+      resolution: 'open',
+      resolutionNote: '',
+      reprintDeliveryId: null,
+      resolvedBy: null,
+      resolvedAt: null,
+    });
+  }
+  if (otherDefectQty > 0) {
+    defectItems.push({
+      id: `mdf-${uid()}`,
+      category: 'other',
+      qty: otherDefectQty,
+      returnedQty: Math.min(otherDefectQty, rem),
+      reason: String(b.otherDefectReason ?? '其他不合格').trim(),
+      photoFileIds,
+      resolution: 'open',
+      resolutionNote: '',
+      reprintDeliveryId: null,
+      resolvedBy: null,
+      resolvedAt: null,
+    });
+  }
+
+  const now = nowIso();
+  const rcpt: DbMaterialReceipt = {
+    id: `mr-${uid()}`,
+    projectId,
+    deliveryId: delivery.id,
+    physicalItemId: delivery.physicalItemId,
+    clientOpId,
+    kind: 'receive',
+    deliveredQty,
+    qualifiedQty,
+    damagedQty,
+    otherDefectQty,
+    defectItems,
+    photoFileIds,
+    note: String(b.note ?? '').trim(),
+    receivedAt: b.receivedAt ? String(b.receivedAt) : now,
+    receivedBy: currentUser(db).id,
+    stockSyncState: 'synced',
+    reversalOfReceiptId: null,
+    reversalReason: '',
+    createdAt: now,
+  };
+  all.push(rcpt);
+
+  if (delivery.physicalItemId && qualifiedQty !== 0) {
+    const item = db.physicalItems.find((p) => p.id === delivery.physicalItemId);
+    if (item) {
+      item.onHandQty = Math.max(0, item.onHandQty + qualifiedQty);
+      if (item.status === 'planned' && qualifiedQty > 0) item.status = 'in_stock';
+      item.updatedAt = now;
+      db.physicalLogs.push({
+        id: uid(),
+        projectId,
+        itemId: item.id,
+        type: 'adjust_on_hand',
+        qty: qualifiedQty,
+        status: null,
+        note: `分批到货验收（送到 ${deliveredQty}，合格 ${qualifiedQty}）`,
+        operatorId: currentUser(db).id,
+        createdAt: now,
+      });
+    }
+  }
+
+  const prog = computeDemoProgress(db, delivery);
+  delivery.receivedQty = prog.ownQualifiedQty;
+  if (delivery.orderedQty > 0 && delivery.status !== 'cancelled') {
+    if (prog.undeliveredQty === 0 && prog.openDefectQty === 0) delivery.status = 'completed';
+    else if (prog.deliveredQty > 0) delivery.status = 'partially_received';
+  }
+  delivery.updatedAt = now;
+
+  const delivReceipts = all.filter((x) => x.deliveryId === delivery.id);
+  return { deduplicated: false, recovered: false, receipt: serializeDemoReceipt(db, rcpt, delivReceipts), progress: prog };
 }
 
 function serializeDemoDelivery(db: Db, d: DbMaterialDelivery) {
@@ -64,6 +299,7 @@ function serializeDemoDelivery(db: Db, d: DbMaterialDelivery) {
       changedByName: nameOf(db, rev.changedBy),
     })),
     parentDeliveryId: d.parentDeliveryId,
+    progress: computeDemoProgress(db, d),
     createdBy: d.createdBy,
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,
@@ -364,7 +600,167 @@ export const physicalRoutes: Route[] = [
       .filter((d) => !kind || d.kind === kind)
       .filter((d) => !status || d.status === status)
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    return json({ deliveries: list.map((d) => serializeDemoDelivery(db, d)) });
+    let serialized = list.map((d) => serializeDemoDelivery(db, d));
+    if (query.get('needsAttention') === 'true') {
+      serialized = serialized.filter((d) => d.progress.needsAttention);
+    }
+    return json({ deliveries: serialized });
+  }),
+
+  // ---------- 分批验收与差异结案（M3） ----------
+  def('POST', '/api/projects/:pid/physical/receipts/batch', async (ctx) => {
+    const { db, params } = ctx;
+    requirePeoplePermission(ctx, 'materials:manage');
+    const b = bodyObj(ctx);
+    const entries = Array.isArray(b.entries) ? (b.entries as Array<Record<string, unknown>>) : [];
+    if (entries.length === 0) return badRequest('请至少选择一条待验收批次');
+    const baseOp = typeof b.clientOpId === 'string' && b.clientOpId.trim() ? b.clientOpId.trim() : `brcpt-${uid()}`;
+    const results = entries.map((entry, idx) => {
+      const d = deliveriesOf(db).find((x) => x.id === entry.deliveryId && x.projectId === params.pid);
+      if (!d) throw notFound('送印/交付批次不存在');
+      return recordDemoReceipt(db, params.pid, d, { ...entry, clientOpId: `${baseOp}:${idx}:${d.id}` });
+    });
+    return json({ results }, 201);
+  }),
+
+  def('GET', '/api/projects/:pid/physical/deliveries/:did/receipts', async (ctx) => {
+    const { db, params } = ctx;
+    requireProject(ctx);
+    const d = deliveriesOf(db).find((x) => x.id === params.did && x.projectId === params.pid);
+    if (!d) return notFound('送印/交付批次不存在');
+    const list = receiptsOf(db)
+      .filter((r) => r.projectId === params.pid && r.deliveryId === d.id)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    return json({ receipts: list.map((r) => serializeDemoReceipt(db, r, list)), progress: computeDemoProgress(db, d) });
+  }),
+
+  def('POST', '/api/projects/:pid/physical/deliveries/:did/receipts', async (ctx) => {
+    const { db, params } = ctx;
+    requirePeoplePermission(ctx, 'materials:manage');
+    const d = deliveriesOf(db).find((x) => x.id === params.did && x.projectId === params.pid);
+    if (!d) return notFound('送印/交付批次不存在');
+    const out = recordDemoReceipt(db, params.pid, d, bodyObj(ctx));
+    return json(out, out.deduplicated ? 200 : 201);
+  }),
+
+  def('POST', '/api/projects/:pid/physical/deliveries/:did/receipts/:rid/reverse', async (ctx) => {
+    const { db, params } = ctx;
+    requirePeoplePermission(ctx, 'materials:manage');
+    const d = deliveriesOf(db).find((x) => x.id === params.did && x.projectId === params.pid);
+    if (!d) return notFound('送印/交付批次不存在');
+    const all = receiptsOf(db);
+    const orig = all.find((x) => x.id === params.rid && x.deliveryId === d.id && x.projectId === params.pid);
+    if (!orig) return notFound('验收记录不存在');
+    const reason = String(bodyObj(ctx).reason ?? '').trim();
+    if (!reason) return badRequest('请填写冲销纠错原因');
+    const now = nowIso();
+    const rev: DbMaterialReceipt = {
+      id: `mr-${uid()}`,
+      projectId: params.pid,
+      deliveryId: d.id,
+      physicalItemId: orig.physicalItemId,
+      clientOpId: `rev-${orig.id}`,
+      kind: 'reversal',
+      deliveredQty: -orig.deliveredQty,
+      qualifiedQty: -orig.qualifiedQty,
+      damagedQty: -orig.damagedQty,
+      otherDefectQty: -orig.otherDefectQty,
+      defectItems: [],
+      photoFileIds: [],
+      note: `冲销原验收单：${reason}`,
+      receivedAt: now,
+      receivedBy: currentUser(db).id,
+      stockSyncState: 'synced',
+      reversalOfReceiptId: orig.id,
+      reversalReason: reason,
+      createdAt: now,
+    };
+    all.push(rev);
+    if (orig.physicalItemId && orig.qualifiedQty !== 0) {
+      const item = db.physicalItems.find((p) => p.id === orig.physicalItemId);
+      if (item) {
+        item.onHandQty = Math.max(0, item.onHandQty - orig.qualifiedQty);
+        db.physicalLogs.push({
+          id: uid(),
+          projectId: params.pid,
+          itemId: item.id,
+          type: 'adjust_on_hand',
+          qty: -orig.qualifiedQty,
+          status: null,
+          note: `验收冲销纠错：${reason}`,
+          operatorId: currentUser(db).id,
+          createdAt: now,
+        });
+      }
+    }
+    const delivList = all.filter((x) => x.deliveryId === d.id);
+    return json({ deduplicated: false, receipt: serializeDemoReceipt(db, rev, delivList), progress: computeDemoProgress(db, d) }, 201);
+  }),
+
+  def('POST', '/api/projects/:pid/physical/deliveries/:did/defects/:defectId/resolve', async (ctx) => {
+    const { db, params } = ctx;
+    requirePeoplePermission(ctx, 'materials:manage');
+    const d = deliveriesOf(db).find((x) => x.id === params.did && x.projectId === params.pid);
+    if (!d) return notFound('送印/交付批次不存在');
+    const b = bodyObj(ctx);
+    const resolution = b.resolution as MaterialDefectResolution;
+    if (!DEFECT_RESOLUTIONS.includes(resolution) || resolution === 'open') return badRequest('请选择有效结案方式');
+    const list = receiptsOf(db).filter((r) => r.deliveryId === d.id && r.projectId === params.pid && r.kind === 'receive');
+    let targetRcpt: DbMaterialReceipt | null = null;
+    let targetDef: DbMaterialReceiptDefect | null = null;
+    for (const r of list) {
+      const df = r.defectItems.find((x) => x.id === params.defectId);
+      if (df) { targetRcpt = r; targetDef = df; break; }
+    }
+    if (!targetRcpt || !targetDef) return notFound('未找到对应的不合格记录');
+    if (b.returnedQty !== undefined) {
+      const ret = nonNegInt(b.returnedQty, '退回数量');
+      if (ret > targetDef.qty) return err(400, 'invalid_returned_qty', '退回数量不能大于不合格数量');
+      targetDef.returnedQty = ret;
+    }
+    const now = nowIso();
+    let reprintId = targetDef.reprintDeliveryId;
+    if (resolution === 'reprint' && b.createReprintDelivery !== false && !reprintId) {
+      const rep: DbMaterialDelivery = {
+        id: `md-${uid()}`,
+        projectId: params.pid,
+        kind: d.kind,
+        resourceId: d.resourceId,
+        resourceVersionId: d.resourceVersionId,
+        lockedVersion: d.lockedVersion,
+        lockedFileId: d.lockedFileId,
+        physicalItemId: d.physicalItemId,
+        vendorName: d.vendorName,
+        channel: d.channel,
+        releaseAt: null,
+        specNote: d.specNote,
+        orderedQty: targetDef.qty,
+        receivedQty: 0,
+        unit: d.unit,
+        promisedAt: null,
+        responsibleId: d.responsibleId,
+        responsibleExternalMemberId: d.responsibleExternalMemberId,
+        status: 'ordered',
+        depositTransactionId: null,
+        note: `原单破损补印（${targetDef.qty} ${d.unit}）`,
+        revisionHistory: [],
+        parentDeliveryId: d.id,
+        createdBy: currentUser(db).id,
+        createdAt: now,
+        updatedAt: now,
+      };
+      deliveriesOf(db).push(rep);
+      reprintId = rep.id;
+    }
+    targetDef.resolution = resolution;
+    targetDef.resolutionNote = String(b.note ?? '').trim();
+    targetDef.reprintDeliveryId = reprintId;
+    targetDef.resolvedBy = currentUser(db).id;
+    targetDef.resolvedAt = now;
+    const prog = computeDemoProgress(db, d);
+    if (d.orderedQty > 0 && prog.undeliveredQty === 0 && prog.openDefectQty === 0) d.status = 'completed';
+    const allForD = receiptsOf(db).filter((r) => r.deliveryId === d.id);
+    return json({ receipt: serializeDemoReceipt(db, targetRcpt, allForD), reprintDeliveryId: reprintId, progress: prog });
   }),
 
   def('POST', '/api/projects/:pid/physical/deliveries', async (ctx) => {
