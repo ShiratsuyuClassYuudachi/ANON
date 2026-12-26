@@ -4440,6 +4440,11 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 资源被未取消的送印/交付批次引用，无法删除（referenced_by_delivery）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /api/projects/{id}/materials/{resourceId}/preview:
     get:
       tags: [物料管理]
@@ -4586,6 +4591,35 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/materials/{resourceId}/versions/{version}:
+    delete:
+      tags: [物料管理]
+      summary: 删除指定历史版本
+      description: 需 materials:manage 权限且资源可见。若该版本被未取消的送印/交付批次锁定引用，拒绝删除并返回 409 referenced_by_delivery。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: resourceId, in: path, required: true, schema: { type: string } }
+        - { name: version, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200':
+          description: 删除成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+        '400':
+          description: 版本号无效
+        '401':
+          description: 未认证
+        '403':
+          description: 无物料管理权限或资源不可见
+        '404':
+          description: 资源或版本不存在
+        '409':
+          description: 该版本被未取消的送印/交付批次引用（referenced_by_delivery）
   /api/projects/{id}/materials/{resourceId}/versions/{version}/download:
     get:
       tags: [物料管理]
@@ -5322,6 +5356,217 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/physical/deliveries:
+    get:
+      tags: [实物清单]
+      summary: 列出送印 / 交付批次
+      description: 项目成员可用。支持按 resourceId、physicalItemId、kind、status 筛选。返回结果实时按资料可见范围与财务权限裁剪：不可见资料脱敏为受限资料且不放开下载，无 finance:manage 权限仅隐藏定金金额/备注并始终不返回财务凭证附件。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: resourceId, in: query, schema: { type: string } }
+        - { name: physicalItemId, in: query, schema: { type: string } }
+        - { name: kind, in: query, schema: { type: string, enum: [print_production, digital_release] } }
+        - { name: status, in: query, schema: { type: string, enum: [ordered, in_production, partially_received, completed, cancelled] } }
+      responses:
+        '200':
+          description: 送印/交付批次列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deliveries]
+                properties:
+                  deliveries:
+                    type: array
+                    items: { type: object }
+        '401':
+          description: 未登录
+        '403':
+          description: 非项目成员
+    post:
+      tags: [实物清单]
+      summary: 锁定资料版本并创建送印 / 交付批次
+      description: 需 materials:manage 权限且目标资料可见。支持实物送印（可关联已有实物或同步新建实物计划）与纯线上交付；关联定金账目仅具财务权限时允许，且不扩大账目凭证访问权，绝不自动生成财务尾款记录。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resourceId, version]
+              properties:
+                kind: { type: string, enum: [print_production, digital_release] }
+                resourceId: { type: string }
+                version: { type: integer }
+                vendorName: { type: string }
+                channel: { type: string }
+                releaseAt: { type: string, format: date-time, nullable: true }
+                specNote: { type: string }
+                orderedQty: { type: integer }
+                receivedQty: { type: integer }
+                unit: { type: string }
+                promisedAt: { type: string, format: date-time, nullable: true }
+                responsible: { type: object, nullable: true }
+                physicalItemId: { type: string, nullable: true }
+                createPhysicalItem: { type: object }
+                depositTransactionId: { type: string, nullable: true }
+                note: { type: string }
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [delivery]
+                properties:
+                  delivery: { type: object }
+        '400':
+          description: 参数无效
+        '403':
+          description: 缺少权限或目标资料不可见
+        '404':
+          description: 资料、版本、实物或账目不存在
+  /api/projects/{id}/physical/deliveries/{deliveryId}:
+    get:
+      tags: [实物清单]
+      summary: 获取单个送印 / 交付批次详情
+      description: 项目成员可用，按资料可见性与财务权限实时裁剪。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: deliveryId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 批次详情
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [delivery]
+                properties:
+                  delivery: { type: object }
+        '404':
+          description: 批次不存在
+    patch:
+      tags: [实物清单]
+      summary: 更新送印 / 交付批次状态或信息
+      description: 需 materials:manage 权限；修改定金账目关联需同时具备财务管理权限。状态变更绝不自动生成财务尾款记录。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: deliveryId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: { type: string, enum: [ordered, in_production, partially_received, completed, cancelled] }
+                vendorName: { type: string }
+                channel: { type: string }
+                specNote: { type: string }
+                orderedQty: { type: integer }
+                receivedQty: { type: integer }
+                unit: { type: string }
+                promisedAt: { type: string, format: date-time, nullable: true }
+                releaseAt: { type: string, format: date-time, nullable: true }
+                responsible: { type: object, nullable: true }
+                physicalItemId: { type: string, nullable: true }
+                depositTransactionId: { type: string, nullable: true }
+                note: { type: string }
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [delivery]
+                properties:
+                  delivery: { type: object }
+        '403':
+          description: 权限不足
+        '404':
+          description: 批次不存在
+    delete:
+      tags: [实物清单]
+      summary: 删除已取消的送印 / 交付批次
+      description: 需 materials:manage 权限；仅允许彻底删除状态为 cancelled 的批次。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: deliveryId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 删除成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+        '404':
+          description: 批次不存在
+        '409':
+          description: 非已取消状态拒绝删除（delivery_not_cancelled）
+  /api/projects/{id}/physical/deliveries/{deliveryId}/upgrade:
+    post:
+      tags: [实物清单]
+      summary: 处理交付后新稿（原单改版或另开加印批次）
+      description: 需 materials:manage 权限且目标资料可见。mode=revise_in_place 在尚未开机时原地升级锁定版本并把旧版留存在 revisionHistory；mode=reprint_batch 在印厂已开机时保留原单数量与定金不变并另开独立加印/补印批次。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: deliveryId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode, targetVersion]
+              properties:
+                mode: { type: string, enum: [revise_in_place, reprint_batch] }
+                targetVersion: { type: integer }
+                orderedQty: { type: integer }
+                reason: { type: string }
+                vendorName: { type: string }
+                channel: { type: string }
+                specNote: { type: string }
+                promisedAt: { type: string, format: date-time, nullable: true }
+                note: { type: string }
+      responses:
+        '200':
+          description: 原单改版成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mode, delivery, originalDelivery]
+                properties:
+                  mode: { type: string }
+                  delivery: { type: object }
+                  originalDelivery: { type: object }
+        '201':
+          description: 另开加印/补印批次成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mode, delivery, originalDelivery]
+                properties:
+                  mode: { type: string }
+                  delivery: { type: object }
+                  originalDelivery: { type: object }
+        '400':
+          description: 参数无效
+        '403':
+          description: 权限不足或资料不可见
+        '404':
+          description: 批次或目标版本不存在
+        '409':
+          description: 已取消或已完成批次不支持该操作
   /api/projects/{id}/accounts:
     get:
       tags: [平台账号]
