@@ -20,7 +20,7 @@
 | 待办（含模板/进度） | routes/todos.ts、models/{Todo,ReminderLog}.ts、services/{template,todos}.ts | project/{TodosTab,TodoFormDialog,TodoActionSheet}.tsx | tests/{todos,todo-complete,todo-updates,template}.test.ts |
 | 财务 | routes/finance.ts、models/{Transaction,FinanceRuleSet}.ts、services/{finance,financeEntries,financeRules,financeRuleLogic,financeKernel,financeCsv}.ts | project/FinanceTab.tsx、project/finance/（规则、结算、分摊、凭证和导出）、demo/handlers/finance.ts（同契约） | tests/{finance,finance-rules,finance-kernel,finance-demo}.test.ts |
 | 物料/资料库/文件 | routes/{materials,files}.ts、models/{Resource,ResourceType,ResourceVersion,MaterialBatch,File}.ts、services/{materialVisibility,materialUploads,materialBatch,preview,storage}.ts、middleware/upload.ts | project/MaterialsTab.tsx（两层类别/规格组筛选/类别管理/上传进度/小图与大图预览）、project/MaterialBatchUploadDialog.tsx（多文件3并发暂存/四态预览表/新旧缩略图并排对照/冲突重试）、components/{AuthImg,AuthMedia}.tsx | tests/{materials,material-uploads,materialBatch,files}.test.ts |
-| 实物/物资台账与送印交付 | routes/physical.ts、models/{PhysicalCategory,PhysicalItem,PhysicalItemLog,MaterialDelivery}.ts、services/materialDeliveries.ts | project/PhysicalTab.tsx、project/DeliveryFormDialog.tsx（确认送印/原单改版与另开加印） | tests/{physical,materialDeliveries}.test.ts |
+| 实物/物资台账与送印验收 | routes/physical.ts、models/{PhysicalCategory,PhysicalItem,PhysicalItemLog,MaterialDelivery,MaterialReceipt}.ts、services/{materialDeliveries,materialReceipts}.ts | project/PhysicalTab.tsx、project/{DeliveryFormDialog,ReceiptFormDialog,DefectResolveDialog}.tsx | tests/{physical,materialDeliveries,materialReceipts}.test.ts |
 | 平台账号（加密） | routes/accounts.ts、models/PlatformAccount.ts、services/platformCrypto.ts | project/AccountsTab.tsx、crypto.ts（浏览器端加密） | tests/accounts.test.ts |
 | 公告 | routes/announcements.ts、models/{Announcement,AnnouncementConfirmation}.ts | project/AnnouncementManager.tsx | tests/announcements.test.ts |
 | 仪表盘/聚合 | routes/dashboard.ts、services/dashboard.ts、models/DashboardPreference.ts | project/DashboardTab.tsx | tests/dashboard.test.ts |
@@ -77,7 +77,7 @@
 - `finance.ts` — 账目 CRUD、PATCH /ticket、GET /export（收支或结算 CSV），严格财务权限下的 /rules、/preview 与冲突裁决
 - `materials.ts` — 资料类型/资源/版本 CRUD（含 `DELETE /:resourceId/versions/:version` 与删除前 409 送印引用保护、活跃交付摘要）、preview/download、内联预览白名单（位图+PDF/Markdown/音视频）、M1 批量上传预览/提交/重试
 - `files.ts` — 双路由：项目内 POST 上传；/api/files GET /:id 下载（含 `stage_audition` / `stage_deliverable` RBAC 隔离与 `?inline=1` Range 206 流播放）
-- `physical.ts` — 实物分类/条目 CRUD、POST /items/:itemId/log、GET /summary、M2 送印/交付批次 `/deliveries*` CRUD 与 `/upgrade`（原单改版/另开加印）
+- `physical.ts` — 实物分类/条目 CRUD、POST /items/:itemId/log、GET /summary、M2 送印/交付批次 `/deliveries*` CRUD 与 `/upgrade`、M3 分批到货验收 `/receipts/batch`、`/deliveries/:did/receipts*`、`/deliveries/:did/defects/:defectId/resolve` 与冲销纠错
 - `accounts.ts` — 平台账号 CRUD、POST /:accountId/reveal 揭示凭证
 - `announcements.ts` — 公告 CRUD、POST /:announcementId/confirm、GET /:announcementId/confirmations 确认名单
 - `dashboard.ts` — GET / /preferences /summary /my-actions /schedule、PATCH /preferences
@@ -163,6 +163,7 @@
 - `materialUploads.ts` — 物料 1 GB 分片上传会话、单用户 3 路活跃并发 + 50 个已完成暂存配额、偏移/大小校验、检查/消费与取消、过期暂存清理
 - `materialBatch.ts` — M1 统一批量预览与入库引擎：可见性隔离、sha256 内容去重、resourceId/externalSourceKey/归一化名称匹配、四态分类、clientOpId 幂等与 expectedCurrentVersion 乐观锁单行退回重试
 - `materialDeliveries.ts` — M2 实际交付版本锁定与送印追踪服务：实物送印（关联或新建实物）/纯线上交付、权限裁剪序列化（资料可见性与财务定金凭证隔离）、原单改版（revisionHistory）/另开加印批次、以及删除前 409 引用保护与活跃交付摘要聚合
+- `materialReceipts.ts` — M3 分批到货验收与五口径守恒引擎：FerretDB 无事务下的条件原子更新 + 日志幂等补偿自愈、两批同车拆单、冲销纠错、补印/退款/接受差异结案及五口径进度聚合
 - `risk.ts` — computeRisks 规则探测 + reconcileRisks 落库/通知 + computeHealth
 - `session.ts` — 刷新令牌签发/轮换/吊销（30 天、上限 10）
 - `storage.ts` — S3/本地双后端文件存取
@@ -257,7 +258,8 @@
 - `MaterialsTab.tsx` — 两层分类联动筛选（「本分类及子分类 / 仅本分类」）、规格组快速筛选、搜索排序、分类管理、批量上传入口、资料编辑（含规格组/规格标签）上传与预览；文件资料卡片（并列展示最新/已送印双标与交付后更新提醒）、版本切换、确认送印入口与可见范围弹窗；实物入口及帮助截图 public/help/materials-*.png
 - `MaterialBatchUploadDialog.tsx` — 批量上传/换稿宽弹层：多文件拖放与 3 并发分片暂存、原生 progress 进度、四态智能匹配预览表（容器查询响应式堆叠）、新旧缩略图并排对照、规格组归集与版本冲突单行重试
 - `DeliveryFormDialog.tsx` — M2 确认送印/标记交付与交付后有更新决策弹层（原单改版 vs 另开加印批次）
-- `PhysicalTab.tsx` — 实物分类/台账/状态/日志与送印/交付批次追踪列表（状态流转、锁定版原件追溯下载与改版/加印入口）
+- `ReceiptFormDialog.tsx` / `DefectResolveDialog.tsx` — M3 分批/同车多批到货验收守恒表单（含现场破损照片）与破损/差异结案弹窗（补印/退款/接受差异）
+- `PhysicalTab.tsx` — 实物分类/台账/状态/日志与送印/交付分批验收追踪列表（有缺口筛选、五口径进度条、验收明细、破损处理与冲销纠错）
 - `AccountsTab.tsx` — 平台账号细线分栏增删/密码揭示
 - `MembersTab.tsx` — 人员花名册、单人和批量录入、邀请、归档、分账状态与手动关联复核；`RolesTab.tsx` — 角色权限；`TaskAssigneePicker.tsx` — 待办与现场共用的混合人员选择器
 - `SettingsTab.tsx` — 活动基本信息 + 阶段管理（StageManager）+ QQ 群通知卡（QqGroupCard：多群列表、逐群 7 类订阅与全员舞台报名授权即时保存、绑定码生成）

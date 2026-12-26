@@ -5567,6 +5567,165 @@ paths:
           description: 批次或目标版本不存在
         '409':
           description: 已取消或已完成批次不支持该操作
+  /api/projects/{id}/physical/receipts/batch:
+    post:
+      tags: [实物清单]
+      summary: 同车多批到货拆分验收
+      description: 需 materials:manage 权限。一次勾选多张待收实物送印批次（如主单余货与补印单同车到达），按稳定子幂等号拆分为对应批次的独立验收单分别落库并幂等同步库存。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entries]
+              properties:
+                clientOpId: { type: string }
+                entries:
+                  type: array
+                  items: { type: object }
+      responses:
+        '201':
+          description: 拆单验收结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items: { type: object }
+        '400':
+          description: 数量不守恒或参数无效
+        '403':
+          description: 缺少权限
+  /api/projects/{id}/physical/deliveries/{deliveryId}/receipts:
+    get:
+      tags: [实物清单]
+      summary: 获取某送印批次的分批到货验收记录与五口径进度
+      description: 项目成员可用。返回该批次全部历史验收与冲销记录，以及五口径汇总（已送到 / 原单未到 / 破损待处理 / 累计有效合格与差额 / 即时可用库存）。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: deliveryId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: 验收明细与进度
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [receipts, progress]
+                properties:
+                  receipts:
+                    type: array
+                    items: { type: object }
+                  progress: { type: object }
+        '404':
+          description: 交付批次不存在
+    post:
+      tags: [实物清单]
+      summary: 登记单批到货验收（幂等入库）
+      description: 需 materials:manage 权限。强校验 deliveredQty = qualifiedQty + damagedQty + otherDefectQty 且 returnedQty <= damagedQty + otherDefectQty；以 (projectId, clientOpId) 唯一幂等号与 PhysicalItem.appliedReceiptIds 条件原子更新保证重复提交或跨集合断线重试绝不重复加库存。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: deliveryId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deliveredQty, qualifiedQty]
+              properties:
+                clientOpId: { type: string }
+                deliveredQty: { type: integer }
+                qualifiedQty: { type: integer }
+                damagedQty: { type: integer }
+                otherDefectQty: { type: integer }
+                returnedQty: { type: integer }
+                defectReason: { type: string }
+                defectItems:
+                  type: array
+                  items: { type: object }
+                photoFileIds:
+                  type: array
+                  items: { type: string }
+                receivedAt: { type: string, format: date-time }
+                note: { type: string }
+      responses:
+        '200':
+          description: 幂等命中已落库记录
+        '201':
+          description: 验收登记成功（含断线自愈恢复）
+        '400':
+          description: 数量不守恒或退回数越界
+        '403':
+          description: 缺少权限
+        '404':
+          description: 交付批次不存在
+        '409':
+          description: 已取消批次或幂等号冲突
+  /api/projects/{id}/physical/deliveries/{deliveryId}/receipts/{receiptId}/reverse:
+    post:
+      tags: [实物清单]
+      summary: 验收冲销纠错
+      description: 需 materials:manage 权限。验收录错不原地删改库存，统一追加一条反向验收记录（kind=reversal）与反向库存变动日志。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: deliveryId, in: path, required: true, schema: { type: string } }
+        - { name: receiptId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string }
+                clientOpId: { type: string }
+      responses:
+        '200':
+          description: 幂等命中已冲销记录
+        '201':
+          description: 冲销记录创建成功
+        '400':
+          description: 缺少冲销原因或重复冲销
+        '404':
+          description: 验收记录不存在
+  /api/projects/{id}/physical/deliveries/{deliveryId}/defects/{defectId}/resolve:
+    post:
+      tags: [实物清单]
+      summary: 破损 / 不合格差异结案
+      description: 需 materials:manage 权限。支持补印结案（reprint，可选自动建补印交付单）、退款结案（refund）与接受差异（accept_shortage）；退款或接受差异绝不增加在库数量，且差异全清后仅提示可核对尾款，绝不自动生成财务尾款或退款账目。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: deliveryId, in: path, required: true, schema: { type: string } }
+        - { name: defectId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resolution]
+              properties:
+                resolution: { type: string, enum: [reprint, refund, accept_shortage] }
+                createReprintDelivery: { type: boolean }
+                reprintDeliveryId: { type: string }
+                returnedQty: { type: integer }
+                promisedAt: { type: string, format: date-time }
+                note: { type: string }
+      responses:
+        '200':
+          description: 结案成功，返回更新后验收单、可选新建补印单 ID 及五口径进度
+        '400':
+          description: 参数无效或退回数越界
+        '404':
+          description: 批次或不合格记录不存在
   /api/projects/{id}/accounts:
     get:
       tags: [平台账号]
