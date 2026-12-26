@@ -3,7 +3,7 @@ import { encryptWithPassphrase } from '../crypto';
 import type { Db, DbProject, DbStage, DbUser } from './types';
 
 /** 种子结构版本：变更时递增，旧会话数据自动作废重种，防 schema 漂移 */
-export const DB_VERSION = 22;
+export const DB_VERSION = 23;
 
 // 种子数据：全部日期相对构建时刻（new Date()）计算，保证演示站任何时候打开都「正在进行中」。
 
@@ -259,8 +259,8 @@ export async function buildSeed(): Promise<Db> {
     { id: 'tx-03', projectId: 'p-demo', type: 'income', amountCents: 30000, note: '摊位加租收入', payerUserId: 'u-02', splitAmong: [], createdBy: 'u-02', createdAt: rel(-5), attachments: [] },
     { id: 'tx-04', projectId: 'p-demo', type: 'expense', amountCents: 400000, note: '场地租金（尾款）', payerUserId: 'u-demo', splitAmong: [], createdBy: 'u-02', createdAt: rel(-20), attachments: [] },
     { id: 'tx-05', projectId: 'p-demo', type: 'expense', amountCents: 100000, note: '场地押金', payerUserId: 'u-demo', splitAmong: [], createdBy: 'u-demo', createdAt: rel(-25), attachments: ['f-receipt-01'] },
-    { id: 'tx-06', projectId: 'p-demo', type: 'expense', amountCents: 50000, note: '印刷定金', payerUserId: 'u-01', splitAmong: ['u-01', 'u-04'], createdBy: 'u-01', createdAt: rel(-9), attachments: [] },
-    { id: 'tx-07', projectId: 'p-demo', type: 'expense', amountCents: 12000, note: '桌布采购', payerUserId: 'u-04', splitAmong: [], createdBy: 'u-04', createdAt: rel(-6), attachments: [] },
+    { id: 'tx-06', projectId: 'p-demo', type: 'expense', amountCents: 50000, note: '印刷定金', version: 1, payerUserId: 'u-01', splitAmong: ['u-01', 'u-04'], createdBy: 'u-01', createdAt: rel(-9), attachments: [] },
+    { id: 'tx-07', projectId: 'p-demo', type: 'expense', amountCents: 12000, note: '桌布采购', attachmentDeferred: true, payerUserId: 'u-04', splitAmong: [], createdBy: 'u-04', createdAt: rel(-6), attachments: [] },
     { id: 'tx-08', projectId: 'p-demo', type: 'expense', amountCents: 36000, note: '宣传投放（微博粉丝通）', payerUserId: 'u-03', splitAmong: ['u-03', 'u-demo'], createdBy: 'u-03', createdAt: rel(-4), attachments: [] },
     { id: 'tx-09', projectId: 'p-demo', type: 'expense', amountCents: 8000, note: 'POS 机租赁', payerUserId: 'u-04', splitAmong: [], createdBy: 'u-04', createdAt: rel(-2), attachments: [] },
   ];
@@ -822,6 +822,20 @@ export async function buildSeed(): Promise<Db> {
     }],
     todos,
     transactions: [...transactions, { id: 'tx-external', projectId: 'p-demo', type: 'expense', amountCents: 201, note: '检票用品', payerUserId: '', payerExternalMemberId: 'ext-01', splitAmong: [], createdBy: 'u-demo', createdAt: rel(-1), attachments: [] }],
+    transactionAudits: [
+      {
+        id: 'txa-demo-01',
+        projectId: 'p-demo',
+        transactionId: 'tx-06',
+        action: 'amend',
+        fromVersion: 0,
+        toVersion: 1,
+        changes: [{ field: 'amount', before: '450.00', after: '500.00' }],
+        reason: '补计印厂打样费 50 元，原账更正不重复建单',
+        operatorUserId: 'u-02',
+        createdAt: rel(-8, 2),
+      },
+    ],
     resourceTypes,
     resources,
     versions,

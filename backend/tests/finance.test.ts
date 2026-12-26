@@ -187,7 +187,12 @@ describe('finance', () => {
       .set('Authorization', `Bearer ${staff.token}`)
       .send({ amount: '80.02' });
     expect(patch.status).toBe(200);
-    expect(patch.body.transaction).toEqual({ ...original, amountCents: 8002 });
+    expect(patch.body.transaction).toEqual({
+      ...original,
+      amountCents: 8002,
+      version: original.version + 1,
+      auditCount: original.auditCount + 1,
+    });
     const list = await request(app)
       .get(`/api/projects/${projectId}/finance`)
       .set('Authorization', `Bearer ${owner.token}`);

@@ -16,6 +16,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { MAX_ITEM_CENTS, MAX_TICKET_COUNT } from '@/demo/financeKernel';
+import FinanceAttachDialog from './finance/FinanceAttachDialog';
+import FinanceAuditHistoryDrawer from './finance/FinanceAuditHistoryDrawer';
 import FinanceEntryOverlay from './finance/FinanceEntryOverlay';
 import FinanceExportDialog from './finance/FinanceExportDialog';
 import FinanceOverview from './finance/FinanceOverview';
@@ -40,6 +42,10 @@ export default function FinanceTab({ project, members, people, myPermissions }: 
   const [ticketOpen, setTicketOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [entry, setEntry] = useState<TransactionItem | 'new' | null>(null);
+  const [attachingTx, setAttachingTx] = useState<TransactionItem | null>(null);
+  const [auditTx, setAuditTx] = useState<TransactionItem | null>(null);
+  const [detaching, setDetaching] = useState<{ tx: TransactionItem; file: { id: string; filename: string } } | null>(null);
+  const [highlightTxId, setHighlightTxId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState<'ledger' | 'rules'>('ledger');
@@ -120,6 +126,23 @@ export default function FinanceTab({ project, members, people, myPermissions }: 
     }
   };
 
+  const detachAttachment = async (txId: string, fileId: string) => {
+    try {
+      await api(`${path}/${txId}/attachments/${fileId}`, { method: 'DELETE', body: { reason: '移除凭证' } });
+      toast.success('凭证已移除');
+      await load();
+    } catch (error) {
+      toast.error((error as Error).message);
+    }
+  };
+
+  const inspectSimilar = (txId: string) => {
+    setHighlightTxId(txId);
+    window.setTimeout(() => {
+      setHighlightTxId((cur) => (cur === txId ? null : cur));
+    }, 4000);
+  };
+
   const stopInactiveRule = async (personKey: string) => {
     try {
       const data = await api<FinanceRuleSetView>(path + '/rules');
@@ -156,8 +179,16 @@ export default function FinanceTab({ project, members, people, myPermissions }: 
       {summary && <FinanceOverview summary={summary} />}
       {strict && summary && <FinanceSettlement summary={summary} onDisable={(key) => void stopInactiveRule(key)} />}
       {loading && <Skeleton className="h-28 w-full" />}
-      {!loading && !err && <FinanceTransactionList transactions={transactions}
-        canEdit={(tx) => canManage || (canAdd && tx.createdBy === user?.id)} onEdit={setEntry} onDelete={setDeletingId} />}
+      {!loading && !err && <FinanceTransactionList
+        transactions={transactions}
+        canEdit={(tx) => canManage || (canAdd && tx.createdBy === user?.id)}
+        highlightTxId={highlightTxId}
+        onEdit={setEntry}
+        onDelete={setDeletingId}
+        onAttach={setAttachingTx}
+        onDetach={(tx, file) => setDetaching({ tx, file })}
+        onViewAudits={setAuditTx}
+      />}
     </>}
     {strict && rulesMounted && <div hidden={view !== 'rules'}>
       <FinanceRulesPanel key={rulesVersion} path={path} onSaved={load} />
@@ -227,8 +258,49 @@ export default function FinanceTab({ project, members, people, myPermissions }: 
 
 
     {exportOpen && <FinanceExportDialog path={path} strict={strict} people={summary?.perPerson ?? []} close={() => setExportOpen(false)} />}
-    {entry && <FinanceEntryOverlay key={entry === 'new' ? entry : entry.id} path={path} candidates={candidates}
-      userId={user?.id} tx={entry === 'new' ? undefined : entry} close={() => setEntry(null)} onSaved={load} />}
+    {entry && <FinanceEntryOverlay
+      key={entry === 'new' ? entry : `${entry.id}-${entry.version ?? 0}`}
+      path={path}
+      candidates={candidates}
+      userId={user?.id}
+      tx={entry === 'new' ? undefined : entry}
+      close={() => setEntry(null)}
+      onSaved={load}
+      onInspectSimilar={inspectSimilar}
+      onRefreshConflict={(latest) => setEntry(latest)}
+    />}
+    <FinanceAttachDialog
+      path={path}
+      tx={attachingTx}
+      onClose={() => setAttachingTx(null)}
+      onAttached={load}
+    />
+    <FinanceAuditHistoryDrawer
+      path={path}
+      tx={auditTx}
+      onClose={() => setAuditTx(null)}
+    />
+    <AlertDialog open={!!detaching} onOpenChange={(o) => !o && setDetaching(null)}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>移除这份凭证附件？</AlertDialogTitle>
+          <AlertDialogDescription>
+            将从账目中移除「{detaching?.file.filename}」并清理原文件。移除后无法重新下载，更正记录仅保留文件名元数据。
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>取消</AlertDialogCancel>
+          <AlertDialogAction
+            onClick={() => {
+              if (detaching) void detachAttachment(detaching.tx.id, detaching.file.id);
+              setDetaching(null);
+            }}
+          >
+            确认移除
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
       <AlertDialog open={!!deletingId} onOpenChange={(o) => !o && setDeletingId(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>

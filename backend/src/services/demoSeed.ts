@@ -53,6 +53,7 @@ import { Todo } from '../models/Todo';
 import { TrialSession } from '../models/TrialSession';
 import { FinanceRuleSet } from '../models/FinanceRuleSet';
 import { Transaction } from '../models/Transaction';
+import { TransactionAudit } from '../models/TransactionAudit';
 import { User } from '../models/User';
 import { WeeklyReportLog } from '../models/WeeklyReportLog';
 import { WorkModule } from '../models/WorkModule';
@@ -522,7 +523,7 @@ async function deleteDemoProject(projectId: Types.ObjectId) {
   });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const projectScoped: Model<any>[] = [
-    ExternalMember, ExternalMemberBatchReceipt, ResourceType, Todo, Transaction, FinanceRuleSet, PlatformAccount, WorkModule, Announcement,
+    ExternalMember, ExternalMemberBatchReceipt, ResourceType, Todo, Transaction, TransactionAudit, FinanceRuleSet, PlatformAccount, WorkModule, Announcement,
     AnnouncementConfirmation, Activity, Milestone, RiskInstance, DashboardPreference,
     Incident, IntakeBatch, MaterialBatch, MaterialDelivery, MaterialReceipt, PhysicalCategory, PhysicalItem, PhysicalItemLog, ProjectInvite, WeeklyReportLog,
     StageRundown, StageScreenShare, StageSignup, StageSignupImportPreview, StageSignupImportReceipt,

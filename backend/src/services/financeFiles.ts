@@ -23,7 +23,7 @@ export async function saveFinanceFiles(files: Express.Multer.File[], projectId: 
   return ids;
 }
 
-export async function removeFinanceFiles(filter: { projectId: Types.ObjectId; ownerEntityId: Types.ObjectId }) {
+export async function removeFinanceFiles(filter: { projectId: Types.ObjectId; ownerEntityId: Types.ObjectId; _id?: Types.ObjectId }) {
   const query = { ...filter, purpose: 'finance_attachment' as const };
   await File.updateMany(query, { $set: { pendingDeleteAt: new Date() } });
   await sweepFinanceFiles(query);
