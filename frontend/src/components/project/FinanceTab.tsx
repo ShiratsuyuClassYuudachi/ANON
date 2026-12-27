@@ -5,7 +5,7 @@ import { api } from '@/api/client';
 import { assignablePeople } from '@/lib/people';
 import { decimalUnits, formatCents as yuan } from '@/lib/financeMoney';
 import { useAuth } from '@/auth';
-import type { FinanceRuleSetView, FinanceSummary, Member, PersonRosterItem, ProjectDetail, TransactionItem } from '@/types';
+import type { FinanceRuleSetView, FinanceSnapshotDetail, FinanceSummary, Member, PersonRosterItem, ProjectDetail, TransactionItem } from '@/types';
 import { FormOverlay } from '@/components/FormOverlay';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -24,6 +24,8 @@ import FinanceOverview from './finance/FinanceOverview';
 import FinanceRulesPanel from './finance/FinanceRulesPanel';
 import FinanceSettlement from './finance/FinanceSettlement';
 import FinanceTransactionList from './finance/FinanceTransactionList';
+import PersonalStatementDialog from './finance/PersonalStatementDialog';
+import SnapshotDiffPanel from './finance/SnapshotDiffPanel';
 
 interface Props { project: ProjectDetail; members: Member[]; people: PersonRosterItem[]; myPermissions: string[] }
 interface TicketRow { name: string; price: string; count: string }
@@ -51,11 +53,15 @@ export default function FinanceTab({ project, members, people, myPermissions }: 
   const [view, setView] = useState<'ledger' | 'rules'>('ledger');
   const [rulesMounted, setRulesMounted] = useState(false);
   const [rulesVersion, setRulesVersion] = useState(0);
+  const [snapshotRefresh, setSnapshotRefresh] = useState(0);
+  const [activeSnapshot, setActiveSnapshot] = useState<FinanceSnapshotDetail | null>(null);
+  const [statementTarget, setStatementTarget] = useState<{ version: number; personKey: string } | null>(null);
 
   const load = useCallback(async () => {
     const data = await api<{ transactions: TransactionItem[]; summary: FinanceSummary | null }>(path);
     setTransactions(data.transactions);
     setSummary(data.summary);
+    setSnapshotRefresh((n) => n + 1);
     setErr('');
   }, [path]);
 
@@ -176,8 +182,22 @@ export default function FinanceTab({ project, members, people, myPermissions }: 
     </div>}
     {err && <p role="alert" className="rounded bg-destructive-soft p-3 text-sm text-destructive-soft-foreground">{err}</p>}
     {(!strict || view === 'ledger') && <>
-      {summary && <FinanceOverview summary={summary} />}
-      {strict && summary && <FinanceSettlement summary={summary} onDisable={(key) => void stopInactiveRule(key)} />}
+      {summary && <FinanceOverview summary={activeSnapshot ? activeSnapshot.summary : summary} />}
+      <SnapshotDiffPanel
+        path={path}
+        strict={strict}
+        refreshKey={snapshotRefresh}
+        onSelectSnapshot={setActiveSnapshot}
+        onOpenStatement={(version, personKey) => setStatementTarget({ version, personKey })}
+      />
+      {strict && (activeSnapshot ? activeSnapshot.summary : summary) && (
+        <FinanceSettlement
+          summary={activeSnapshot ? activeSnapshot.summary : summary!}
+          snapshotVersion={activeSnapshot?.version ?? null}
+          onDisable={activeSnapshot ? undefined : (key) => void stopInactiveRule(key)}
+          onOpenStatement={(version, personKey) => setStatementTarget({ version, personKey })}
+        />
+      )}
       {loading && <Skeleton className="h-28 w-full" />}
       {!loading && !err && <FinanceTransactionList
         transactions={transactions}
@@ -279,6 +299,12 @@ export default function FinanceTab({ project, members, people, myPermissions }: 
       path={path}
       tx={auditTx}
       onClose={() => setAuditTx(null)}
+    />
+    <PersonalStatementDialog
+      path={path}
+      version={statementTarget?.version ?? null}
+      personKey={statementTarget?.personKey ?? null}
+      onClose={() => setStatementTarget(null)}
     />
     <AlertDialog open={!!detaching} onOpenChange={(o) => !o && setDetaching(null)}>
       <AlertDialogContent>

@@ -3,7 +3,7 @@ import { encryptWithPassphrase } from '../crypto';
 import type { Db, DbProject, DbStage, DbUser } from './types';
 
 /** 种子结构版本：变更时递增，旧会话数据自动作废重种，防 schema 漂移 */
-export const DB_VERSION = 23;
+export const DB_VERSION = 24;
 
 // 种子数据：全部日期相对构建时刻（new Date()）计算，保证演示站任何时候打开都「正在进行中」。
 
@@ -836,6 +836,7 @@ export async function buildSeed(): Promise<Db> {
         createdAt: rel(-8, 2),
       },
     ],
+    financeSnapshots: [],
     resourceTypes,
     resources,
     versions,

@@ -1,3 +1,4 @@
+import { FileText } from 'lucide-react';
 import type { FinanceSummary } from '@/types';
 import { Button } from '@/components/ui/button';
 import { money, signed } from './FinanceOverview';
@@ -8,7 +9,17 @@ export function inactiveLabel(status: string) {
 
 const warning = 'rounded-md bg-warning-soft p-3 text-sm text-warning-soft-foreground';
 
-export default function FinanceSettlement({ summary, onDisable }: { summary: FinanceSummary; onDisable?: (personKey: string) => void }) {
+export default function FinanceSettlement({
+  summary,
+  snapshotVersion,
+  onDisable,
+  onOpenStatement,
+}: {
+  summary: FinanceSummary;
+  snapshotVersion?: number | null;
+  onDisable?: (personKey: string) => void;
+  onOpenStatement?: (version: number, personKey: string) => void;
+}) {
   if (!summary.perPerson) return null;
   const {
     perPerson, settlement = [], executablePayouts = [], unfundedPayables = [], projectRemittances = [],
@@ -48,7 +59,14 @@ export default function FinanceSettlement({ summary, onDisable }: { summary: Fin
                 ['超限回退', -p.fallbackLossCents],
               ].map(([label, cents]) => <div key={label} className="flex flex-wrap justify-between gap-x-2"><dt>{label}</dt><dd>{signed(Number(cents))}</dd></div>)}
             </dl>
-            {p.inactiveRuleActive && onDisable && <Button variant="outline" className="min-h-11" onClick={() => onDisable(p.personKey)}>停用规则</Button>}
+            <div className="flex flex-wrap gap-2 pb-1">
+              {snapshotVersion && onOpenStatement && (
+                <Button type="button" variant="outline" size="sm" className="min-h-10" onClick={() => onOpenStatement(snapshotVersion, p.personKey)}>
+                  <FileText className="size-3.5" aria-hidden="true" /> 个人对账单（第 {snapshotVersion} 版）
+                </Button>
+              )}
+              {p.inactiveRuleActive && onDisable && <Button variant="outline" className="min-h-10" onClick={() => onDisable(p.personKey)}>停用规则</Button>}
+            </div>
           </details>)}
         </div>
       </section>

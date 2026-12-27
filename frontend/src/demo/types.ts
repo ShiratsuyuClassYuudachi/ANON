@@ -114,6 +114,41 @@ export interface DbTransactionAudit {
   createdAt: string;
 }
 
+export interface DbFinanceSnapshot {
+  id: string;
+  projectId: string;
+  version: number;
+  title: string;
+  note: string;
+  ruleRevision: number;
+  ticketSummary: {
+    ticketPriceCents: number;
+    ticketCount: number;
+    ticketTypes: TicketType[];
+    ticketIncomeCents: number;
+  };
+  transactionRefs: {
+    txId: string;
+    version: number;
+    type: 'income' | 'expense';
+    amountCents: number;
+    note: string;
+    payerKey: string;
+    createdAt: string;
+    allocation?: { mode: AllocationMode; entries: { key: string; weightUnits?: number; amountCents?: number }[] } | null;
+  }[];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  summary: any;
+  warnings: {
+    fundingGapCents: number;
+    unallocatedCents: number;
+    inactiveActiveCount: number;
+    lossFallbackTriggered: boolean;
+  };
+  createdBy: string;
+  createdAt: string;
+}
+
 export interface DbResourceType {
   id: string;
   projectId: string;
@@ -805,6 +840,7 @@ export interface Db {
   todos: DbTodo[];
   transactions: DbTransaction[];
   transactionAudits?: DbTransactionAudit[];
+  financeSnapshots?: DbFinanceSnapshot[];
   financeRules: Record<string, RuleState>;
   resourceTypes: DbResourceType[];
   resources: DbResource[];

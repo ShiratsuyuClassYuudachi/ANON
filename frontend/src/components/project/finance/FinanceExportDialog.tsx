@@ -38,20 +38,25 @@ export default function FinanceExportDialog({ path, strict, people, close }:
       setBusy(false);
     }
   };
-  return <FormOverlay open onOpenChange={(open) => { if (!open && !busy) close(); }} title="导出 CSV">
-    {strict && <div className="grid gap-3">
-      <label className="grid gap-1 text-sm font-medium">导出内容
-        <select className="min-h-11 rounded-md border bg-background px-2" value={scope} onChange={(e) => setScope(e.target.value)}>
-          <option value="transactions">收支明细</option><option value="settlement">按人结算明细</option>
-        </select>
-      </label>
-      <label className="grid gap-1 text-sm font-medium">相关人员
-        <select className="min-h-11 rounded-md border bg-background px-2" value={personKey} onChange={(e) => setPersonKey(e.target.value)}>
-          <option value="">全部人员</option>
-          {people.map((p) => <option key={p.personKey} value={p.personKey}>{p.name}</option>)}
-        </select>
-      </label>
-    </div>}
-    <Button className="min-h-11 w-full" disabled={busy} onClick={() => void download()}>{busy ? '导出中…' : '下载 CSV'}</Button>
+  return <FormOverlay open onOpenChange={(open) => { if (!open && !busy) close(); }} title="导出财务内部 CSV">
+    <div className="space-y-3">
+      <p className="rounded-md bg-warning-soft/60 p-2.5 text-xs text-warning-soft-foreground">
+        <strong>财务内部总表</strong>：按人结算表末尾仍含项目公款池与资金缺口汇总，仅供财务核对，请勿直接转发给个人。如需给成员私发，请在「结算版本快照」打开该成员的<strong>脱敏个人对账单</strong>。
+      </p>
+      {strict && <div className="grid gap-3">
+        <label className="grid gap-1 text-sm font-medium">导出内容
+          <select className="min-h-11 rounded-md border bg-background px-2" value={scope} onChange={(e) => setScope(e.target.value)}>
+            <option value="transactions">收支明细（内部）</option><option value="settlement">按人结算明细（含公款汇总）</option>
+          </select>
+        </label>
+        <label className="grid gap-1 text-sm font-medium">相关人员
+          <select className="min-h-11 rounded-md border bg-background px-2" value={personKey} onChange={(e) => setPersonKey(e.target.value)}>
+            <option value="">全部人员</option>
+            {people.map((p) => <option key={p.personKey} value={p.personKey}>{p.name}</option>)}
+          </select>
+        </label>
+      </div>}
+      <Button className="min-h-11 w-full" disabled={busy} onClick={() => void download()}>{busy ? '导出中…' : '下载内部 CSV'}</Button>
+    </div>
   </FormOverlay>;
 }
