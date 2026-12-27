@@ -112,6 +112,108 @@ export interface SimilarTransactionItem {
   createdAt: string;
   attachmentCount: number;
 }
+export interface SnapshotWarnings {
+  fundingGapCents: number;
+  unallocatedCents: number;
+  inactiveActiveCount: number;
+  lossFallbackTriggered: boolean;
+}
+export interface FinanceSnapshotMeta {
+  id: string;
+  version: number;
+  title: string;
+  note: string;
+  ruleRevision: number;
+  transactionCount: number;
+  incomeCents: number;
+  ticketIncomeCents: number;
+  expenseCents: number;
+  profitCents: number;
+  warnings: SnapshotWarnings;
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+}
+export interface FinanceSnapshotDetail {
+  id: string;
+  version: number;
+  title: string;
+  note: string;
+  ruleRevision: number;
+  transactionCount: number;
+  summary: FinanceSummary;
+  warnings: SnapshotWarnings;
+  createdBy?: string;
+  createdByName?: string;
+  createdAt: string;
+}
+export interface SnapshotDirtyState {
+  isDirty: boolean;
+  latestVersion: number | null;
+  changedTxCount: number;
+  ruleChanged: boolean;
+  ticketChanged: boolean;
+  reasons: string[];
+}
+export interface SnapshotPrecheck {
+  canSave: boolean;
+  conflictCount: number;
+  fundingGapCents: number;
+  unallocatedCents: number;
+  inactiveActiveCount: number;
+  lossFallbackTriggered: boolean;
+  ruleRevision: number;
+  transactionCount: number;
+}
+export interface SnapshotPersonDiff {
+  personKey: string;
+  name: string;
+  status: string;
+  beforeNetCents: number;
+  afterNetCents: number;
+  deltaCents: number;
+  changes: string[];
+}
+export interface SnapshotDiff {
+  fromVersion: number;
+  toVersion: number;
+  incomeDeltaCents: number;
+  expenseDeltaCents: number;
+  profitDeltaCents: number;
+  personDiffs: SnapshotPersonDiff[];
+}
+export interface PersonalStatement {
+  projectName: string;
+  snapshotVersion: number;
+  snapshotTitle: string;
+  snapshotCreatedAt: string;
+  person: {
+    personKey: string;
+    kind: 'user' | 'external';
+    id: string;
+    name: string;
+    status: 'bound' | 'unbound' | 'archived' | 'left';
+  };
+  advances: { txId: string; date: string; amountCents: number; note: string }[];
+  collections: { txId: string; date: string; amountCents: number; note: string }[];
+  specifiedSplits: { txId: string; date: string; mode: 'equal' | 'weighted' | 'amount'; ownShareCents: number; note: string }[];
+  breakdown: {
+    advanceCents: number;
+    collectedCents: number;
+    specifiedSplitCents: number;
+    subsidyCents: number;
+    profitShareCents: number;
+    normalLossCents: number;
+    fallbackLossCents: number;
+    netCents: number;
+  };
+  transfers: {
+    direction: 'receive' | 'pay';
+    channel: 'member_transfer' | 'pool_payout' | 'pool_remittance' | 'unfunded_payable';
+    counterpartyLabel: string;
+    amountCents: number;
+  }[];
+}
 export interface TicketType { name: string; priceCents: number; count: number; }
 type SettlementResult = ReturnType<typeof computeFinanceSummary>;
 export type FinanceSummary = Partial<SettlementResult> & Pick<SettlementResult, 'incomeCents' | 'expenseCents' | 'profitCents'> & {

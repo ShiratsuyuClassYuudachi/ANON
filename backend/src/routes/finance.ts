@@ -1,15 +1,29 @@
 import { unlink } from 'node:fs/promises';
 import { Router, type Request } from 'express';
 import { Error as MongooseError, Types } from 'mongoose';
-import { authRequired } from '../middleware/auth';
+import { authRequired, rejectApiKey } from '../middleware/auth';
 import { loadMembership, requirePermission } from '../middleware/projectAccess';
 import { upload } from '../middleware/upload';
 import { File } from '../models/File';
+import { FinanceSnapshot } from '../models/FinanceSnapshot';
 import { Transaction, type PersonRef, type TransactionAllocation, type TransactionDoc } from '../models/Transaction';
 import { TransactionAudit } from '../models/TransactionAudit';
 import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { logActivity } from '../services/activity';
 import { buildSummary, ledgerEntry, ticketIncome } from '../services/finance';
+import {
+  buildSnapshotPrecheck,
+  computeSnapshotDirtyState,
+  createFinanceSnapshot,
+  diffSnapshots,
+  serializeSnapshotsMeta,
+} from '../services/financeSnapshots';
+import {
+  buildPersonalStatement,
+  normalizePersonKey,
+  personalStatementCsv,
+  personalStatementText,
+} from '../services/financeStatement';
 import {
   captureTransactionSnapshot,
   countTransactionAudits,
@@ -388,6 +402,167 @@ financeRouter.get('/export', ...requirePermission('finance:manage'), ah(async (r
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="finance-${scope}-${ref?.id ?? project._id}.csv"`);
   res.send(csv);
+}));
+
+// --- F2: 结算快照与脱敏个人对账单（必须注册在 /:txId 之前） ---
+
+financeRouter.get('/snapshots', ah(async (req, res) => {
+  const project = req.project!;
+  const allSnapshots = await FinanceSnapshot.find({ projectId: project._id }).sort({ version: -1 }).lean();
+
+  if (strictFinance(req)) {
+    const transactions = await Transaction.find({ projectId: project._id }).sort({ createdAt: -1, _id: -1 });
+    const { view, directory } = await financeContext(project._id, transactions);
+    const summary = buildSummary(project, transactions, view.rules, directory.resolve);
+    const latest = allSnapshots[0] ?? null;
+    const dirtyState = computeSnapshotDirtyState(
+      transactions,
+      view.revision,
+      {
+        ticketPriceCents: summary.ticketPriceCents,
+        ticketCount: summary.ticketCount,
+        ticketTypes: summary.ticketTypes,
+        ticketIncomeCents: summary.ticketIncomeCents,
+      },
+      latest,
+    );
+    const precheck = buildSnapshotPrecheck(view, summary, transactions.length);
+    const snapshots = await serializeSnapshotsMeta(allSnapshots);
+    res.json({
+      strict: true,
+      snapshots,
+      latestSnapshot: latest ? {
+        id: String(latest._id),
+        version: latest.version,
+        title: latest.title,
+        note: latest.note,
+        ruleRevision: latest.ruleRevision,
+        warnings: latest.warnings,
+        summary: latest.summary,
+        transactionCount: latest.transactionRefs.length,
+        createdAt: latest.createdAt,
+      } : null,
+      dirtyState,
+      precheck,
+    });
+    return;
+  }
+
+  // 非严格财务成员：严格白名单，仅返回本人出现在快照中的版本与本人净额，严禁泄露他人和公款汇总
+  const myKey = 'u:' + req.userId!;
+  const mySnapshots = allSnapshots.flatMap((s) => {
+    const me = s.summary?.perPerson?.find((p) => p.personKey === myKey);
+    if (!me) return [];
+    return [{
+      version: s.version,
+      title: s.title,
+      createdAt: s.createdAt,
+      myNetCents: me.netCents,
+    }];
+  });
+  res.json({ strict: false, myPersonKey: myKey, snapshots: mySnapshots });
+}));
+
+financeRouter.post('/snapshots', rejectApiKey, requireStrictFinance, ah(async (req, res) => {
+  const project = req.project!;
+  const transactions = await Transaction.find({ projectId: project._id }).sort({ createdAt: 1, _id: 1 });
+  const { view, directory } = await financeContext(project._id, transactions);
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const expectedRuleRevision = body.expectedRuleRevision !== undefined ? Number(body.expectedRuleRevision) : undefined;
+  const doc = await createFinanceSnapshot({
+    project,
+    transactions,
+    directory,
+    view,
+    userId: req.user!._id,
+    title: typeof body.title === 'string' ? body.title : undefined,
+    note: typeof body.note === 'string' ? body.note : undefined,
+    expectedRuleRevision,
+  });
+  logActivity({
+    projectId: project._id,
+    actorId: req.userId!,
+    type: 'finance:snapshot',
+    message: `${req.user!.name}保存了第 ${doc.version} 版结算快照「${doc.title}」`,
+    sourceType: 'finance',
+    permissionGate: 'finance:manage',
+  });
+  res.status(201).json({
+    snapshot: {
+      id: String(doc._id),
+      version: doc.version,
+      title: doc.title,
+      note: doc.note,
+      ruleRevision: doc.ruleRevision,
+      ticketSummary: doc.ticketSummary,
+      transactionCount: doc.transactionRefs.length,
+      summary: doc.summary,
+      warnings: doc.warnings,
+      createdBy: String(doc.createdBy),
+      createdByName: req.user!.name,
+      createdAt: doc.createdAt,
+    },
+  });
+}));
+
+financeRouter.get('/snapshots/:ver', requireStrictFinance, ah(async (req, res) => {
+  const ver = Number(req.params.ver);
+  if (!Number.isInteger(ver) || ver < 1) throw new AppError(400, 'bad_request', '结算版本号无效');
+  const snap = await FinanceSnapshot.findOne({ projectId: req.project!._id, version: ver }).lean();
+  if (!snap) throw new AppError(404, 'not_found', '结算快照不存在');
+  const prev = ver > 1
+    ? await FinanceSnapshot.findOne({ projectId: req.project!._id, version: ver - 1 }).lean()
+    : null;
+  const creator = await User.findOne({ ...ACTIVE_USER_FILTER, _id: snap.createdBy }).select('name').lean();
+  res.json({
+    snapshot: {
+      id: String(snap._id),
+      version: snap.version,
+      title: snap.title,
+      note: snap.note,
+      ruleRevision: snap.ruleRevision,
+      ticketSummary: snap.ticketSummary,
+      transactionCount: snap.transactionRefs.length,
+      summary: snap.summary,
+      warnings: snap.warnings,
+      createdBy: String(snap.createdBy),
+      createdByName: creator?.name ?? '未知',
+      createdAt: snap.createdAt,
+    },
+    diffFromPrevious: prev ? diffSnapshots(prev, snap) : null,
+  });
+}));
+
+financeRouter.get('/snapshots/:ver/statements/:personKey', ah(async (req, res) => {
+  const ver = Number(req.params.ver);
+  if (!Number.isInteger(ver) || ver < 1) throw new AppError(400, 'bad_request', '结算版本号无效');
+  const targetKey = normalizePersonKey(req.params.personKey);
+  const myKey = 'u:' + req.userId!;
+  if (!strictFinance(req) && targetKey !== myKey) {
+    throw new AppError(403, 'forbidden', '仅可查看本人对账单');
+  }
+  const snap = await FinanceSnapshot.findOne({ projectId: req.project!._id, version: ver }).lean();
+  if (!snap) throw new AppError(404, 'not_found', '结算快照不存在');
+  const statement = buildPersonalStatement({
+    projectName: req.project!.name,
+    snapshot: snap,
+    personKey: targetKey,
+  });
+  if (!statement) throw new AppError(404, 'not_found', '该人员不在该版结算快照中');
+  const format = String(req.query.format ?? 'json');
+  if (format === 'text') {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.send(personalStatementText(statement));
+    return;
+  }
+  if (format === 'csv') {
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="statement-v${ver}-${statement.person.id}.csv"`);
+    res.send(personalStatementCsv(statement));
+    return;
+  }
+  if (format !== 'json') throw new AppError(400, 'bad_request', '导出格式无效，仅支持 json / text / csv');
+  res.json({ statement });
 }));
 
 async function editableTransaction(req: Request) {
