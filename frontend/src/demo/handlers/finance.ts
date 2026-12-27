@@ -5,7 +5,107 @@ import { settlementCsv, transactionsCsv } from '../financeCsv';
 import { assertAssignable, financeAllocation, financeEntries, financePayer, keyOf, parseRef, resolveFinancePerson, viewPerson } from '../people';
 import type { PersonRef } from '../../types';
 import { def, type Route } from '../router';
-import type { Ctx, Db, DbFinanceSnapshot, DbProject, DbTransaction, DbTransactionAudit } from '../types';
+import type { Ctx, Db, DbFinanceSnapshot, DbFinanceTransfer, DbProject, DbTransaction, DbTransactionAudit } from '../types';
+
+function ensureTransfers(db: Db): DbFinanceTransfer[] {
+  if (!db.financeTransfers) db.financeTransfers = [];
+  return db.financeTransfers;
+}
+
+function demoPartyKey(db: Db, projectId: string, party: DbFinanceTransfer['fromParty']): string {
+  if (party.kind === 'pool') return 'pool';
+  return keyOf(resolveFinancePerson(db, projectId, { kind: party.kind, id: party.id! }));
+}
+
+function serializeDemoTransfer(db: Db, tr: DbFinanceTransfer) {
+  const viewParty = (p: DbFinanceTransfer['fromParty']) => {
+    if (p.kind === 'pool') return { kind: 'pool' as const, id: null, personKey: 'pool', name: '项目公款池' };
+    const ref: PersonRef = { kind: p.kind, id: p.id! };
+    const v = viewPerson(db, tr.projectId, ref);
+    return { kind: p.kind, id: p.id!, personKey: keyOf(resolveFinancePerson(db, tr.projectId, ref)), name: v.name };
+  };
+  return {
+    id: tr.id, clientOpId: tr.clientOpId, snapshotVersion: tr.snapshotVersion,
+    fromParty: viewParty(tr.fromParty), toParty: viewParty(tr.toParty),
+    amountCents: tr.amountCents, transferredAt: tr.transferredAt, note: tr.note,
+    attachments: tr.attachmentFileIds.flatMap((id) => (db.files[id] ? [{ id, filename: db.files[id].filename }] : [])),
+    status: tr.status,
+    confirmedBy: tr.confirmedBy ?? null, confirmedByName: tr.confirmedBy ? nameOf(db, tr.confirmedBy) : null,
+    confirmedAt: tr.confirmedAt ?? null, confirmMode: tr.confirmMode ?? null, confirmSourceNote: tr.confirmSourceNote ?? '',
+    disputeReason: tr.disputeReason ?? '', disputedByName: tr.disputedBy ? nameOf(db, tr.disputedBy) : null, disputedAt: tr.disputedAt ?? null,
+    reversalReason: tr.reversalReason ?? '', reversedByName: tr.reversedBy ? nameOf(db, tr.reversedBy) : null, reversedAt: tr.reversedAt ?? null,
+    createdBy: tr.createdBy, createdByName: nameOf(db, tr.createdBy), createdAt: tr.createdAt,
+  };
+}
+
+function demoReconciliation(db: Db, project: DbProject, summary: ReturnType<typeof computeFinanceSummary>, transfers: DbFinanceTransfer[], hasConflicts: boolean) {
+  const active = new Set(['paid_pending_confirm', 'confirmed']);
+  const stats = new Map<string, { inCents: bigint; outCents: bigint; pIn: bigint; pOut: bigint; dCnt: number; dAmt: bigint }>();
+  const touch = (k: string) => {
+    let s = stats.get(k);
+    if (!s) { s = { inCents: 0n, outCents: 0n, pIn: 0n, pOut: 0n, dCnt: 0, dAmt: 0n }; stats.set(k, s); }
+    return s;
+  };
+  let poolIn = 0n; let poolOut = 0n;
+  for (const tr of transfers) {
+    const fk = demoPartyKey(db, project.id, tr.fromParty);
+    const tk = demoPartyKey(db, project.id, tr.toParty);
+    const amt = BigInt(tr.amountCents);
+    if (active.has(tr.status)) {
+      if (fk === 'pool') poolOut += amt; else { const s = touch(fk); s.outCents += amt; if (tr.status === 'paid_pending_confirm') s.pOut += amt; }
+      if (tk === 'pool') poolIn += amt; else { const s = touch(tk); s.inCents += amt; if (tr.status === 'paid_pending_confirm') s.pIn += amt; }
+    } else if (tr.status === 'disputed') {
+      if (fk !== 'pool') { const s = touch(fk); s.dCnt++; s.dAmt += amt; }
+      if (tk !== 'pool') { const s = touch(tk); s.dCnt++; s.dAmt += amt; }
+    }
+  }
+  const perPerson = summary.perPerson.map((p) => {
+    const s = stats.get(p.personKey) ?? { inCents: 0n, outCents: 0n, pIn: 0n, pOut: 0n, dCnt: 0, dAmt: 0n };
+    const rem = Number(BigInt(p.netCents) - s.inCents + s.outCents);
+    const overpaid = (p.netCents < 0 && rem > 0) || (p.netCents > 0 && rem < 0) || (p.netCents === 0 && rem !== 0);
+    const reasons: string[] = [];
+    if (overpaid) reasons.push('存在超付或方向反转，请财务人工核对');
+    if (s.dCnt > 0) reasons.push(`有 ${s.dCnt} 笔争议中转款`);
+    if (hasConflicts) reasons.push('存在未裁决人员绑定规则冲突');
+    return {
+      personKey: p.personKey, kind: p.kind, id: p.id, name: p.name, status: p.status,
+      netCents: p.netCents, receivedCents: Number(s.inCents), paidOutCents: Number(s.outCents),
+      pendingConfirmInCents: Number(s.pIn), pendingConfirmOutCents: Number(s.pOut),
+      disputedCount: s.dCnt, disputedCents: Number(s.dAmt), remainingNetCents: rem,
+      needsReview: reasons.length > 0, reviewReason: reasons.join('；'),
+    };
+  });
+  const remPool = BigInt(summary.availablePoolCashCents) + poolIn - poolOut;
+  const debtors = perPerson.filter((p) => !p.needsReview && p.remainingNetCents < 0).map((p) => ({ personKey: p.personKey, name: p.name, rem: BigInt(-p.remainingNetCents) }));
+  const creditors = perPerson.filter((p) => !p.needsReview && p.remainingNetCents > 0).map((p) => ({ personKey: p.personKey, name: p.name, rem: BigInt(p.remainingNetCents) }));
+  const remainingSettlement: { from: { personKey: string; name: string }; to: { personKey: string; name: string }; amountCents: number }[] = [];
+  let di = 0; let ci = 0;
+  while (di < debtors.length && ci < creditors.length) {
+    const pay = debtors[di].rem < creditors[ci].rem ? debtors[di].rem : creditors[ci].rem;
+    if (pay > 0n) {
+      remainingSettlement.push({ from: { personKey: debtors[di].personKey, name: debtors[di].name }, to: { personKey: creditors[ci].personKey, name: creditors[ci].name }, amountCents: Number(pay) });
+      debtors[di].rem -= pay; creditors[ci].rem -= pay;
+    }
+    if (debtors[di].rem === 0n) di++;
+    if (creditors[ci].rem === 0n) ci++;
+  }
+  let poolAvail = remPool > 0n ? remPool : 0n;
+  const remainingProjectRemittances = debtors.filter((d) => d.rem > 0n).map((d) => { poolAvail += d.rem; return { person: { personKey: d.personKey, name: d.name }, amountCents: Number(d.rem) }; });
+  const remainingExecutablePayouts: { person: { personKey: string; name: string }; amountCents: number }[] = [];
+  const remainingUnfundedPayables: { person: { personKey: string; name: string }; amountCents: number }[] = [];
+  for (const c of creditors) {
+    if (c.rem <= 0n) continue;
+    const pay = poolAvail >= c.rem ? c.rem : poolAvail;
+    if (pay > 0n) { remainingExecutablePayouts.push({ person: { personKey: c.personKey, name: c.name }, amountCents: Number(pay) }); poolAvail -= pay; }
+    if (c.rem > pay) remainingUnfundedPayables.push({ person: { personKey: c.personKey, name: c.name }, amountCents: Number(c.rem - pay) });
+  }
+  return {
+    availablePoolCashCents: summary.availablePoolCashCents, remainingPoolCashCents: Number(remPool),
+    poolRemittedInCents: Number(poolIn), poolPaidOutCents: Number(poolOut), perPerson,
+    remainingSettlement, remainingExecutablePayouts, remainingUnfundedPayables, remainingProjectRemittances,
+    needsReviewCount: perPerson.filter((p) => p.needsReview).length,
+  };
+}
 
 function ensureSnapshots(db: Db): DbFinanceSnapshot[] {
   if (!db.financeSnapshots) db.financeSnapshots = [];
@@ -672,6 +772,98 @@ export const financeRoutes: Route[] = [
     if (fmt === 'text') return new Response(demoStatementText(statement), { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     if (fmt === 'csv') return new Response(demoStatementCsv(statement), { headers: { 'Content-Type': 'text/csv; charset=utf-8' } });
     return json({ statement });
+  }),
+
+  // --- F3: 实付转款登记、收讫、争议、冲销与剩余差额 ---
+  def('GET', '/api/projects/:pid/finance/transfers', async (ctx) => {
+    const { db } = ctx;
+    const { project, strict } = flags(ctx);
+    const { txs, view } = ruleContext(db, project);
+    const summary = summarize(db, project, txs, view.rules);
+    const all = ensureTransfers(db).filter((t) => t.projectId === project.id).sort((a, b) => b.transferredAt.localeCompare(a.transferredAt));
+    const rec = demoReconciliation(db, project, summary, all, view.conflicts.length > 0);
+    if (strict) return json({ strict: true, transfers: all.map((t) => serializeDemoTransfer(db, t)), reconciliation: rec });
+    const myKey = 'u:' + db.currentUserId;
+    const mine = all.filter((t) => demoPartyKey(db, project.id, t.fromParty) === myKey || demoPartyKey(db, project.id, t.toParty) === myKey);
+    return json({ strict: false, myPersonKey: myKey, transfers: mine.map((t) => serializeDemoTransfer(db, t)), myReconciliation: rec.perPerson.find((p) => p.personKey === myKey) ?? null });
+  }),
+
+  def('POST', '/api/projects/:pid/finance/transfers', async (ctx) => {
+    const { db } = ctx;
+    const { project, strict } = flags(ctx);
+    if (!strict || ctx.authorization.startsWith('Bearer anonk_')) return err(403, 'forbidden', '没有财务管理权限');
+    const fd = form(ctx);
+    const body = ctx.body instanceof FormData ? Object.fromEntries(fd.entries()) : bodyObj(ctx);
+    const clientOpId = typeof body.clientOpId === 'string' && body.clientOpId.trim() ? body.clientOpId.trim() : `tr-${uid()}`;
+    const list = ensureTransfers(db);
+    const dup = list.find((t) => t.projectId === project.id && t.clientOpId === clientOpId);
+    if (dup) return json({ deduplicated: true, transfer: serializeDemoTransfer(db, dup) });
+    const fromParty = (typeof body.fromParty === 'string' ? parseJson(body.fromParty) : body.fromParty) as DbFinanceTransfer['fromParty'];
+    const toParty = (typeof body.toParty === 'string' ? parseJson(body.toParty) : body.toParty) as DbFinanceTransfer['toParty'];
+    if (!fromParty || !toParty) return badRequest('转款参与方必填');
+    const amountCents = parseAmount(body.amount);
+    const attachmentFileIds: string[] = [];
+    for (const file of formFiles(fd)) {
+      const id = await storeUpload(db, file);
+      attachmentFileIds.push(id);
+    }
+    const tr: DbFinanceTransfer = {
+      id: uid(), projectId: project.id, clientOpId,
+      snapshotVersion: body.snapshotVersion ? Number(body.snapshotVersion) : null,
+      fromParty, toParty, amountCents,
+      transferredAt: typeof body.transferredAt === 'string' ? body.transferredAt : nowIso(),
+      note: typeof body.note === 'string' ? body.note.trim().slice(0, 500) : '',
+      attachmentFileIds, status: 'paid_pending_confirm',
+      createdBy: currentUser(db).id, createdAt: nowIso(),
+    };
+    list.push(tr);
+    return json({ deduplicated: false, transfer: serializeDemoTransfer(db, tr) }, 201);
+  }),
+
+  def('POST', '/api/projects/:pid/finance/transfers/:tid/confirm', async (ctx) => {
+    const { db } = ctx;
+    const { project, strict } = flags(ctx);
+    const tr = ensureTransfers(db).find((t) => t.id === ctx.params.tid && t.projectId === project.id);
+    if (!tr) return notFound('转款记录不存在');
+    const myKey = 'u:' + db.currentUserId;
+    const isSelf = demoPartyKey(db, project.id, tr.toParty) === myKey;
+    if (!strict && !isSelf) return err(403, 'forbidden', '仅收款人本人或财务管理者可确认收讫');
+    if (tr.status === 'reversed') return err(409, 'invalid_transfer_state', '已冲销的转款无法确认收讫');
+    if (tr.status === 'confirmed') return json({ deduplicated: true, transfer: serializeDemoTransfer(db, tr) });
+    const b = bodyObj(ctx);
+    const mode: 'self' | 'proxy' = isSelf && b.mode !== 'proxy' ? 'self' : (tr.toParty.kind === 'pool' && strict ? 'self' : 'proxy');
+    const sourceNote = typeof b.sourceNote === 'string' ? b.sourceNote.trim().slice(0, 300) : '';
+    if (mode === 'proxy' && !sourceNote) return err(400, 'source_note_required', '财务代记收讫时须填写确认来源');
+    tr.status = 'confirmed'; tr.confirmedBy = currentUser(db).id; tr.confirmedAt = nowIso(); tr.confirmMode = mode; tr.confirmSourceNote = sourceNote; tr.disputeReason = '';
+    return json({ deduplicated: false, transfer: serializeDemoTransfer(db, tr) });
+  }),
+
+  def('POST', '/api/projects/:pid/finance/transfers/:tid/dispute', async (ctx) => {
+    const { db } = ctx;
+    const { project, strict } = flags(ctx);
+    const tr = ensureTransfers(db).find((t) => t.id === ctx.params.tid && t.projectId === project.id);
+    if (!tr) return notFound('转款记录不存在');
+    const myKey = 'u:' + db.currentUserId;
+    const isPart = demoPartyKey(db, project.id, tr.fromParty) === myKey || demoPartyKey(db, project.id, tr.toParty) === myKey;
+    if (!strict && !isPart) return err(403, 'forbidden', '仅转款双方本人或财务管理者可提出异议');
+    if (tr.status === 'reversed') return err(409, 'invalid_transfer_state', '已冲销的转款无法提出异议');
+    const reason = typeof bodyObj(ctx).reason === 'string' ? String(bodyObj(ctx).reason).trim().slice(0, 500) : '';
+    if (!reason) return err(400, 'reason_required', '请填写异议说明');
+    tr.status = 'disputed'; tr.disputeReason = reason; tr.disputedBy = currentUser(db).id; tr.disputedAt = nowIso();
+    return json({ transfer: serializeDemoTransfer(db, tr) });
+  }),
+
+  def('POST', '/api/projects/:pid/finance/transfers/:tid/reverse', async (ctx) => {
+    const { db } = ctx;
+    const { project, strict } = flags(ctx);
+    if (!strict) return err(403, 'forbidden', '没有财务管理权限');
+    const tr = ensureTransfers(db).find((t) => t.id === ctx.params.tid && t.projectId === project.id);
+    if (!tr) return notFound('转款记录不存在');
+    if (tr.status === 'reversed') return json({ deduplicated: true, transfer: serializeDemoTransfer(db, tr) });
+    const reason = typeof bodyObj(ctx).reason === 'string' ? String(bodyObj(ctx).reason).trim().slice(0, 500) : '';
+    if (!reason) return err(400, 'reason_required', '冲销转款须填写冲销原因');
+    tr.status = 'reversed'; tr.reversalReason = reason; tr.reversedBy = currentUser(db).id; tr.reversedAt = nowIso();
+    return json({ deduplicated: false, transfer: serializeDemoTransfer(db, tr) });
   }),
 
   def('GET', '/api/projects/:pid/finance/:txId/audits', async (ctx) => {

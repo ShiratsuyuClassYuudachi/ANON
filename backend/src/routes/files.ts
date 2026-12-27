@@ -13,6 +13,7 @@ import { StageAuditionMedia } from '../models/StageAuditionMedia';
 import { StageDeliverable } from '../models/StageDeliverable';
 import { StageRundown } from '../models/StageRundown';
 import { StageSignup } from '../models/StageSignup';
+import { canDownloadTransferFile } from '../services/financeTransfers';
 import { canSeeMaterialResource, indexMaterialCategories } from '../services/materialVisibility';
 import { persistUploads, sendStoredFile } from '../services/storage';
 import { ah } from '../utils/async';
@@ -53,6 +54,27 @@ filesRouter.get(
       if ((!member && !req.user!.isSuperAdmin) || !transaction || (!manager && String(transaction.createdBy) !== req.userId)) {
         throw new AppError(403, 'forbidden', '没有权限访问该凭证');
       }
+      await sendStoredFile(res, doc.path, doc.filename);
+      return;
+    }
+    if (doc.purpose === 'finance_transfer') {
+      const member = doc.projectId
+        ? await Membership.findOne({ projectId: doc.projectId, userId: req.userId, ...ACTIVE_MEMBERSHIP_FILTER }).lean()
+        : null;
+      const project = member ? await Project.findById(doc.projectId).lean() : null;
+      const manager = req.user!.isSuperAdmin || !!project?.roles.find((r) => r.name === member?.roleName)?.permissions.includes('finance:manage');
+      if (!member && !req.user!.isSuperAdmin) {
+        throw new AppError(403, 'forbidden', '没有权限访问该转款凭证');
+      }
+      const allowed = await canDownloadTransferFile(
+        doc._id,
+        doc.projectId,
+        doc.ownerEntityId,
+        req.userId!,
+        Boolean(req.user!.isSuperAdmin),
+        manager,
+      );
+      if (!allowed) throw new AppError(403, 'forbidden', '没有权限访问该转款凭证');
       await sendStoredFile(res, doc.path, doc.filename);
       return;
     }
