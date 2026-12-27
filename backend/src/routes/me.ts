@@ -4,6 +4,11 @@ import { TrialSession } from '../models/TrialSession';
 import { publicUser, User } from '../models/User';
 import { createBindCode } from '../services/qqbot';
 import { qqConfigured } from '../services/qqApi';
+import {
+  buildMyPendingActions,
+  type PendingBucket,
+  type PendingModuleKey,
+} from '../services/meInbox';
 import { ah } from '../utils/async';
 import { AppError } from '../utils/errors';
 
@@ -71,5 +76,38 @@ meRouter.delete(
   ah(async (req, res) => {
     await User.updateOne({ _id: req.userId }, { $unset: { qqOpenId: 1 } });
     res.json({ qqBound: false });
+  }),
+);
+
+// ---- R1: 跨活动「今天待我处理」工作台 ----
+
+const VALID_BUCKETS = new Set<PendingBucket>(['overdue_soon', 'confirm_me', 'waiting_others']);
+const VALID_MODULES = new Set<PendingModuleKey>([
+  'todos', 'work', 'stage_signups', 'stage_deliverables', 'stage_acks',
+  'intake_batches', 'materials_delivery', 'finance_transfers',
+]);
+
+meRouter.get(
+  '/pending-actions',
+  ah(async (req, res) => {
+    const projectIdFilter = typeof req.query.projectId === 'string' && req.query.projectId.trim()
+      ? req.query.projectId.trim()
+      : undefined;
+    const rawBucket = typeof req.query.bucket === 'string' ? req.query.bucket.trim() : '';
+    const bucketFilter = rawBucket && VALID_BUCKETS.has(rawBucket as PendingBucket)
+      ? (rawBucket as PendingBucket)
+      : undefined;
+    const rawModule = typeof req.query.module === 'string' ? req.query.module.trim() : '';
+    const moduleFilter = rawModule && VALID_MODULES.has(rawModule as PendingModuleKey)
+      ? (rawModule as PendingModuleKey)
+      : undefined;
+    const result = await buildMyPendingActions({
+      userId: req.userId!,
+      isSuperAdmin: Boolean(req.user!.isSuperAdmin),
+      projectIdFilter,
+      bucketFilter,
+      moduleFilter,
+    });
+    res.json(result);
   }),
 );

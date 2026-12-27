@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { FormOverlay } from '@/components/FormOverlay';
+import MePendingInbox from '@/components/MePendingInbox';
 
 const HEALTH: Record<HealthStatus, { label: string; variant: 'success-soft' | 'warning-soft' | 'destructive' }> = {
   normal: { label: '正常', variant: 'success-soft' },
@@ -92,6 +93,8 @@ export default function Projects() {
           ))}
         </dl>
       </section>
+
+      <MePendingInbox />
 
       {projects !== null && projects.length > 0 && !loadFailed && (
         <div className="flex flex-wrap items-center justify-between gap-3">

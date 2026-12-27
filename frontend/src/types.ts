@@ -281,6 +281,49 @@ export interface TransferReconciliation {
   remainingProjectRemittances: { person: { personKey: string; name: string }; amountCents: number }[];
   needsReviewCount: number;
 }
+
+export type PendingBucket = 'overdue_soon' | 'confirm_me' | 'waiting_others';
+export type PendingModuleKey =
+  | 'todos'
+  | 'work'
+  | 'stage_signups'
+  | 'stage_deliverables'
+  | 'stage_acks'
+  | 'intake_batches'
+  | 'materials_delivery'
+  | 'finance_transfers';
+
+export interface PendingActionItem {
+  id: string;
+  projectId: string;
+  projectName: string;
+  timezone: string;
+  module: PendingModuleKey;
+  bucket: PendingBucket;
+  sourceType: string;
+  sourceId: string;
+  title: string;
+  detail: string;
+  actionLabel: string;
+  href: string;
+  dueAt: string | null;
+  isOverdue: boolean;
+  subCount: number;
+}
+
+export interface PendingProjectGroup {
+  projectId: string;
+  projectName: string;
+  timezone: string;
+  counts: { total: number; overdue_soon: number; confirm_me: number; waiting_others: number };
+  items: PendingActionItem[];
+}
+
+export interface PendingActionsResponse {
+  totals: { total: number; overdue_soon: number; confirm_me: number; waiting_others: number };
+  degradedModules: PendingModuleKey[];
+  groups: PendingProjectGroup[];
+}
 export interface TicketType { name: string; priceCents: number; count: number; }
 type SettlementResult = ReturnType<typeof computeFinanceSummary>;
 export type FinanceSummary = Partial<SettlementResult> & Pick<SettlementResult, 'incomeCents' | 'expenseCents' | 'profitCents'> & {
