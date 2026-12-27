@@ -63,14 +63,17 @@ export async function createFinanceEntry(input: {
   id?: Types.ObjectId; projectId: Types.ObjectId; userId: string; userName: string;
   type: 'income' | 'expense'; amountCents: number; note: string;
   payer: PersonRef; allocation?: TransactionAllocation; attachments?: Types.ObjectId[];
+  attachmentDeferred?: boolean;
 }) {
   await assertAssignablePerson(input.projectId, input.payer);
   const allocation = input.type === 'expense' ? input.allocation ?? { mode: 'pool' as const, entries: [] } : undefined;
   if (allocation) await assertNewAllocation(input.projectId, allocation);
+  const attachments = input.attachments ?? [];
   const tx = new Transaction({
     _id: input.id, projectId: input.projectId, type: input.type, amountCents: input.amountCents,
     note: input.note, createdBy: new Types.ObjectId(input.userId), ...payerFields(input.payer),
-    allocation, splitAmong: legacySplit(allocation), attachments: input.attachments ?? [],
+    allocation, splitAmong: legacySplit(allocation), attachments,
+    attachmentDeferred: attachments.length === 0 && Boolean(input.attachmentDeferred),
   });
   validateNormalizedTransaction(tx);
   await tx.save();

@@ -3605,11 +3605,64 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/finance/check-similar:
+    post:
+      tags: [财务]
+      summary: 检查近 48 小时相似账目（非阻断）
+      description: 需 finance:manage 或 finance:add，登录用户也可凭 project:manage 操作。按同项目、近 48 小时、同类型、同金额且同付款人（解析外部成员绑定关系）检索最多 5 笔相似账目；非财务管理者仅检索本人创建的账目，防止泄露他人数据。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, amount]
+              properties:
+                type: { type: string, enum: [income, expense] }
+                amount:
+                  oneOf:
+                    - { type: number }
+                    - { type: string }
+                payer: { $ref: '#/components/schemas/PersonRef' }
+                payerUserId: { type: string }
+                excludeTxId: { type: string }
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [similar]
+                properties:
+                  similar:
+                    type: array
+                    items: { $ref: '#/components/schemas/SimilarTransactionItem' }
+        '400':
+          description: 参数错误（bad_request）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /api/projects/{id}/finance/{txId}:
     patch:
       tags: [财务]
-      summary: 编辑账目
-      description: 需 finance:manage 或 finance:add，登录用户也可凭 project:manage 操作。财务管理者可改任意账目；finance:add 记账者仅能改自己添加的账目，改他人账目返回 403。未提交字段保持原值，附件继续保留。指定金额分摊改总额时须同步给出与新总额相等的 allocation。支出转收入清除分摊，收入转支出默认计入公款池。payer 与 payerUserId 须一致，allocation 与 splitAmong 互斥。
+      summary: 编辑与更正账目
+      description: 需 finance:manage 或 finance:add，登录用户也可凭 project:manage 操作。财务管理者可改任意账目；finance:add 记账者仅能改自己添加的账目，改他人账目返回 403。未提交字段保持原值，附件继续保留。传入 expectedVersion 时执行乐观锁校验，版本不一致返回 409 tx_version_conflict 并附 latestTransaction；修改金额/类型/付款人/分摊且提供 expectedVersion 时须填写 reason（400 reason_required）。实质变更会递增版本号并落库一条 TransactionAudit 更正记录。
       parameters:
         - name: id
           in: path
@@ -3634,6 +3687,9 @@ paths:
                   description: 金额（元，必须为正，最多两位小数，换算后的整数分须在安全整数范围内）
                   example: '80.02'
                 note: { type: string }
+                expectedVersion: { type: integer, minimum: 0, description: 乐观锁期望版本号（对应 TransactionItem.version） }
+                reason: { type: string, maxLength: 500, description: 更正原因（带 expectedVersion 修改金额/类型/付款人/分摊时必填） }
+                attachmentDeferred: { type: boolean, description: 是否标记为稍后补凭证（已有附件时强制为 false） }
                 payer: { $ref: '#/components/schemas/PersonRef' }
                 allocation: { $ref: '#/components/schemas/TransactionAllocation' }
                 payerUserId: { type: string }
@@ -3651,12 +3707,16 @@ paths:
                 properties:
                   transaction: { $ref: '#/components/schemas/TransactionItem' }
         '409':
-          description: 旧 splitAmong 无法编辑混合身份均摊（legacy_allocation_incompatible）、权重或固定金额分摊（legacy_split_conflict），或账目并发更新（transaction_revision_conflict）
+          description: 账目版本冲突（tx_version_conflict，附 latestTransaction），或旧 splitAmong 无法编辑新版分摊（legacy_allocation_incompatible / legacy_split_conflict）
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Error' }
+              schema:
+                type: object
+                properties:
+                  error: { $ref: '#/components/schemas/Error' }
+                  latestTransaction: { $ref: '#/components/schemas/TransactionItem', nullable: true }
         '400':
-          description: 参数错误（bad_request / duplicate_split_person / allocation_amount_mismatch）
+          description: 参数错误（bad_request / reason_required / duplicate_split_person / allocation_amount_mismatch）
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -3678,7 +3738,7 @@ paths:
     delete:
       tags: [财务]
       summary: 删除账目
-      description: 需 finance:manage 或 finance:add，登录用户也可凭 project:manage 操作。财务管理者可删任意账目；finance:add 记账者仅能删自己添加的账目，删他人账目返回 403。
+      description: 需 finance:manage 或 finance:add，登录用户也可凭 project:manage 操作。财务管理者可删任意账目；finance:add 记账者仅能删自己添加的账目，删他人账目返回 403。同步清理关联凭证与更正记录。
       parameters:
         - name: id
           in: path
@@ -3705,6 +3765,163 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '403':
           description: 无权限或删除他人账目（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 账目不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/finance/{txId}/attachments:
+    post:
+      tags: [财务]
+      summary: 原账补传凭证附件
+      description: 需可编辑目标账目权限（finance:manage 或登录用户的 project:manage 可补任意账目；finance:add 仅可补本人创建的账目，他人账目在接收文件前即返回 403）。复用 finance_attachment 存储与权限归属，自动清除 attachmentDeferred 并写入 attach 审计记录；失败仅清理本次上传文件，绝不新建账目。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: txId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [files]
+              properties:
+                files:
+                  type: array
+                  items: { type: string, format: binary }
+                  description: 凭证文件（1~10 份）
+                reason: { type: string, maxLength: 500, description: 补充说明（选填） }
+      responses:
+        '201':
+          description: 补传成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [transaction, addedAttachments]
+                properties:
+                  transaction: { $ref: '#/components/schemas/TransactionItem' }
+                  addedAttachments:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, filename]
+                      properties:
+                        id: { type: string }
+                        filename: { type: string }
+        '400':
+          description: 未选择文件（bad_request）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权编辑目标账目（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 账目不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/finance/{txId}/attachments/{fileId}:
+    delete:
+      tags: [财务]
+      summary: 移除原账目单份凭证附件
+      description: 需可编辑目标账目权限。移除后立即标记 pendingDeleteAt 并清扫存储，原 /api/files/{fileId} 链接失效；写入 detach 审计记录且仅保留文件名元数据，不暴露下载 ID。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: txId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: fileId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: 移除成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [transaction]
+                properties:
+                  transaction: { $ref: '#/components/schemas/TransactionItem' }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 账目或凭证不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/finance/{txId}/audits:
+    get:
+      tags: [财务]
+      summary: 查询单笔账目的更正与凭证记录
+      description: 权限与账目可见性一致（财务管理者可查全部账目，记账者仅可查本人创建账目，他人返回 403）。按时间倒序返回字段变更前后值、版本号跃迁、原因与操作人；已移除凭证仅保留文件名元数据。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: txId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [audits]
+                properties:
+                  audits:
+                    type: array
+                    items: { $ref: '#/components/schemas/TransactionAuditItem' }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: 无权查看该账目（forbidden）
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -12777,13 +12994,16 @@ components:
     TransactionItem:
       description: 财务账目
       type: object
-      required: [id, schemaVersion, allocation, type, amountCents, note, payer, splitAmong, createdBy, createdByName, createdAt, attachments]
+      required: [id, schemaVersion, allocation, type, amountCents, note, version, auditCount, attachmentDeferred, payer, splitAmong, createdBy, createdByName, createdAt, attachments]
       properties:
         id: { type: string }
         schemaVersion: { type: integer, enum: [2] }
         type: { type: string, enum: [income, expense] }
         amountCents: { type: integer, description: 金额（整数分） }
         note: { type: string }
+        version: { type: integer, minimum: 0, description: 乐观锁版本号（对应 Mongoose __v） }
+        auditCount: { type: integer, minimum: 0, description: 累计更正与凭证变动记录数 }
+        attachmentDeferred: { type: boolean, description: 是否勾选稍后补凭证 }
         payer:
           $ref: '#/components/schemas/PersonRefView'
         payerUserId: { type: string, nullable: true }
@@ -12804,6 +13024,40 @@ components:
             properties:
               id: { type: string }
               filename: { type: string }
+    TransactionAuditItem:
+      description: 单笔账目更正或凭证变动审计记录
+      type: object
+      required: [id, action, fromVersion, toVersion, changes, reason, operatorUserId, operatorName, createdAt]
+      properties:
+        id: { type: string }
+        action: { type: string, enum: [amend, attach, detach] }
+        fromVersion: { type: integer, minimum: 0 }
+        toVersion: { type: integer, minimum: 0 }
+        changes:
+          type: array
+          items:
+            type: object
+            required: [field, before, after]
+            properties:
+              field: { type: string, enum: [type, amount, payer, allocation, note, attachments, attachmentDeferred] }
+              before: { type: string }
+              after: { type: string }
+        reason: { type: string }
+        operatorUserId: { type: string }
+        operatorName: { type: string }
+        createdAt: { type: string, format: date-time }
+    SimilarTransactionItem:
+      description: 近 48 小时相似账目摘要
+      type: object
+      required: [id, type, amountCents, note, payerName, createdAt, attachmentCount]
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [income, expense] }
+        amountCents: { type: integer }
+        note: { type: string }
+        payerName: { type: string }
+        createdAt: { type: string, format: date-time }
+        attachmentCount: { type: integer }
     FinanceSummaryV2:
       description: 前七个必填字段为基础经营指标，其余字段仅向严格 finance:manage 返回。
       type: object

@@ -672,17 +672,33 @@ QQ 开放平台事件回调入口。管理端配置回调地址 `https://<域名
 - 仅 `project:manage` 的登录用户（无 `finance:manage`）：返回全部账目与基础经营指标（门票/收入/支出/经营结余），不返回逐人净额与转账/拨付；
 - 仅 `finance:add`：仅见自己添加的账目，`summary` 为 `null`。
 
+### POST /api/projects/:id/finance/check-similar（需要记账或管理权限）
+
+按「同项目 + 近 48 小时 + 同类型 + 同金额 + 同付款人（解析外部成员绑定）」检索最多 5 笔相似账目，返回 `{ similar }` 非阻断提示；非财务管理者仅检索本人创建的账目，不泄露他人数据。
+
 ### POST /api/projects/:id/finance（需要记账或管理权限）
 
-新建账目（支持 JSON 与 `multipart/form-data` + 最多 10 个凭证附件）。必须提供 `payer` 或兼容字段 `payerUserId`，表单上传时将 `payer` 和 `allocation` 编码为 JSON 字符串。支持账号与档案混合选择及结构化分摊 `allocation: { mode: 'pool'|'equal'|'weighted'|'amount', entries }`（兼容旧 `splitAmong`）；响应带 `schemaVersion: 2`。
+新建账目（支持 JSON 与 `multipart/form-data` + 最多 10 个凭证附件）。必须提供 `payer` 或兼容字段 `payerUserId`，表单上传时将 `payer` 和 `allocation` 编码为 JSON 字符串。支持账号与档案混合选择、结构化分摊 `allocation: { mode: 'pool'|'equal'|'weighted'|'amount', entries }`（兼容旧 `splitAmong`）与可选 `attachmentDeferred`（稍后补凭证，已有附件时自动清为 `false`）；响应带 `schemaVersion: 2`、`version`、`auditCount` 与 `attachmentDeferred`。
+
+### POST /api/projects/:id/finance/:txId/attachments（需要可编辑该账目权限）
+
+向原账目补传 1~10 份凭证（`multipart/form-data`，字段 `files` 与可选 `reason`）。前置鉴权先于 multer 执行：财务管理者可补任意账目，仅 `finance:add` 仅可补本人创建账目（他人返 403）。复用 `finance_attachment` 存储与归属，自动清除 `attachmentDeferred`、递增 `version` 并写入 `action: 'attach'` 审计；失败仅清理本次上传文件，绝不新建账目。返回 `201 { transaction, addedAttachments }`。
+
+### DELETE /api/projects/:id/finance/:txId/attachments/:fileId（需要可编辑该账目权限）
+
+从原账目移除指定凭证附件（可选 `{ reason? }`），立即标记 `pendingDeleteAt` 并清扫存储（原 `/api/files/:fileId` 链接立即失效），写入 `action: 'detach'` 审计且仅留存文件名元数据（绝不暴露下载 ID）。返回 `200 { transaction }`。
+
+### GET /api/projects/:id/finance/:txId/audits（需要可查看该账目权限）
+
+返回单笔账目的更正与凭证变动时间线 `{ audits }`（财务管理者可查全部账目，仅 `finance:add` 仅可查本人创建账目，他人返 403），包含 `action`（`amend` / `attach` / `detach`）、`fromVersion` / `toVersion`、`changes[{ field, before, after }]`、`reason`、`operatorName` 与 `createdAt`。
 
 ### PATCH /api/projects/:id/finance/:txId（需要记账或管理权限）
 
-编辑账目（JSON，字段均可选，支持修改金额、备注、付款人及 `allocation`）。旧 `splitAmong` 编辑权重或具体金额分摊返回 409 `legacy_split_conflict`，编辑含档案的均摊返回 409 `legacy_allocation_incompatible`；新 `allocation.entries` 重复身份返回 400 `duplicate_split_person`；指定金额模式修改总金额须同步校验明细之和等于总额；应用层对合并后完整交易执行跨字段校验。
+编辑与更正账目（JSON，字段均可选，支持修改金额、类型、备注、付款人、`allocation` 与 `attachmentDeferred`）。传入 `expectedVersion` 时执行乐观锁校验，版本不一致返回 `409 tx_version_conflict` 并附带 `latestTransaction`；带 `expectedVersion` 修改金额/类型/付款人/分摊时必填 `reason`（缺省返回 `400 reason_required`）；实质变更会递增 `version` 并落库一条 `TransactionAudit` 记录。旧 `splitAmong` 编辑权重或具体金额分摊返回 409 `legacy_split_conflict`，编辑含档案的均摊返回 409 `legacy_allocation_incompatible`；新 `allocation.entries` 重复身份返回 400 `duplicate_split_person`；指定金额模式修改总金额须同步校验明细之和等于总额。
 
 ### DELETE /api/projects/:id/finance/:txId（需要记账或管理权限）
 
-删除账目并同步清理关联的 `finance_attachment` 凭证文件与对象存储（失败进入可重试清理队列）。
+删除账目并同步清理关联的 `finance_attachment` 凭证文件、对象存储与该账目的 `TransactionAudit` 记录（失败进入可重试清理队列）。
 
 ### PATCH /api/projects/:id/finance/ticket（需要管理权限）
 

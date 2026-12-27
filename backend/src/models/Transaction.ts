@@ -22,6 +22,7 @@ export interface ITransaction {
   allocation?: TransactionAllocation;
   splitAmong: Types.ObjectId[];
   attachments: Types.ObjectId[];
+  attachmentDeferred?: boolean;
 }
 
 export type TransactionDoc = HydratedDocument<ITransaction>;
@@ -48,6 +49,7 @@ const schema = new Schema<ITransaction>(
     allocation: { type: allocationSchema, default: undefined },
     splitAmong: [{ type: Schema.Types.ObjectId, ref: 'User' }],
     attachments: [{ type: Schema.Types.ObjectId, ref: 'File' }],
+    attachmentDeferred: { type: Boolean, default: false },
   },
   { timestamps: true, optimisticConcurrency: true },
 );

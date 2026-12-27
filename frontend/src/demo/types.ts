@@ -90,6 +90,8 @@ export interface DbTransaction {
   type: 'income' | 'expense';
   amountCents: number;
   note: string;
+  version?: number;
+  attachmentDeferred?: boolean;
   payerUserId: string;
   payerExternalMemberId?: string;
   allocation?: { mode: AllocationMode; entries: ({ person: PersonRef } & SplitAmounts)[] };
@@ -97,6 +99,19 @@ export interface DbTransaction {
   createdBy: string;
   createdAt: string;
   attachments: string[];
+}
+
+export interface DbTransactionAudit {
+  id: string;
+  projectId: string;
+  transactionId: string;
+  action: 'amend' | 'attach' | 'detach';
+  fromVersion: number;
+  toVersion: number;
+  changes: { field: string; before: string; after: string }[];
+  reason: string;
+  operatorUserId: string;
+  createdAt: string;
 }
 
 export interface DbResourceType {
@@ -789,6 +804,7 @@ export interface Db {
   externalMembers: DbExternalMember[];
   todos: DbTodo[];
   transactions: DbTransaction[];
+  transactionAudits?: DbTransactionAudit[];
   financeRules: Record<string, RuleState>;
   resourceTypes: DbResourceType[];
   resources: DbResource[];

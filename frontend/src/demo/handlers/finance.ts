@@ -5,18 +5,63 @@ import { settlementCsv, transactionsCsv } from '../financeCsv';
 import { assertAssignable, financeAllocation, financeEntries, financePayer, keyOf, parseRef, resolveFinancePerson, viewPerson } from '../people';
 import type { PersonRef } from '../../types';
 import { def, type Route } from '../router';
-import type { Ctx, Db, DbProject, DbTransaction } from '../types';
+import type { Ctx, Db, DbProject, DbTransaction, DbTransactionAudit } from '../types';
+
+function ensureAudits(db: Db): DbTransactionAudit[] {
+  if (!db.transactionAudits) db.transactionAudits = [];
+  return db.transactionAudits;
+}
+
+function fmtYuan(cents: number): string {
+  const sign = cents < 0 ? '-' : '';
+  const abs = Math.abs(cents);
+  return `${sign}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, '0')}`;
+}
+
+function fmtAlloc(db: Db, projectId: string, type: 'income' | 'expense', alloc: DbTransaction['allocation'] | null): string {
+  if (type === 'income') return '无（收入）';
+  if (!alloc || alloc.mode === 'pool') return '公款池';
+  const labels = { pool: '公款池', equal: '均摊', weighted: '按权重', amount: '按金额' } as const;
+  const parts = alloc.entries.map((e) => {
+    const name = viewPerson(db, projectId, e.person).name;
+    if (alloc.mode === 'weighted') return `${name}(${(e.weightUnits ?? 10_000) / 10_000})`;
+    if (alloc.mode === 'amount') return `${name}(¥${fmtYuan(e.amountCents ?? 0)})`;
+    return name;
+  });
+  return `${labels[alloc.mode]}：${parts.join('、')}`;
+}
+
+function allocCanon(type: 'income' | 'expense', alloc: DbTransaction['allocation'] | null): string {
+  if (type === 'income') return 'income';
+  const a = alloc ?? { mode: 'pool' as const, entries: [] };
+  return JSON.stringify({
+    m: a.mode,
+    items: a.entries.map((e) => ({
+      p: keyOf(e.person),
+      w: a.mode === 'weighted' ? (e.weightUnits ?? 10_000) : undefined,
+      a: a.mode === 'amount' ? (e.amountCents ?? 0) : undefined,
+    })),
+  });
+}
+
+function parseBool(value: unknown): boolean {
+  return value === true || value === 'true' || value === '1';
+}
 
 function txJson(db: Db, t: DbTransaction, showFiles: boolean) {
   const allocation = financeAllocation(t);
   const compatible = !allocation || allocation.mode === 'pool' ||
     (allocation.mode === 'equal' && allocation.entries.every((entry) => entry.person.kind === 'user'));
   const payer = viewPerson(db, t.projectId, financePayer(t));
+  const auditCount = ensureAudits(db).filter((a) => a.projectId === t.projectId && a.transactionId === t.id).length;
   return {
     id: t.id, schemaVersion: 2,
     type: t.type,
     amountCents: t.amountCents,
     note: t.note,
+    version: t.version ?? 0,
+    auditCount,
+    attachmentDeferred: Boolean(t.attachmentDeferred),
     payer, payerUserId: t.payerUserId || null,
     allocation: allocation && { mode: allocation.mode, entries: allocation.entries.map(({ person, ...amounts }) => ({
       ...amounts, person: { ...viewPerson(db, t.projectId, person), ...person },
@@ -267,6 +312,45 @@ export const financeRoutes: Route[] = [
     return json(projected);
   }),
 
+  def('POST', '/api/projects/:pid/finance/check-similar', async (ctx) => {
+    const { db } = ctx;
+    const { project, manage, add } = flags(ctx);
+    if (!add) return err(403, 'forbidden', '没有权限');
+    const b = bodyObj(ctx);
+    const type = b.type;
+    if (type !== 'income' && type !== 'expense') return badRequest('收支类型无效');
+    const amountCents = parseAmount(b.amount);
+    const legacy = b.payerUserId === undefined ? undefined : parseRef({ kind: 'user', id: b.payerUserId });
+    const modern = b.payer === undefined ? undefined : parseRef(typeof b.payer === 'string' ? parseJson(b.payer) : b.payer);
+    const payerRef = modern ?? legacy;
+    if (!payerRef) return badRequest('付款人必填');
+    const targetKey = keyOf(resolveFinancePerson(db, project.id, payerRef));
+    const cutoff = Date.now() - 48 * 60 * 60 * 1000;
+    const excludeTxId = typeof b.excludeTxId === 'string' ? b.excludeTxId : '';
+    const similar = db.transactions
+      .filter((t) =>
+        t.projectId === project.id &&
+        t.id !== excludeTxId &&
+        (manage || t.createdBy === db.currentUserId) &&
+        t.type === type &&
+        t.amountCents === amountCents &&
+        new Date(t.createdAt).getTime() >= cutoff &&
+        keyOf(resolveFinancePerson(db, project.id, financePayer(t))) === targetKey,
+      )
+      .sort((a, b2) => b2.createdAt.localeCompare(a.createdAt))
+      .slice(0, 5)
+      .map((t) => ({
+        id: t.id,
+        type: t.type,
+        amountCents: t.amountCents,
+        note: t.note,
+        payerName: viewPerson(db, project.id, financePayer(t)).name,
+        createdAt: t.createdAt,
+        attachmentCount: t.attachments.length,
+      }));
+    return json({ similar });
+  }),
+
   def('POST', '/api/projects/:pid/finance', async (ctx) => {
     const { db } = ctx;
     if (!flags(ctx).add) return err(403, 'forbidden', '没有权限');
@@ -276,8 +360,8 @@ export const financeRoutes: Route[] = [
     if (type !== 'income' && type !== 'expense') return badRequest('收支类型无效');
     const tx: DbTransaction = {
       id: uid(), projectId: ctx.params.pid, type, amountCents: parseAmount(body.amount),
-      note: String(body.note ?? ''), payerUserId: '', splitAmong: [], createdBy: currentUser(db).id,
-      createdAt: nowIso(), attachments: [],
+      note: String(body.note ?? ''), version: 0, attachmentDeferred: false, payerUserId: '', splitAmong: [],
+      createdBy: currentUser(db).id, createdAt: nowIso(), attachments: [],
     };
     changePayer(ctx, tx, body);
     changeAllocation(ctx, tx, body, null);
@@ -291,6 +375,7 @@ export const financeRoutes: Route[] = [
       await deleteDemoFiles(db, tx.attachments);
       throw error;
     }
+    tx.attachmentDeferred = tx.attachments.length === 0 && parseBool(body.attachmentDeferred);
     db.transactions.push(tx);
     return json({ transaction: txJson(db, tx, !ctx.authorization.startsWith('Bearer anonk_')) }, 201);
   }),
@@ -352,6 +437,102 @@ export const financeRoutes: Route[] = [
       'Content-Disposition': `attachment; filename="finance-${scope}-${ref?.id ?? project.id}.csv"` } });
   }),
 
+  def('GET', '/api/projects/:pid/finance/:txId/audits', async (ctx) => {
+    const { db } = ctx;
+    const { manage } = flags(ctx);
+    const tx = findTx(ctx);
+    if (!manage && tx.createdBy !== db.currentUserId) return err(403, 'forbidden', '没有权限查看该账目');
+    const audits = ensureAudits(db)
+      .filter((a) => a.projectId === tx.projectId && a.transactionId === tx.id)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.toVersion - a.toVersion)
+      .map((a) => ({
+        ...a,
+        operatorName: nameOf(db, a.operatorUserId),
+      }));
+    return json({ audits });
+  }),
+
+  def('POST', '/api/projects/:pid/finance/:txId/attachments', async (ctx) => {
+    const { db } = ctx;
+    const { manage, add, strict } = flags(ctx);
+    if (!add) return err(403, 'forbidden', '没有权限');
+    const tx = findTx(ctx);
+    if (!manage && tx.createdBy !== db.currentUserId) return err(403, 'forbidden', '没有权限');
+    const fd = form(ctx);
+    const files = formFiles(fd);
+    if (!files.length) return badRequest('请至少选择一张凭证文件');
+    const prevNames = tx.attachments.map((id) => db.files[id]?.filename).filter((x): x is string => Boolean(x));
+    const addedAttachments: { id: string; filename: string }[] = [];
+    try {
+      for (const file of files) {
+        const id = await storeUpload(db, file);
+        Object.assign(db.files[id], { purpose: 'finance_attachment', projectId: tx.projectId, ownerEntityId: tx.id });
+        addedAttachments.push({ id, filename: db.files[id].filename });
+      }
+    } catch (error) {
+      await deleteDemoFiles(db, addedAttachments.map((a) => a.id));
+      throw error;
+    }
+    const fromVersion = tx.version ?? 0;
+    tx.attachments.push(...addedAttachments.map((a) => a.id));
+    tx.attachmentDeferred = false;
+    tx.version = fromVersion + 1;
+    const reasonRaw = ctx.body instanceof FormData ? String(fd.get('reason') ?? '') : '';
+    const reason = reasonRaw.trim().slice(0, 500) || '补充凭证';
+    ensureAudits(db).push({
+      id: uid(),
+      projectId: tx.projectId,
+      transactionId: tx.id,
+      action: 'attach',
+      fromVersion,
+      toVersion: tx.version,
+      changes: [{
+        field: 'attachments',
+        before: prevNames.length ? `${prevNames.length} 份（${prevNames.join('、')}）` : '无凭证',
+        after: `新增 ${addedAttachments.length} 份：${addedAttachments.map((a) => a.filename).join('、')}`,
+      }],
+      reason,
+      operatorUserId: currentUser(db).id,
+      createdAt: nowIso(),
+    });
+    return json({
+      transaction: txJson(db, tx, !ctx.authorization.startsWith('Bearer anonk_') && (strict || tx.createdBy === db.currentUserId)),
+      addedAttachments,
+    }, 201);
+  }),
+
+  def('DELETE', '/api/projects/:pid/finance/:txId/attachments/:fileId', async (ctx) => {
+    const { db } = ctx;
+    const { manage, add, strict } = flags(ctx);
+    if (!add) return err(403, 'forbidden', '没有权限');
+    const tx = findTx(ctx);
+    if (!manage && tx.createdBy !== db.currentUserId) return err(403, 'forbidden', '没有权限');
+    const idx = tx.attachments.indexOf(ctx.params.fileId);
+    if (idx === -1) return notFound('凭证附件不存在');
+    const filename = db.files[ctx.params.fileId]?.filename ?? '未知凭证';
+    const fromVersion = tx.version ?? 0;
+    tx.attachments.splice(idx, 1);
+    tx.version = fromVersion + 1;
+    await deleteDemoFiles(db, [ctx.params.fileId]);
+    const b = bodyObj(ctx);
+    const reason = typeof b.reason === 'string' && b.reason.trim() ? b.reason.trim().slice(0, 500) : '移除凭证';
+    ensureAudits(db).push({
+      id: uid(),
+      projectId: tx.projectId,
+      transactionId: tx.id,
+      action: 'detach',
+      fromVersion,
+      toVersion: tx.version,
+      changes: [{ field: 'attachments', before: filename, after: '已移除' }],
+      reason,
+      operatorUserId: currentUser(db).id,
+      createdAt: nowIso(),
+    });
+    return json({
+      transaction: txJson(db, tx, !ctx.authorization.startsWith('Bearer anonk_') && (strict || tx.createdBy === db.currentUserId)),
+    });
+  }),
+
   def('PATCH', '/api/projects/:pid/finance/:txId', async (ctx) => {
     const { db } = ctx;
     const { manage: canManage, add, strict } = flags(ctx);
@@ -359,6 +540,27 @@ export const financeRoutes: Route[] = [
     const tx = findTx(ctx);
     if (!canManage && tx.createdBy !== db.currentUserId) return err(403, 'forbidden', '没有权限');
     const b = bodyObj(ctx);
+    const currentVersion = tx.version ?? 0;
+    const hasExpected = b.expectedVersion !== undefined;
+    if (hasExpected) {
+      if (typeof b.expectedVersion !== 'number' || !Number.isSafeInteger(b.expectedVersion) || b.expectedVersion < 0) {
+        return badRequest('请提供有效的账目版本号');
+      }
+      if (b.expectedVersion !== currentVersion) {
+        return json({
+          error: { code: 'tx_version_conflict', message: '该账目已被他人更新，请刷新对照最新内容后再保存' },
+          latestTransaction: txJson(db, tx, !ctx.authorization.startsWith('Bearer anonk_') && (strict || tx.createdBy === db.currentUserId)),
+        }, 409);
+      }
+    }
+    const before = {
+      type: tx.type,
+      amountCents: tx.amountCents,
+      note: tx.note,
+      payer: financePayer(tx),
+      allocation: financeAllocation(tx),
+      attachmentDeferred: Boolean(tx.attachmentDeferred),
+    };
     // 校验通过后再写回，非法输入不改变原账目。
     const updated = { ...tx };
     if (b.type !== undefined) {
@@ -367,9 +569,60 @@ export const financeRoutes: Route[] = [
     }
     if (b.amount !== undefined) updated.amountCents = parseAmount(b.amount);
     if (b.note !== undefined) updated.note = String(b.note);
+    if (b.attachmentDeferred !== undefined) {
+      updated.attachmentDeferred = updated.attachments.length === 0 && parseBool(b.attachmentDeferred);
+    }
     changePayer(ctx, updated, b);
     changeAllocation(ctx, updated, b, financeAllocation(tx));
-    Object.assign(tx, updated);
+
+    const afterPayer = financePayer(updated);
+    const afterAlloc = financeAllocation(updated);
+    const changes: { field: string; before: string; after: string }[] = [];
+    let requiresReason = false;
+    if (before.type !== updated.type) {
+      requiresReason = true;
+      changes.push({ field: 'type', before: before.type === 'income' ? '收入' : '支出', after: updated.type === 'income' ? '收入' : '支出' });
+    }
+    if (before.amountCents !== updated.amountCents) {
+      requiresReason = true;
+      changes.push({ field: 'amount', before: fmtYuan(before.amountCents), after: fmtYuan(updated.amountCents) });
+    }
+    if (keyOf(before.payer) !== keyOf(afterPayer)) {
+      requiresReason = true;
+      changes.push({ field: 'payer', before: viewPerson(db, tx.projectId, before.payer).name, after: viewPerson(db, tx.projectId, afterPayer).name });
+    }
+    if (allocCanon(before.type, before.allocation) !== allocCanon(updated.type, afterAlloc)) {
+      requiresReason = true;
+      changes.push({ field: 'allocation', before: fmtAlloc(db, tx.projectId, before.type, before.allocation), after: fmtAlloc(db, tx.projectId, updated.type, afterAlloc) });
+    }
+    if ((before.note ?? '') !== (updated.note ?? '')) {
+      changes.push({ field: 'note', before: before.note || '（空）', after: updated.note || '（空）' });
+    }
+    if (before.attachmentDeferred !== Boolean(updated.attachmentDeferred)) {
+      changes.push({ field: 'attachmentDeferred', before: before.attachmentDeferred ? '稍后补凭证' : '正常', after: updated.attachmentDeferred ? '稍后补凭证' : '正常' });
+    }
+    const reason = typeof b.reason === 'string' ? b.reason.trim().slice(0, 500) : '';
+    if (hasExpected && requiresReason && !reason) {
+      return err(400, 'reason_required', '修改金额、类型、付款人或分摊时请填写更正原因');
+    }
+    if (changes.length > 0) {
+      updated.version = currentVersion + 1;
+      Object.assign(tx, updated);
+      ensureAudits(db).push({
+        id: uid(),
+        projectId: tx.projectId,
+        transactionId: tx.id,
+        action: 'amend',
+        fromVersion: currentVersion,
+        toVersion: tx.version!,
+        changes,
+        reason,
+        operatorUserId: currentUser(db).id,
+        createdAt: nowIso(),
+      });
+    } else {
+      Object.assign(tx, updated);
+    }
     return json({ transaction: txJson(db, tx, !ctx.authorization.startsWith('Bearer anonk_') && (strict || tx.createdBy === db.currentUserId)) });
   }),
 
@@ -380,6 +633,7 @@ export const financeRoutes: Route[] = [
     if (!add || (!manage && tx.createdBy !== db.currentUserId)) return err(403, 'forbidden', '没有权限');
     await deleteDemoFiles(db, tx.attachments);
     db.transactions.splice(db.transactions.indexOf(tx), 1);
+    db.transactionAudits = ensureAudits(db).filter((a) => a.transactionId !== tx.id);
     return json({ ok: true });
   }),
 ];

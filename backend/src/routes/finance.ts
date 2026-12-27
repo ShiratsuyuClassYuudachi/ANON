@@ -5,10 +5,19 @@ import { authRequired } from '../middleware/auth';
 import { loadMembership, requirePermission } from '../middleware/projectAccess';
 import { upload } from '../middleware/upload';
 import { File } from '../models/File';
-import { Transaction, type TransactionAllocation, type TransactionDoc } from '../models/Transaction';
+import { Transaction, type PersonRef, type TransactionAllocation, type TransactionDoc } from '../models/Transaction';
+import { TransactionAudit } from '../models/TransactionAudit';
 import { ACTIVE_USER_FILTER, User } from '../models/User';
 import { logActivity } from '../services/activity';
 import { buildSummary, ledgerEntry, ticketIncome } from '../services/finance';
+import {
+  captureTransactionSnapshot,
+  countTransactionAudits,
+  diffTransactionSnapshots,
+  findSimilarTransactions,
+  listTransactionAudits,
+  recordTransactionAudit,
+} from '../services/financeAudits';
 import { MAX_TICKET_COUNT, operatingTotals, validMode } from '../services/financeKernel';
 import { settlementCsv, transactionsCsv } from '../services/financeCsv';
 import { applyRuleDraft, projectRules, resolveRuleConflict, RuleInputError, type RuleState } from '../services/financeRuleLogic';
@@ -78,9 +87,10 @@ function parseType(v: unknown): 'income' | 'expense' {
 }
 
 async function transactionsJson(req: Request, txs: TransactionDoc[], people: Awaited<ReturnType<typeof loadFinancePeople>>) {
-  const [files, creators] = await Promise.all([
+  const [files, creators, auditCounts] = await Promise.all([
     File.find({ _id: { $in: txs.flatMap((t) => t.attachments) } }).lean(),
     User.find({ ...ACTIVE_USER_FILTER, _id: { $in: txs.map((t) => t.createdBy) } }).lean(),
+    txs.length ? countTransactionAudits(req.project!._id, txs.map((t) => t._id)) : Promise.resolve(new Map<string, number>()),
   ]);
   const fileById = new Map(files.map((f) => [String(f._id), f]));
   const creatorNames = new Map(creators.map((u) => [String(u._id), u.name]));
@@ -96,6 +106,9 @@ async function transactionsJson(req: Request, txs: TransactionDoc[], people: Awa
     const showFiles = !req.apiKey && (req.myPermissions!.has('finance:manage') || String(t.createdBy) === req.userId);
     return {
       id: String(t._id), schemaVersion: 2, type: t.type, amountCents: t.amountCents, note: t.note,
+      version: typeof t.__v === 'number' ? t.__v : 0,
+      auditCount: auditCounts.get(String(t._id)) ?? 0,
+      attachmentDeferred: Boolean(t.attachmentDeferred),
       payer: { ...payer, userId: payer.kind === 'user' ? payer.id : null },
       payerUserId: t.payerUserId ? String(t.payerUserId) : null,
       allocation: allocation && { mode: allocation.mode, entries: allocation.entries.map(({ person, weightUnits, amountCents }) => ({
@@ -237,6 +250,28 @@ const requireAddFinance = ah(async (req, _res, next) => {
   next();
 });
 
+function parseBooleanFlag(value: unknown): boolean {
+  return value === true || value === 'true' || value === '1';
+}
+
+financeRouter.post('/check-similar', requireAddFinance, ah(async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const type = parseType(body.type);
+  const amountCents = parseAmount(body.amount);
+  const payer = parsePayer(body);
+  if (!payer) throw new AppError(400, 'bad_request', '付款人必填');
+  const similar = await findSimilarTransactions({
+    projectId: req.project!._id,
+    type,
+    amountCents,
+    payer,
+    canManage: canManageFinance(req),
+    userId: req.userId!,
+    excludeTxId: typeof body.excludeTxId === 'string' ? body.excludeTxId : undefined,
+  });
+  res.json({ similar });
+}));
+
 financeRouter.post('/', requireAddFinance, upload.array('files', 10), ah(async (req, res) => {
   const files = (req.files as Express.Multer.File[]) ?? [];
   const projectId = req.project!._id;
@@ -255,8 +290,11 @@ financeRouter.post('/', requireAddFinance, upload.array('files', 10), ah(async (
       await assertNewAllocation(projectId, allocation);
     }
     const attachments = await saveFinanceFiles(files, projectId, req.user!._id, id);
-    const tx = await createFinanceEntry({ id, projectId, userId: req.userId!, userName: req.user!.name,
-      type, amountCents, note: String(body.note ?? ''), payer, allocation, attachments });
+    const tx = await createFinanceEntry({
+      id, projectId, userId: req.userId!, userName: req.user!.name,
+      type, amountCents, note: String(body.note ?? ''), payer, allocation, attachments,
+      attachmentDeferred: attachments.length === 0 && parseBooleanFlag(body.attachmentDeferred),
+    });
     const [transaction] = await transactionsJson(req, [tx], await loadFinancePeople(projectId, [tx]));
     res.status(201).json({ transaction });
   } catch (error) {
@@ -360,9 +398,183 @@ async function editableTransaction(req: Request) {
   return tx;
 }
 
+async function readableTransaction(req: Request) {
+  const tx = await Transaction.findOne({ _id: req.params.txId, projectId: req.project!._id });
+  if (!tx) throw new AppError(404, 'not_found', '账目不存在');
+  if (!canManageFinance(req) && String(tx.createdBy) !== req.userId) throw new AppError(403, 'forbidden', '没有权限查看该账目');
+  return tx;
+}
+
+const requireEditableTransaction = ah(async (req, _res, next) => {
+  await editableTransaction(req);
+  next();
+});
+
+async function sendVersionConflict(req: Request, res: import('express').Response, txId: string | Types.ObjectId) {
+  const latest = await Transaction.findOne({ _id: txId, projectId: req.project!._id });
+  const latestTransaction = latest
+    ? (await transactionsJson(req, [latest], await loadFinancePeople(req.project!._id, [latest])))[0]
+    : null;
+  res.status(409).json({
+    error: { code: 'tx_version_conflict', message: '该账目已被他人更新，请刷新对照最新内容后再保存' },
+    latestTransaction,
+  });
+}
+
+financeRouter.get('/:txId/audits', ah(async (req, res) => {
+  const tx = await readableTransaction(req);
+  const audits = await listTransactionAudits(tx.projectId, tx._id);
+  res.json({ audits });
+}));
+
+financeRouter.post('/:txId/attachments', requireEditableTransaction, upload.array('files', 10), ah(async (req, res) => {
+  const files = (req.files as Express.Multer.File[]) ?? [];
+  const projectId = req.project!._id;
+  if (!files.length) throw new AppError(400, 'bad_request', '请至少选择一张凭证文件');
+  const reason = typeof req.body?.reason === 'string' && req.body.reason.trim()
+    ? req.body.reason.trim().slice(0, 500)
+    : '补充凭证';
+  const txInit = await editableTransaction(req);
+  let newFileIds: Types.ObjectId[] = [];
+  let attached = false;
+  try {
+    newFileIds = await saveFinanceFiles(files, projectId, req.user!._id, txInit._id);
+    const createdFiles = await File.find({ _id: { $in: newFileIds } }).lean();
+    const fileMap = new Map(createdFiles.map((f) => [String(f._id), f]));
+    const addedAttachments = newFileIds.flatMap((fid) => {
+      const f = fileMap.get(String(fid));
+      return f ? [{ id: String(fid), filename: f.filename }] : [];
+    });
+
+    let savedTx: TransactionDoc | null = null;
+    let fromVersion = 0;
+    let prevFilenames: string[] = [];
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const current = attempt === 0 ? txInit : await editableTransaction(req);
+      fromVersion = typeof current.__v === 'number' ? current.__v : 0;
+      const existingDocs = current.attachments.length
+        ? await File.find({ _id: { $in: current.attachments }, pendingDeleteAt: null }).select('filename').lean()
+        : [];
+      prevFilenames = existingDocs.map((f) => f.filename);
+      current.attachments.push(...newFileIds);
+      current.attachmentDeferred = false;
+      current.increment();
+      try {
+        await current.save();
+        savedTx = current;
+        attached = true;
+        break;
+      } catch (error) {
+        if (error instanceof MongooseError.VersionError && attempt < 2) continue;
+        throw error;
+      }
+    }
+    if (!savedTx) throw new AppError(409, 'tx_version_conflict', '账目并发更新冲突，请重试补传凭证');
+
+    const toVersion = typeof savedTx.__v === 'number' ? savedTx.__v : fromVersion + 1;
+    const addedNames = addedAttachments.map((a) => a.filename);
+    await recordTransactionAudit({
+      projectId,
+      transactionId: savedTx._id,
+      action: 'attach',
+      fromVersion,
+      toVersion,
+      changes: [{
+        field: 'attachments',
+        before: prevFilenames.length ? `${prevFilenames.length} 份（${prevFilenames.join('、')}）` : '无凭证',
+        after: `新增 ${addedNames.length} 份：${addedNames.join('、')}`,
+      }],
+      reason,
+      operatorUserId: req.user!._id,
+    });
+    logActivity({
+      projectId,
+      actorId: req.userId!,
+      type: 'finance:update',
+      message: `${req.user!.name}为一笔账目补充了 ${addedNames.length} 份凭证`,
+      sourceType: 'finance',
+      sourceId: savedTx._id,
+      permissionGate: 'finance:manage',
+    });
+    const [transaction] = await transactionsJson(req, [savedTx], await loadFinancePeople(projectId, [savedTx]));
+    res.status(201).json({ transaction, addedAttachments });
+  } catch (error) {
+    if (!attached && newFileIds.length) {
+      for (const fid of newFileIds) {
+        await removeFinanceFiles({ projectId, ownerEntityId: txInit._id, _id: fid }).catch(() => {});
+      }
+    }
+    throw error;
+  } finally {
+    const paths = files.map((f) => f.path);
+    if (paths.length) {
+      const kept = new Set(await File.find({ path: { $in: paths } }).distinct('path'));
+      await Promise.all(paths.filter((p) => !kept.has(p)).map((p) => unlink(p).catch(() => {})));
+    }
+  }
+}));
+
+financeRouter.delete('/:txId/attachments/:fileId', ah(async (req, res) => {
+  const tx = await editableTransaction(req);
+  const fileId = req.params.fileId;
+  if (!Types.ObjectId.isValid(fileId)) throw new AppError(404, 'not_found', '凭证附件不存在');
+  const idx = tx.attachments.findIndex((id) => String(id) === fileId);
+  if (idx === -1) throw new AppError(404, 'not_found', '凭证附件不存在');
+  const fileObjId = tx.attachments[idx];
+  const fileDoc = await File.findOne({ _id: fileObjId, projectId: tx.projectId }).select('filename').lean();
+  const filename = fileDoc?.filename ?? '未知凭证';
+  const fromVersion = typeof tx.__v === 'number' ? tx.__v : 0;
+  tx.attachments.splice(idx, 1);
+  tx.increment();
+  try {
+    await tx.save();
+  } catch (error) {
+    if (error instanceof MongooseError.VersionError) return sendVersionConflict(req, res, tx._id);
+    throw error;
+  }
+  await removeFinanceFiles({ projectId: tx.projectId, ownerEntityId: tx._id, _id: fileObjId });
+  const toVersion = typeof tx.__v === 'number' ? tx.__v : fromVersion + 1;
+  const reason = typeof req.body?.reason === 'string' && req.body.reason.trim()
+    ? req.body.reason.trim().slice(0, 500)
+    : '移除凭证';
+  await recordTransactionAudit({
+    projectId: tx.projectId,
+    transactionId: tx._id,
+    action: 'detach',
+    fromVersion,
+    toVersion,
+    changes: [{ field: 'attachments', before: filename, after: '已移除' }],
+    reason,
+    operatorUserId: req.user!._id,
+  });
+  logActivity({
+    projectId: tx.projectId,
+    actorId: req.userId!,
+    type: 'finance:update',
+    message: `${req.user!.name}移除了一笔账目的凭证附件`,
+    sourceType: 'finance',
+    sourceId: tx._id,
+    permissionGate: 'finance:manage',
+  });
+  const [transaction] = await transactionsJson(req, [tx], await loadFinancePeople(tx.projectId, [tx]));
+  res.json({ transaction });
+}));
+
 financeRouter.patch('/:txId', ah(async (req, res) => {
   const tx = await editableTransaction(req);
-  const body = req.body ?? {};
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const currentVersion = typeof tx.__v === 'number' ? tx.__v : 0;
+  const hasExpectedVersion = body.expectedVersion !== undefined;
+  if (hasExpectedVersion) {
+    if (typeof body.expectedVersion !== 'number' || !Number.isSafeInteger(body.expectedVersion) || body.expectedVersion < 0) {
+      throw new AppError(400, 'bad_request', '请提供有效的账目版本号');
+    }
+    if (body.expectedVersion !== currentVersion) {
+      return sendVersionConflict(req, res, tx._id);
+    }
+  }
+
+  const beforeSnap = captureTransactionSnapshot(tx);
   const original = transactionAllocation(tx);
   if (body.splitAmong !== undefined && body.allocation !== undefined) {
     throw new AppError(400, 'bad_request', '请只提交一种分摊格式');
@@ -377,6 +589,9 @@ financeRouter.patch('/:txId', ah(async (req, res) => {
   if (body.type !== undefined) tx.type = parseType(body.type);
   if (body.amount !== undefined) tx.amountCents = parseAmount(body.amount);
   if (body.note !== undefined) tx.note = String(body.note);
+  if (body.attachmentDeferred !== undefined) {
+    tx.attachmentDeferred = tx.attachments.length === 0 && parseBooleanFlag(body.attachmentDeferred);
+  }
   const payer = parsePayer(body);
   if (payer) {
     if (personKey(payer) !== personKey(transactionPayer(tx))) await assertAssignablePerson(tx.projectId, payer);
@@ -393,17 +608,54 @@ financeRouter.patch('/:txId', ah(async (req, res) => {
     tx.splitAmong = legacySplit(tx.allocation);
   }
   validateNormalizedTransaction(tx);
-  try {
-    await tx.save();
-  } catch (error) {
-    if (error instanceof MongooseError.VersionError) {
-      throw new AppError(409, 'transaction_revision_conflict', '账目已被他人更新，请刷新后重试');
-    }
-    throw error;
+
+  const afterSnap = captureTransactionSnapshot(tx);
+  const extraRefs: PersonRef[] = [
+    beforeSnap.payer,
+    ...(beforeSnap.allocation?.entries.map((e) => e.person) ?? []),
+    afterSnap.payer,
+    ...(afterSnap.allocation?.entries.map((e) => e.person) ?? []),
+  ];
+  const people = await loadFinancePeople(tx.projectId, [tx], extraRefs);
+  const { changes, requiresReason } = diffTransactionSnapshots(beforeSnap, afterSnap, people);
+  const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 500) : '';
+  if (hasExpectedVersion && requiresReason && !reason) {
+    throw new AppError(400, 'reason_required', '修改金额、类型、付款人或分摊时请填写更正原因');
   }
-  logActivity({ projectId: tx.projectId, actorId: req.userId!, type: 'finance:update',
-    message: `${req.user!.name}修改了一笔财务记录`, sourceType: 'finance', sourceId: tx._id, permissionGate: 'finance:manage' });
-  const [transaction] = await transactionsJson(req, [tx], await loadFinancePeople(tx.projectId, [tx]));
+
+  if (changes.length > 0) {
+    tx.increment();
+    try {
+      await tx.save();
+    } catch (error) {
+      if (error instanceof MongooseError.VersionError) {
+        return sendVersionConflict(req, res, tx._id);
+      }
+      throw error;
+    }
+    const toVersion = typeof tx.__v === 'number' ? tx.__v : beforeSnap.version + 1;
+    await recordTransactionAudit({
+      projectId: tx.projectId,
+      transactionId: tx._id,
+      action: 'amend',
+      fromVersion: beforeSnap.version,
+      toVersion,
+      changes,
+      reason,
+      operatorUserId: req.user!._id,
+    });
+    logActivity({
+      projectId: tx.projectId,
+      actorId: req.userId!,
+      type: 'finance:update',
+      message: `${req.user!.name}更正了一笔财务记录`,
+      sourceType: 'finance',
+      sourceId: tx._id,
+      permissionGate: 'finance:manage',
+    });
+  }
+
+  const [transaction] = await transactionsJson(req, [tx], people);
   res.json({ transaction });
 }));
 
@@ -412,6 +664,7 @@ financeRouter.delete('/:txId', ah(async (req, res) => {
   await File.updateMany({ projectId: tx.projectId, _id: { $in: tx.attachments } },
     { $set: { purpose: 'finance_attachment', ownerEntityId: tx._id } });
   await Transaction.deleteOne({ _id: tx._id });
+  await TransactionAudit.deleteMany({ projectId: tx.projectId, transactionId: tx._id });
   await removeFinanceFiles({ projectId: tx.projectId, ownerEntityId: tx._id });
   logActivity({ projectId: tx.projectId, actorId: req.userId!, type: 'finance:delete',
     message: `${req.user!.name}删除了一笔财务记录`, sourceType: 'finance', permissionGate: 'finance:manage' });

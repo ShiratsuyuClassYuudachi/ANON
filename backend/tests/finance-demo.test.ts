@@ -5,7 +5,7 @@ import { defaultRule } from '../src/services/financeRuleLogic';
 
 it('演示站镜像规则试算、版本冲突、绑定裁决、记账与严格响应裁剪', async () => {
   const db = await buildSeed();
-  expect(DB_VERSION).toBe(22);
+  expect(DB_VERSION).toBe(23);
   const projectPath = '/api/projects/p-demo';
   const financePath = projectPath + '/finance';
   const mock = (path: string, method = 'GET', body?: unknown, token = 'demo-token:' + db.currentUserId) =>
@@ -48,4 +48,26 @@ it('演示站镜像规则试算、版本冲突、绑定裁决、记账与严格�
   ]);
   expect((await mock(financePath + '/rules')).status).toBe(403);
   expect((await mock(financePath + '/export?scope=settlement')).status).toBe(403);
+
+  // F1 演示镜像：相似账检查、更正原因校验、乐观锁 409 与审计读取
+  db.currentUserId = 'u-demo';
+  const f1Create = await mock(financePath, 'POST', {
+    type: 'expense', amount: '300', payerUserId: 'u-demo', note: '演示印刷定金', attachmentDeferred: true,
+  });
+  expect(f1Create.status).toBe(201);
+  const f1Tx = (await f1Create.json()).transaction;
+  expect(f1Tx.attachmentDeferred).toBe(true);
+  const simRes = await mock(financePath + '/check-similar', 'POST', {
+    type: 'expense', amount: '300', payer: { kind: 'user', id: 'u-demo' },
+  });
+  expect((await simRes.json()).similar.length).toBeGreaterThanOrEqual(1);
+  expect((await mock(financePath + '/' + f1Tx.id, 'PATCH', { amount: '350', expectedVersion: 0 })).status).toBe(400);
+  const okAmend = await mock(financePath + '/' + f1Tx.id, 'PATCH', { amount: '350', expectedVersion: 0, reason: '加急费 50 元' });
+  expect(okAmend.status).toBe(200);
+  const txConflict = await mock(financePath + '/' + f1Tx.id, 'PATCH', { amount: '360', expectedVersion: 0, reason: '过期提交' });
+  expect(txConflict.status).toBe(409);
+  expect((await txConflict.json()).error.code).toBe('tx_version_conflict');
+  const audits = await (await mock(financePath + '/' + f1Tx.id + '/audits')).json();
+  expect(audits.audits).toHaveLength(1);
+  expect(audits.audits[0].changes).toEqual([{ field: 'amount', before: '300.00', after: '350.00' }]);
 });

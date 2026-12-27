@@ -79,10 +79,38 @@ export interface PersonalInvitePreview {
 export interface TxUser { userId: string; name: string; }
 export interface TransactionItem {
   id: string; type: 'income' | 'expense'; amountCents: number; note: string;
+  version?: number;
+  auditCount?: number;
+  attachmentDeferred?: boolean;
   payer: PersonRefView; splitAmong: TxUser[] | null;
   allocation?: { mode: AllocationMode; entries: ({ person: PersonRefView } & SplitAmounts)[] } | null;
   createdBy: string; createdByName: string; createdAt: string;
   attachments: { id: string; filename: string }[];
+}
+export interface TransactionAuditChange {
+  field: 'type' | 'amount' | 'payer' | 'allocation' | 'note' | 'attachments' | 'attachmentDeferred';
+  before: string;
+  after: string;
+}
+export interface TransactionAuditItem {
+  id: string;
+  action: 'amend' | 'attach' | 'detach';
+  fromVersion: number;
+  toVersion: number;
+  changes: TransactionAuditChange[];
+  reason: string;
+  operatorUserId: string;
+  operatorName: string;
+  createdAt: string;
+}
+export interface SimilarTransactionItem {
+  id: string;
+  type: 'income' | 'expense';
+  amountCents: number;
+  note: string;
+  payerName: string;
+  createdAt: string;
+  attachmentCount: number;
 }
 export interface TicketType { name: string; priceCents: number; count: number; }
 type SettlementResult = ReturnType<typeof computeFinanceSummary>;
