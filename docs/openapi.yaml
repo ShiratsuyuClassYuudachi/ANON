@@ -300,6 +300,42 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /api/me/pending-actions:
+    get:
+      tags: [个人资料]
+      summary: 跨活动「今天待我处理」工作台聚合
+      description: 需登录用户 JWT（拒收 API 密钥）。按本人全部有效项目成员身份与实时权限并发聚合待办、现场排班、舞台报名/正式件/定稿回执、QQ 整理草稿、物料跟货破损与财务实付转款。未授权模块直接跳过零数量泄露；单模块异常经 allSettled 隔离并在 degradedModules 中上报。
+      parameters:
+        - name: projectId
+          in: query
+          schema: { type: string }
+        - name: bucket
+          in: query
+          schema: { type: string, enum: [overdue_soon, confirm_me, waiting_others] }
+        - name: module
+          in: query
+          schema: { type: string, enum: [todos, work, stage_signups, stage_deliverables, stage_acks, intake_batches, materials_delivery, finance_transfers] }
+      responses:
+        '200':
+          description: 聚合结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [totals, degradedModules, groups]
+                properties:
+                  totals: { type: object }
+                  degradedModules:
+                    type: array
+                    items: { type: string }
+                  groups:
+                    type: array
+                    items: { type: object }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /api/me/qq-binding:
     delete:
       tags: [个人资料]
@@ -3605,6 +3641,286 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/finance/snapshots:
+    get:
+      tags: [财务]
+      summary: 获取结算快照列表、变脏状态与前置检查
+      description: 严格 finance:manage 返回全量快照摘要、最新快照、变脏检测与保存前置检查；非财务管理者仅返回本人出现在快照中的版本号、标题与本人净额（严禁泄露他人净额与公款汇总）。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema: { type: object }
+        '401':
+          description: 未认证（unauthorized）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    post:
+      tags: [财务]
+      summary: 固化保存新版结算快照
+      description: 仅严格 finance:manage 登录用户可用（拒收 API 密钥；仅有 project:manage 返回 403）。存在未裁决人员绑定规则冲突时返回 409 unresolved_rule_conflicts 阻断保存；保存后版本永久只读。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string, maxLength: 80 }
+                note: { type: string, maxLength: 500 }
+                expectedRuleRevision: { type: integer, minimum: 0 }
+      responses:
+        '201':
+          description: 保存成功
+          content:
+            application/json:
+              schema: { type: object }
+        '403':
+          description: 无严格财务管理权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 存在未裁决规则冲突（unresolved_rule_conflicts）或版本并发冲突
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/finance/snapshots/{ver}:
+    get:
+      tags: [财务]
+      summary: 查看指定版本结算快照与上一版逐人差额
+      description: 仅严格 finance:manage 可用。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: ver
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema: { type: object }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 快照不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/finance/snapshots/{ver}/statements/{personKey}:
+    get:
+      tags: [财务]
+      summary: 获取脱敏个人对账单（JSON / 纯文本 / CSV）
+      description: 严格字段白名单，仅返回目标人员本人的垫付、代收、指定分摊本人承担额、结算拆解与本人结清说明；严禁包含他人净额、全员名单、项目总收支、公款余额或资金缺口。严格 finance:manage 可查任意人员；普通成员仅可查本人（u:<userId> 或 user:<userId>），查他人返回 403。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: ver
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+        - name: personKey
+          in: path
+          required: true
+          schema: { type: string }
+        - name: format
+          in: query
+          schema: { type: string, enum: [json, text, csv] }
+      responses:
+        '200':
+          description: 个人对账单内容
+          content:
+            application/json:
+              schema: { type: object }
+            text/plain:
+              schema: { type: string }
+            text/csv:
+              schema: { type: string }
+        '403':
+          description: 仅可查看本人对账单（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: 快照或人员不存在（not_found）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/finance/transfers:
+    get:
+      tags: [财务]
+      summary: 获取展后实付转款记录与剩余净额核对表
+      description: 严格 finance:manage 返回全量转款、全员剩余净额 R_p = N_p - I_p + O_p、公款实时剩余现金与最小化剩余建议转账；普通成员仅返回与本人相关的转款记录及本人剩余净额摘要（绝不泄露他人与公款余额）。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema: { type: object }
+    post:
+      tags: [财务]
+      summary: 登记实付转款（独立于经营收支）
+      description: 仅严格 finance:manage 登录用户可用（拒收 API 密钥）。支持 JSON 或 multipart/form-data 附转款凭证（purpose=finance_transfer，仅财务及双方本人可读）；携带 clientOpId 幂等防重；绝不计入经营成本。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fromParty, toParty, amount]
+              properties:
+                clientOpId: { type: string }
+                snapshotVersion: { type: integer, nullable: true }
+                fromParty: { type: object }
+                toParty: { type: object }
+                amount: { oneOf: [{ type: number }, { type: string }] }
+                transferredAt: { type: string, format: date-time }
+                note: { type: string }
+      responses:
+        '201':
+          description: 登记成功
+          content:
+            application/json:
+              schema: { type: object }
+        '200':
+          description: 相同 clientOpId 幂等重放
+          content:
+            application/json:
+              schema: { type: object }
+        '403':
+          description: 无权限（forbidden）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/finance/transfers/{tid}/confirm:
+    post:
+      tags: [财务]
+      summary: 确认收讫或财务代记收讫
+      description: 拒收 API 密钥。收款人本人可自助确认收讫（mode=self）；严格 finance:manage 可代记收讫（mode=proxy，必填 sourceNote）。已 confirmed 重复提交幂等返回；已 reversed 返回 409。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: tid
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mode: { type: string, enum: [self, proxy] }
+                sourceNote: { type: string, maxLength: 300 }
+      responses:
+        '200':
+          description: 收讫确认成功
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: 代记缺少来源说明（source_note_required）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: 非法状态迁移（invalid_transfer_state）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/projects/{id}/finance/transfers/{tid}/dispute:
+    post:
+      tags: [财务]
+      summary: 对转款提出异议（冻结抵扣并标记需财务核对）
+      description: 拒收 API 密钥。转款双方本人或严格 finance:manage 可提交，必填 reason；置为 disputed 后暂不计入已抵扣余额。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: tid
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: 已标记争议
+          content:
+            application/json:
+              schema: { type: object }
+  /api/projects/{id}/finance/transfers/{tid}/reverse:
+    post:
+      tags: [财务]
+      summary: 冲销误录转款（保留留痕并恢复余额）
+      description: 仅严格 finance:manage 登录用户可用（拒收 API 密钥）。误录转款禁止硬删除，须填冲销原因置为 reversed 并自动恢复剩余差额。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: tid
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: 冲销成功
+          content:
+            application/json:
+              schema: { type: object }
   /api/projects/{id}/finance/check-similar:
     post:
       tags: [财务]
@@ -11742,6 +12058,74 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+  /api/projects/{id}/clone/preview:
+    post:
+      tags: [项目]
+      summary: 只读预览从往届活动复制结构
+      description: 需登录用户 JWT 且为来源项目成员（拒收 API 密钥）。纯只读零写入，按来源与目标活动时区计算日历日偏移换算待办与岗位日期，标出早于今天的过期警告，并显式返回绝不会复制的私密与历史业务清单。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [modules]
+              properties:
+                name: { type: string }
+                targetStartDate: { type: string, format: date-time, nullable: true }
+                targetEndDate: { type: string, format: date-time, nullable: true }
+                timezone: { type: string }
+                modules:
+                  type: array
+                  items: { type: string, enum: [stages, work, stage_signups, materials, physical, todos] }
+      responses:
+        '200':
+          description: 预览成功
+          content:
+            application/json:
+              schema: { type: object }
+  /api/projects/{id}/clone/apply:
+    post:
+      tags: [项目]
+      summary: 幂等应用结构复制创建新活动
+      description: 需登录用户 JWT 且为来源项目成员（拒收 API 密钥）。携带 clientOpId 幂等防重（连点仅建 1 个新活动）。严格仅复制勾选的白名单结构（阶段/岗位结构/默认关闭的舞台报名结构/物料两层分类树/在库归零的实物计划/无负责人的偏移待办），严禁复制成员、外部档案、联系方式、QQ 群绑定、财务流水、文件、旧报名行与公开令牌。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, modules]
+              properties:
+                clientOpId: { type: string }
+                name: { type: string }
+                targetStartDate: { type: string, format: date-time, nullable: true }
+                targetEndDate: { type: string, format: date-time, nullable: true }
+                timezone: { type: string }
+                modules:
+                  type: array
+                  items: { type: string, enum: [stages, work, stage_signups, materials, physical, todos] }
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema: { type: object }
+        '200':
+          description: 相同 clientOpId 幂等重放
+          content:
+            application/json:
+              schema: { type: object }
   /api/projects/{id}/people:
     get:
       tags: [项目]

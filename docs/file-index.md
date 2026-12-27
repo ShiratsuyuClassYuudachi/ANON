@@ -18,7 +18,7 @@
 | 认证/注册/会话 | routes/auth.ts、middleware/auth.ts、services/session.ts、utils/jwt.ts、models/{User,RefreshToken,InviteCode}.ts | pages/{Login,Register}.tsx、auth.tsx、api/client.ts | tests/auth.test.ts |
 | 项目/成员/角色/邀请 | routes/{projects,invites,personalInvites,externalMembers}.ts、models/{Project,Membership,ProjectInvite,ExternalMember,ExternalMemberBatchReceipt}.ts、services/{permissions,projectPeople,personBinding,roleDelegation}.ts | pages/{Projects,ProjectHome,InviteAccept,PersonalInvite}.tsx、project/{MembersTab,TaskAssigneePicker,RolesTab,SettingsTab}.tsx | tests/{projects,invites,external-members,personal-invites}.test.ts |
 | 待办（含模板/进度） | routes/todos.ts、models/{Todo,ReminderLog}.ts、services/{template,todos}.ts | project/{TodosTab,TodoFormDialog,TodoActionSheet}.tsx | tests/{todos,todo-complete,todo-updates,template}.test.ts |
-| 财务 | routes/finance.ts、models/{Transaction,TransactionAudit,FinanceRuleSet}.ts、services/{finance,financeEntries,financeAudits,financeRules,financeRuleLogic,financeKernel,financeCsv}.ts | project/FinanceTab.tsx、project/finance/（规则、结算、分摊、原账补凭证、更正对照、更正记录与导出）、demo/handlers/finance.ts（同契约） | tests/{finance,financeAudit,finance-rules,finance-kernel,finance-demo}.test.ts |
+| 财务 | routes/finance.ts、models/{Transaction,TransactionAudit,FinanceRuleSet,FinanceSnapshot,FinanceTransfer}.ts、services/{finance,financeEntries,financeAudits,financeSnapshots,financeStatement,financeTransfers,financeRules,financeRuleLogic,financeKernel,financeCsv}.ts | project/FinanceTab.tsx、project/finance/（规则、结算、分摊、原账补凭证、更正对照/记录、结算快照、个人对账单、实付转款追踪与导出）、demo/handlers/finance.ts（同契约） | tests/{finance,financeAudit,financeSnapshots,financeTransfers,finance-rules,finance-kernel,finance-demo}.test.ts |
 | 物料/资料库/文件 | routes/{materials,files}.ts、models/{Resource,ResourceType,ResourceVersion,MaterialBatch,File}.ts、services/{materialVisibility,materialUploads,materialBatch,preview,storage}.ts、middleware/upload.ts | project/MaterialsTab.tsx（两层类别/规格组筛选/类别管理/上传进度/小图与大图预览）、project/MaterialBatchUploadDialog.tsx（多文件3并发暂存/四态预览表/新旧缩略图并排对照/冲突重试）、components/{AuthImg,AuthMedia}.tsx | tests/{materials,material-uploads,materialBatch,files}.test.ts |
 | 实物/物资台账与送印验收 | routes/physical.ts、models/{PhysicalCategory,PhysicalItem,PhysicalItemLog,MaterialDelivery,MaterialReceipt}.ts、services/{materialDeliveries,materialReceipts}.ts | project/PhysicalTab.tsx、project/{DeliveryFormDialog,ReceiptFormDialog,DefectResolveDialog}.tsx | tests/{physical,materialDeliveries,materialReceipts}.test.ts |
 | 平台账号（加密） | routes/accounts.ts、models/PlatformAccount.ts、services/platformCrypto.ts | project/AccountsTab.tsx、crypto.ts（浏览器端加密） | tests/accounts.test.ts |
@@ -69,12 +69,12 @@
 - `qqWebhook.ts` — POST /api/qq/webhook：QQ 事件回调（op13 地址验证签名回包、op0 验签+去重+异步分发 handleQQEvent；须在全局 json() 前挂载取原始 body）
 - `auth.ts` — POST register/login/refresh/logout，JWT+refresh 轮换；/login 内嵌试用入口（trialLogin）
 - `admin.ts` — 超管邀请码 POST/GET /invite-codes
-- `me.ts` — 个人资料 GET/PATCH /（GET 响应含 qq:{enabled,bound}）、POST /onboarded、QQ 绑定 POST /qq-bind-code、DELETE /qq-binding
-- `projects.ts` — 项目 CRUD + roles/members/invites 子资源 + QQ 群绑定 POST /:id/qq-bind-code、DELETE/PATCH /:id/qq-binding/:groupOpenId（project:manage；PATCH 配置逐群订阅类型与 allowStageSignup 舞台授权）
+- `me.ts` — 个人资料 GET/PATCH /（GET 响应含 qq:{enabled,bound}）、POST /onboarded、QQ 绑定 POST /qq-bind-code、DELETE /qq-binding、R1 跨活动待处理工作台 GET /pending-actions（8 适配器并发容错 + 权限零泄露）
+- `projects.ts` — 项目 CRUD + roles/members/invites 子资源 + QQ 群绑定 POST /:id/qq-bind-code、DELETE/PATCH /:id/qq-binding/:groupOpenId + R2 下一届结构复制 POST /:id/clone/{preview,apply}（只读预览 + clientOpId 幂等创建）
 - `externalMembers.ts` — 未注册成员建档/查询/编辑/归档恢复、手动关联已入项账号；member:manage 管理，项目内成员可读
 - `invites.ts` — GET /:token 查询、POST /:token/accept
 - `todos.ts` — 待办 CRUD、模板 import/export、POST /:todoId/complete|updates
-- `finance.ts` — 账目 CRUD（含 expectedVersion 乐观锁 409 与必填更正原因）、POST /check-similar 48h 相似账检查、POST/DELETE /:txId/attachments 原账补/删凭证、GET /:txId/audits 更正记录、PATCH /ticket、GET /export（收支或结算 CSV），严格财务权限下的 /rules、/preview 与冲突裁决
+- `finance.ts` — 账目 CRUD（含 expectedVersion 乐观锁 409 与必填更正原因）、POST /check-similar 48h 相似账检查、POST/DELETE /:txId/attachments 原账补/删凭证、GET /:txId/audits 更正记录、F2 结算快照 /snapshots* 与脱敏个人对账单 /snapshots/:ver/statements/:personKey、F3 实付转款 /transfers*（登记/收讫/争议/冲销与剩余差额）、PATCH /ticket、GET /export（收支或结算 CSV），严格财务权限下的 /rules、/preview 与冲突裁决
 - `materials.ts` — 资料类型/资源/版本 CRUD（含 `DELETE /:resourceId/versions/:version` 与删除前 409 送印引用保护、活跃交付摘要）、preview/download、内联预览白名单（位图+PDF/Markdown/音视频）、M1 批量上传预览/提交/重试
 - `files.ts` — 双路由：项目内 POST 上传；/api/files GET /:id 下载（含 `stage_audition` / `stage_deliverable` RBAC 隔离与 `?inline=1` Range 206 流播放）
 - `physical.ts` — 实物分类/条目 CRUD、POST /items/:itemId/log、GET /summary、M2 送印/交付批次 `/deliveries*` CRUD 与 `/upgrade`、M3 分批到货验收 `/receipts/batch`、`/deliveries/:did/receipts*`、`/deliveries/:did/defects/:defectId/resolve` 与冲销纠错
@@ -112,6 +112,9 @@
 - `Transaction.ts` — 财务：混合付款身份、四种支出分摊、旧 splitAmong 兼容、optimisticConcurrency 版本锁与 attachmentDeferred 待补标记
 - `TransactionAudit.ts` — F1 账目更正与凭证变动审计：action（amend/attach/detach）、版本号跃迁、字段变更前后值（已删附件仅留文件名）与原因
 - `FinanceRuleSet.ts` — 公款池规则、逐项绑定冲突与项目单文档版本锁
+- `FinanceSnapshot.ts` — F2 不可变结算版本快照（按 `{ projectId, version }` 唯一固化账目修订号、规则版本、逐人净额与告警快照）
+- `FinanceTransfer.ts` — F3 展后实付转款记录（`clientOpId` 幂等、收讫/代记/争议/冲销状态与 `finance_transfer` 独立凭证）
+- `ProjectCloneJob.ts` — R2 跨届结构复制幂等任务（`{ createdBy, clientOpId }` 唯一）
 - `Resource.ts` / `ResourceType.ts` / `ResourceVersion.ts` / `File.ts` — 资料库：两层类别（parentId）→资源→版本→文件；ResourceType 导出共用 visibilitySchema
 - `PhysicalCategory.ts` / `PhysicalItem.ts` / `PhysicalItemLog.ts` — 实物台账：分类(含默认常量)/条目(状态枚举+中文标签)/操作日志
 - `PlatformAccount.ts` — 平台账号：platform/mode/passwordCipher/visibility
@@ -137,6 +140,10 @@
 - `demoSeed.ts` — seedDemoData/deleteDemoData（CLI 与试用共用）
 - `financeEntries.ts` — 网页与 QQ 共用账目创建、人民币金额转分与混合身份校验
 - `financeAudits.ts` — F1 账目快照捕获、字段级 diff 计算、审计记录写入/查询/计数与按权限隔离的 48h 相似账检查
+- `financeSnapshots.ts` / `financeStatement.ts` — F2 结算快照前置检查、变脏检测、版本差额拆解与零泄露脱敏个人对账单（JSON/纯文本/CSV）
+- `financeTransfers.ts` — F3 实付转款剩余净额守恒计算（`R_p = N_p - I_p + O_p`）、公款剩余现金、超付/争议核对标记与最小化剩余建议转账
+- `meInbox.ts` — R1 跨活动「今天待我处理」8 模块并发容错聚合与权限零泄露过滤
+- `projectClone.ts` / `template.ts` — R2 下一届结构选择性复制（时区日历日偏移换算、严格零私密残留白名单与幂等任务）
 - `personRefs.ts` / `financeFiles.ts` — 经济身份历史归并、凭证归属与重试清理
 - `personalInvites.ts` / `personBinding.ts` — 专属邀请签发、配额、绑定锁、提交恢复与清扫
 - `roleDelegation.ts` / `trialIdentity.ts` — 角色委派与试用来源校验
@@ -219,7 +226,7 @@
 
 ### 页面 `src/pages/`
 - `Login.tsx` / `Register.tsx` — 登录 / 邀请码注册（演示模式一键进入、表单错误提示；与 InviteAccept 共用 AuthShell）
-- `Projects.tsx` — 我的活动列表：总览内联统计、名称/说明/阶段搜索、标准四档文字健康状态（正常/留意/预警/紧急）与进度卡片、新建防重复提交
+- `Projects.tsx` — 我的活动列表：顶部可折叠 R1「今天待我处理」跨活动工作台（`MePendingInbox.tsx`）、R2「从往届复制结构」两步向导（`ProjectCloneWizardDialog.tsx`）、总览内联统计、名称/说明/阶段搜索、健康状态与进度卡片
 - `ProjectHome.tsx` — 活动工作区壳层：桌面企划册四组书脊目录栏（底部含现场模式与主题/账号控制）、移动端 5 格固定底栏（看板/待办/财务/物料/更多，无财务权限自动收为 4 格）及含风格日夜切换的「更多板块」抽屉；PWA 指引由本页持有
 - `OnsitePage.tsx` — 现场模式：顶栏含主题切换、舞台定稿查表入口（不受 ±24h 限制，支持 `?lookup=<rid>` 全宽免计时查表与双岗回执）、签到/完成/异常上报（离线入队）、舞台执行卡（可选计时模式，按 tools:manage 显隐）、失物登记入口（复用 LostFoundItemDialog，按 myPermissions 显隐）、30s 轮询
 - `WorkSheetPrint.tsx` — 现场排班单打印页（按人/全员 A4 分页，现场岗位表格）
@@ -256,7 +263,7 @@
 - `TodosTab.tsx` + `TodoFormDialog.tsx` + `TodoActionSheet.tsx` — 待办列表无框筛选与细横线分组、错误/加载/空态、报进度与表单（日期支持开展倒排）
 - `FinanceTab.tsx` — 账目与结算、分账规则切换及门票设置，金额格式化见 `src/lib/financeMoney.ts`
 - `finance/{FinanceOverview,FinanceSettlement,FinanceTransactionList}.tsx` — 经营汇总、净额拆解与资金流、收支明细
-- `finance/{FinanceEntryOverlay,FinanceAttachDialog,FinanceAmendDiffDialog,FinanceAuditHistoryDrawer,ExpenseAllocationEditor,FinanceRulesPanel,FinanceExportDialog}.tsx` — 记账（稍后补凭证与 48h 相似账提醒）、原账补传凭证、两步变更前后对照与冲突刷新、更正记录时间线、分摊校验、规则试算与冲突处理、CSV 导出。配图见 `public/help/{tab-finance,finance-edit-amount,finance-rules}.png`
+- `finance/{FinanceEntryOverlay,FinanceAttachDialog,FinanceAmendDiffDialog,FinanceAuditHistoryDrawer,SnapshotDiffPanel,PersonalStatementDialog,TransferRecordDialog,TransferListPanel,ExpenseAllocationEditor,FinanceRulesPanel,FinanceExportDialog}.tsx` — 记账（稍后补凭证与 48h 相似账提醒）、原账补传凭证、两步变更前后对照与冲突刷新、更正记录时间线、结算版本快照与差额对比、脱敏个人对账单、实付转款与剩余差额追踪、分摊校验、规则试算与冲突处理、CSV 导出。配图见 `public/help/{tab-finance,finance-edit-amount,finance-rules}.png`
 - `MaterialsTab.tsx` — 两层分类联动筛选（「本分类及子分类 / 仅本分类」）、规格组快速筛选、搜索排序、分类管理、批量上传入口、资料编辑（含规格组/规格标签）上传与预览；文件资料卡片（并列展示最新/已送印双标与交付后更新提醒）、版本切换、确认送印入口与可见范围弹窗；实物入口及帮助截图 public/help/materials-*.png
 - `MaterialBatchUploadDialog.tsx` — 批量上传/换稿宽弹层：多文件拖放与 3 并发分片暂存、原生 progress 进度、四态智能匹配预览表（容器查询响应式堆叠）、新旧缩略图并排对照、规格组归集与版本冲突单行重试
 - `DeliveryFormDialog.tsx` — M2 确认送印/标记交付与交付后有更新决策弹层（原单改版 vs 另开加印批次）

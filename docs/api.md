@@ -170,6 +170,16 @@ interface FileMeta { id: string; filename: string; mime: string; size: number }
 响应 201：`{ project: ProjectDetail }`
 创建者自动成为成员，角色为「主办」。
 
+### GET /api/me/pending-actions（R1，登录用户 JWT + `rejectApiKey`）
+
+跨活动「今天待我处理」工作台聚合。支持可选查询参数 `projectId`、`bucket`（`overdue_soon` / `confirm_me` / `waiting_others`）、`module`。按本人有效成员身份与实时权限并发聚合待办、现场排班、舞台报名/正式件/定稿回执、QQ 整理草稿、物料跟货破损与财务实付转款；无权限模块零数量泄露；单模块异常隔离并在 `degradedModules[]` 中上报。
+
+### POST /api/projects/:id/clone/preview & POST /api/projects/:id/clone/apply（R2，登录用户 JWT + `rejectApiKey`）
+
+从往届活动选择性复制筹备结构（可选模块：`stages` / `work` / `stage_signups` / `materials` / `physical` / `todos`）：
+- `preview` 纯只读零写入，按活动时区日历日偏移换算新日期（标注早于今天的过期警告）并列出不复制的私密清单；
+- `apply` 携带 `clientOpId` 幂等防重创建新活动，严禁复制成员、外部档案、联系方式、QQ 群绑定、财务流水、文件、旧报名行与公开令牌；实物在库/使用/损耗全归 0 且状态置 `planned`，新报名批次强制关闭对外报名。
+
 ### GET /api/projects
 
 响应 200：`{ projects: ProjectSummary[] }`（仅自己参与的）
@@ -722,7 +732,29 @@ QQ 开放平台事件回调入口。管理端配置回调地址 `https://<域名
 
 ### GET /api/projects/:id/finance/export
 
-`scope=transactions`（默认）导出收支明细，`scope=settlement` 导出结算拆解表。按人员筛选用 `personKind=user|external` 和 `personId`，兼容 `userId`。人员筛选及结算导出均需严格 `finance:manage`。结算表过滤后仍含项目公款汇总。响应为 UTF-8 带 BOM 的 CSV，内置表格公式注入防护。
+`scope=transactions`（默认）导出收支明细，`scope=settlement` 导出结算拆解表。按人员筛选用 `personKind=user|external` 和 `personId`，兼容 `userId`。人员筛选及结算导出均需严格 `finance:manage`。结算表过滤后仍含项目公款汇总（财务内部总表，勿直接发给个人）。响应为 UTF-8 带 BOM 的 CSV，内置表格公式注入防护。
+
+### GET /api/projects/:id/finance/snapshots & POST /api/projects/:id/finance/snapshots（F2）
+
+- `GET`：严格 `finance:manage` 返回全量快照元数据、最新快照、变脏检测 `dirtyState` 与保存前检查清单 `precheck`；普通成员仅返回本人出现在快照中的版本号、标题与本人净额（严禁泄露他人和公款汇总）。
+- `POST`（严格 `finance:manage` + `rejectApiKey`，仅有 `project:manage` 返 403）：固化保存第 N 版只读结算快照 `{ title?, note?, expectedRuleRevision? }`；存在未裁决绑定规则冲突返回 `409 unresolved_rule_conflicts`。
+
+### GET /api/projects/:id/finance/snapshots/:ver（F2，严格 `finance:manage`）
+
+返回指定版本只读快照及与上一版的逐人差额拆解 `diffFromPrevious`。
+
+### GET /api/projects/:id/finance/snapshots/:ver/statements/:personKey（F2）
+
+生成严格字段白名单的脱敏个人对账单（支持 `?format=json|text|csv`，兼容 `u:<id>` / `user:<id>`）。仅包含本人垫付、代收、指定分摊本人承担额、个人结算拆解与本人结清说明，严禁含他人净额、全员名单、项目总收支或公款余额。严格 `finance:manage` 可查任意人员；普通成员仅可查本人（查他人返 403）。
+
+### GET/POST /api/projects/:id/finance/transfers & POST .../confirm|dispute|reverse（F3）
+
+独立于 `Transaction`（绝不计入经营成本），记录展后实付结清转款：
+- `GET /transfers`：严格 `finance:manage` 返回全量转款与 `reconciliation`（剩余净额 `R_p = N_p - I_p + O_p`、公款实时剩余现金、超付/争议 `needsReview` 警示与最小化剩余建议转账）；普通成员仅返回本人相关转款与本人剩余净额摘要。
+- `POST /transfers`（严格 `finance:manage` + `rejectApiKey`）：携带 `clientOpId` 幂等登记转款，支持 `multipart/form-data` 上传回执凭证（`File.purpose = 'finance_transfer'`，仅财务及双方本人可下载）。
+- `POST /transfers/:tid/confirm`（`rejectApiKey`）：收款人本人自助确认收讫（`mode: 'self'`）或财务代记收讫（`mode: 'proxy'`，必填 `sourceNote`），重复确认幂等，已冲销返 409。
+- `POST /transfers/:tid/dispute`（`rejectApiKey`）：转款双方本人或财务提交异议（必填 `reason`），暂不抵扣剩余余额并标需财务核对。
+- `POST /transfers/:tid/reverse`（严格 `finance:manage` + `rejectApiKey`）：禁止硬删除误录转款，冲销（必填 `reason`）置为 `reversed` 并恢复剩余余额。
 
 ---
 
