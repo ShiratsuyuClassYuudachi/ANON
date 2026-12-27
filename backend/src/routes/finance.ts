@@ -6,6 +6,7 @@ import { loadMembership, requirePermission } from '../middleware/projectAccess';
 import { upload } from '../middleware/upload';
 import { File } from '../models/File';
 import { FinanceSnapshot } from '../models/FinanceSnapshot';
+import { FinanceTransfer, type ITransferParty } from '../models/FinanceTransfer';
 import { Transaction, type PersonRef, type TransactionAllocation, type TransactionDoc } from '../models/Transaction';
 import { TransactionAudit } from '../models/TransactionAudit';
 import { ACTIVE_USER_FILTER, User } from '../models/User';
@@ -24,6 +25,13 @@ import {
   personalStatementCsv,
   personalStatementText,
 } from '../services/financeStatement';
+import {
+  computeTransferReconciliation,
+  parseTransferParty,
+  partyKey,
+  saveTransferFiles,
+  serializeTransfers,
+} from '../services/financeTransfers';
 import {
   captureTransactionSnapshot,
   countTransactionAudits,
@@ -563,6 +571,255 @@ financeRouter.get('/snapshots/:ver/statements/:personKey', ah(async (req, res) =
   }
   if (format !== 'json') throw new AppError(400, 'bad_request', '导出格式无效，仅支持 json / text / csv');
   res.json({ statement });
+}));
+
+// --- F3: 实付转款登记、收讫、争议、冲销与剩余差额（必须注册在 /:txId 之前） ---
+
+function transferPartyRefs(transfers: { fromParty: ITransferParty; toParty: ITransferParty }[]): PersonRef[] {
+  const refs: PersonRef[] = [];
+  for (const t of transfers) {
+    if (t.fromParty.kind !== 'pool' && t.fromParty.id) refs.push({ kind: t.fromParty.kind, id: t.fromParty.id });
+    if (t.toParty.kind !== 'pool' && t.toParty.id) refs.push({ kind: t.toParty.kind, id: t.toParty.id });
+  }
+  return refs;
+}
+
+financeRouter.get('/transfers', ah(async (req, res) => {
+  const project = req.project!;
+  const allTransfers = await FinanceTransfer.find({ projectId: project._id }).sort({ transferredAt: -1, createdAt: -1 });
+  const transactions = await Transaction.find({ projectId: project._id }).sort({ createdAt: -1, _id: -1 });
+  const { state, view } = await financeContext(project._id, transactions);
+  const extraRefs: PersonRef[] = [
+    ...state.rules.filter((r) => r.source === 'explicit').map((r) => ({ kind: r.person.kind, id: new Types.ObjectId(r.person.id) })),
+    ...state.conflicts.map((c) => ({ kind: 'user' as const, id: new Types.ObjectId(c.targetUserId) })),
+    ...transferPartyRefs(allTransfers),
+  ];
+  const directory = await loadFinancePeople(project._id, transactions, extraRefs);
+  const summary = buildSummary(project, transactions, view.rules, directory.resolve);
+  const reconciliation = computeTransferReconciliation({
+    summary,
+    transfers: allTransfers,
+    resolve: directory.resolve,
+    hasUnresolvedConflicts: view.conflicts.length > 0,
+  });
+
+  if (strictFinance(req)) {
+    const transfers = await serializeTransfers(allTransfers, directory);
+    res.json({ strict: true, transfers, reconciliation });
+    return;
+  }
+
+  // 普通成员：仅返回与本人相关的转款记录及本人残余净额摘要，绝不泄露他人与公款池余额
+  const myKey = 'u:' + req.userId!;
+  const mine = allTransfers.filter(
+    (t) => partyKey(t.fromParty, directory.resolve) === myKey || partyKey(t.toParty, directory.resolve) === myKey,
+  );
+  const myRow = reconciliation.perPerson.find((p) => p.personKey === myKey) ?? null;
+  const transfers = await serializeTransfers(mine, directory);
+  res.json({ strict: false, myPersonKey: myKey, transfers, myReconciliation: myRow });
+}));
+
+financeRouter.post('/transfers', rejectApiKey, requireStrictFinance, upload.array('files', 6), ah(async (req, res) => {
+  const files = (req.files as Express.Multer.File[]) ?? [];
+  const project = req.project!;
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const clientOpId = typeof body.clientOpId === 'string' && body.clientOpId.trim()
+    ? body.clientOpId.trim().slice(0, 100)
+    : `tr-${new Types.ObjectId().toString()}`;
+
+  // 幂等检查：相同 clientOpId 直接返回既有转款记录
+  const existing = await FinanceTransfer.findOne({ projectId: project._id, clientOpId });
+  if (existing) {
+    const paths = files.map((f) => f.path);
+    await Promise.all(paths.map((p) => unlink(p).catch(() => {})));
+    const transactions = await Transaction.find({ projectId: project._id });
+    const directory = await loadFinancePeople(project._id, transactions, transferPartyRefs([existing]));
+    const [transfer] = await serializeTransfers([existing], directory);
+    res.status(200).json({ deduplicated: true, transfer });
+    return;
+  }
+
+  const transferId = new Types.ObjectId();
+  let savedFileIds: Types.ObjectId[] = [];
+  try {
+    const fromParty = parseTransferParty(jsonValue(body.fromParty));
+    const toParty = parseTransferParty(jsonValue(body.toParty));
+    if (fromParty.kind === 'pool' && toParty.kind === 'pool') {
+      throw new AppError(400, 'bad_request', '付款方与收款方不能同为公款池');
+    }
+    if (fromParty.kind === toParty.kind && String(fromParty.id ?? '') === String(toParty.id ?? '')) {
+      throw new AppError(400, 'bad_request', '付款方与收款方不能为同一人');
+    }
+    const amountCents = parseAmount(body.amount);
+    const transferredAt = body.transferredAt ? new Date(String(body.transferredAt)) : new Date();
+    if (Number.isNaN(transferredAt.getTime())) throw new AppError(400, 'bad_request', '转款时间格式无效');
+    let snapshotVersion: number | null = null;
+    if (body.snapshotVersion !== undefined && body.snapshotVersion !== '' && body.snapshotVersion !== null) {
+      const sv = Number(body.snapshotVersion);
+      if (!Number.isInteger(sv) || sv < 1) throw new AppError(400, 'bad_request', '关联快照版本号无效');
+      snapshotVersion = sv;
+    }
+    const note = typeof body.note === 'string' ? body.note.trim().slice(0, 500) : '';
+
+    savedFileIds = await saveTransferFiles(files, project._id, req.user!._id, transferId);
+    let doc;
+    try {
+      doc = await FinanceTransfer.create({
+        _id: transferId,
+        projectId: project._id,
+        clientOpId,
+        snapshotVersion,
+        fromParty,
+        toParty,
+        amountCents,
+        transferredAt,
+        note,
+        attachmentFileIds: savedFileIds,
+        status: 'paid_pending_confirm',
+        createdBy: req.user!._id,
+      });
+    } catch (error) {
+      if ((error as { code?: number })?.code === 11000) {
+        const dup = await FinanceTransfer.findOne({ projectId: project._id, clientOpId });
+        if (dup) {
+          if (savedFileIds.length) {
+            await File.updateMany({ _id: { $in: savedFileIds } }, { $set: { pendingDeleteAt: new Date() } });
+          }
+          const transactions = await Transaction.find({ projectId: project._id });
+          const directory = await loadFinancePeople(project._id, transactions, transferPartyRefs([dup]));
+          const [transfer] = await serializeTransfers([dup], directory);
+          res.status(200).json({ deduplicated: true, transfer });
+          return;
+        }
+      }
+      throw error;
+    }
+
+    logActivity({
+      projectId: project._id,
+      actorId: req.userId!,
+      type: 'finance:transfer',
+      message: `${req.user!.name}登记了一笔 ¥${(amountCents / 100).toFixed(2)} 结算转款`,
+      sourceType: 'finance',
+      permissionGate: 'finance:manage',
+    });
+
+    const transactions = await Transaction.find({ projectId: project._id });
+    const directory = await loadFinancePeople(project._id, transactions, transferPartyRefs([doc]));
+    const [transfer] = await serializeTransfers([doc], directory);
+    res.status(201).json({ deduplicated: false, transfer });
+  } catch (error) {
+    if (savedFileIds.length && !(await FinanceTransfer.exists({ _id: transferId }))) {
+      await File.updateMany({ _id: { $in: savedFileIds } }, { $set: { pendingDeleteAt: new Date() } });
+    }
+    throw error;
+  } finally {
+    const paths = files.map((f) => f.path);
+    if (paths.length) {
+      const kept = new Set(await File.find({ path: { $in: paths } }).distinct('path'));
+      await Promise.all(paths.filter((p) => !kept.has(p)).map((p) => unlink(p).catch(() => {})));
+    }
+  }
+}));
+
+financeRouter.post('/transfers/:tid/confirm', rejectApiKey, ah(async (req, res) => {
+  const project = req.project!;
+  if (!Types.ObjectId.isValid(req.params.tid)) throw new AppError(404, 'not_found', '转款记录不存在');
+  const tr = await FinanceTransfer.findOne({ _id: req.params.tid, projectId: project._id });
+  if (!tr) throw new AppError(404, 'not_found', '转款记录不存在');
+  const transactions = await Transaction.find({ projectId: project._id });
+  const directory = await loadFinancePeople(project._id, transactions, transferPartyRefs([tr]));
+  const myKey = 'u:' + req.userId!;
+  const toKey = partyKey(tr.toParty, directory.resolve);
+  const isStrict = strictFinance(req);
+  const isRecipientSelf = toKey === myKey;
+  if (!isStrict && !isRecipientSelf) {
+    throw new AppError(403, 'forbidden', '仅收款人本人或财务管理者可确认收讫');
+  }
+  if (tr.status === 'reversed') {
+    throw new AppError(409, 'invalid_transfer_state', '已冲销的转款无法确认收讫');
+  }
+  if (tr.status === 'confirmed') {
+    const [transfer] = await serializeTransfers([tr], directory);
+    res.json({ deduplicated: true, transfer });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const mode: 'self' | 'proxy' = isRecipientSelf && body.mode !== 'proxy'
+    ? 'self'
+    : (tr.toParty.kind === 'pool' && isStrict ? 'self' : 'proxy');
+  const sourceNote = typeof body.sourceNote === 'string' ? body.sourceNote.trim().slice(0, 300) : '';
+  if (mode === 'proxy') {
+    if (!isStrict) throw new AppError(403, 'forbidden', '仅财务管理者可代记收讫');
+    if (!sourceNote) throw new AppError(400, 'source_note_required', '财务代记收讫时须填写确认来源与时间（如 QQ 私聊确认已收）');
+  }
+
+  tr.status = 'confirmed';
+  tr.confirmedBy = req.user!._id;
+  tr.confirmedAt = new Date();
+  tr.confirmMode = mode;
+  tr.confirmSourceNote = sourceNote;
+  tr.disputeReason = '';
+  await tr.save();
+
+  const [transfer] = await serializeTransfers([tr], directory);
+  res.json({ deduplicated: false, transfer });
+}));
+
+financeRouter.post('/transfers/:tid/dispute', rejectApiKey, ah(async (req, res) => {
+  const project = req.project!;
+  if (!Types.ObjectId.isValid(req.params.tid)) throw new AppError(404, 'not_found', '转款记录不存在');
+  const tr = await FinanceTransfer.findOne({ _id: req.params.tid, projectId: project._id });
+  if (!tr) throw new AppError(404, 'not_found', '转款记录不存在');
+  const transactions = await Transaction.find({ projectId: project._id });
+  const directory = await loadFinancePeople(project._id, transactions, transferPartyRefs([tr]));
+  const myKey = 'u:' + req.userId!;
+  const isParticipant = partyKey(tr.fromParty, directory.resolve) === myKey || partyKey(tr.toParty, directory.resolve) === myKey;
+  if (!strictFinance(req) && !isParticipant) {
+    throw new AppError(403, 'forbidden', '仅转款双方本人或财务管理者可提出异议');
+  }
+  if (tr.status === 'reversed') {
+    throw new AppError(409, 'invalid_transfer_state', '已冲销的转款无法提出异议');
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 500) : '';
+  if (!reason) throw new AppError(400, 'reason_required', '请填写异议说明');
+
+  tr.status = 'disputed';
+  tr.disputeReason = reason;
+  tr.disputedBy = req.user!._id;
+  tr.disputedAt = new Date();
+  await tr.save();
+
+  const [transfer] = await serializeTransfers([tr], directory);
+  res.json({ transfer });
+}));
+
+financeRouter.post('/transfers/:tid/reverse', rejectApiKey, requireStrictFinance, ah(async (req, res) => {
+  const project = req.project!;
+  if (!Types.ObjectId.isValid(req.params.tid)) throw new AppError(404, 'not_found', '转款记录不存在');
+  const tr = await FinanceTransfer.findOne({ _id: req.params.tid, projectId: project._id });
+  if (!tr) throw new AppError(404, 'not_found', '转款记录不存在');
+  const transactions = await Transaction.find({ projectId: project._id });
+  const directory = await loadFinancePeople(project._id, transactions, transferPartyRefs([tr]));
+  if (tr.status === 'reversed') {
+    const [transfer] = await serializeTransfers([tr], directory);
+    res.json({ deduplicated: true, transfer });
+    return;
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 500) : '';
+  if (!reason) throw new AppError(400, 'reason_required', '冲销转款须填写冲销原因');
+
+  tr.status = 'reversed';
+  tr.reversalReason = reason;
+  tr.reversedBy = req.user!._id;
+  tr.reversedAt = new Date();
+  await tr.save();
+
+  const [transfer] = await serializeTransfers([tr], directory);
+  res.json({ deduplicated: false, transfer });
 }));
 
 async function editableTransaction(req: Request) {

@@ -149,6 +149,32 @@ export interface DbFinanceSnapshot {
   createdAt: string;
 }
 
+export interface DbFinanceTransfer {
+  id: string;
+  projectId: string;
+  clientOpId: string;
+  snapshotVersion: number | null;
+  fromParty: { kind: 'user' | 'external' | 'pool'; id?: string | null };
+  toParty: { kind: 'user' | 'external' | 'pool'; id?: string | null };
+  amountCents: number;
+  transferredAt: string;
+  note: string;
+  attachmentFileIds: string[];
+  status: 'paid_pending_confirm' | 'confirmed' | 'disputed' | 'reversed';
+  confirmedBy?: string | null;
+  confirmedAt?: string | null;
+  confirmMode?: 'self' | 'proxy' | null;
+  confirmSourceNote?: string;
+  disputeReason?: string;
+  disputedBy?: string | null;
+  disputedAt?: string | null;
+  reversalReason?: string;
+  reversedBy?: string | null;
+  reversedAt?: string | null;
+  createdBy: string;
+  createdAt: string;
+}
+
 export interface DbResourceType {
   id: string;
   projectId: string;
@@ -841,6 +867,7 @@ export interface Db {
   transactions: DbTransaction[];
   transactionAudits?: DbTransactionAudit[];
   financeSnapshots?: DbFinanceSnapshot[];
+  financeTransfers?: DbFinanceTransfer[];
   financeRules: Record<string, RuleState>;
   resourceTypes: DbResourceType[];
   resources: DbResource[];

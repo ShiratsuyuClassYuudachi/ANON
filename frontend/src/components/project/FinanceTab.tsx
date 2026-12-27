@@ -26,6 +26,7 @@ import FinanceSettlement from './finance/FinanceSettlement';
 import FinanceTransactionList from './finance/FinanceTransactionList';
 import PersonalStatementDialog from './finance/PersonalStatementDialog';
 import SnapshotDiffPanel from './finance/SnapshotDiffPanel';
+import TransferListPanel from './finance/TransferListPanel';
 
 interface Props { project: ProjectDetail; members: Member[]; people: PersonRosterItem[]; myPermissions: string[] }
 interface TicketRow { name: string; price: string; count: string }
@@ -198,6 +199,13 @@ export default function FinanceTab({ project, members, people, myPermissions }: 
           onOpenStatement={(version, personKey) => setStatementTarget({ version, personKey })}
         />
       )}
+      <TransferListPanel
+        path={path}
+        strict={strict}
+        myUserId={user?.id}
+        refreshKey={snapshotRefresh}
+        snapshotVersion={activeSnapshot?.version ?? null}
+      />
       {loading && <Skeleton className="h-28 w-full" />}
       {!loading && !err && <FinanceTransactionList
         transactions={transactions}

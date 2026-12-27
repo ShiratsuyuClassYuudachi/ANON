@@ -214,6 +214,73 @@ export interface PersonalStatement {
     amountCents: number;
   }[];
 }
+
+export interface FinanceTransferParty {
+  kind: 'user' | 'external' | 'pool';
+  id: string | null;
+  personKey: string;
+  name: string;
+}
+
+export type FinanceTransferStatus = 'paid_pending_confirm' | 'confirmed' | 'disputed' | 'reversed';
+
+export interface FinanceTransferItem {
+  id: string;
+  clientOpId: string;
+  snapshotVersion: number | null;
+  fromParty: FinanceTransferParty;
+  toParty: FinanceTransferParty;
+  amountCents: number;
+  transferredAt: string;
+  note: string;
+  attachments: { id: string; filename: string }[];
+  status: FinanceTransferStatus;
+  confirmedBy: string | null;
+  confirmedByName: string | null;
+  confirmedAt: string | null;
+  confirmMode: 'self' | 'proxy' | null;
+  confirmSourceNote: string;
+  disputeReason: string;
+  disputedByName: string | null;
+  disputedAt: string | null;
+  reversalReason: string;
+  reversedByName: string | null;
+  reversedAt: string | null;
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+}
+
+export interface TransferReconciliationPerson {
+  personKey: string;
+  kind: 'user' | 'external';
+  id: string;
+  name: string;
+  status: string;
+  netCents: number;
+  receivedCents: number;
+  paidOutCents: number;
+  pendingConfirmInCents: number;
+  pendingConfirmOutCents: number;
+  disputedCount: number;
+  disputedCents: number;
+  remainingNetCents: number;
+  needsReview: boolean;
+  reviewReason: string;
+}
+
+export interface TransferReconciliation {
+  availablePoolCashCents: number;
+  remainingPoolCashCents: number;
+  poolRemittedInCents: number;
+  poolPaidOutCents: number;
+  perPerson: TransferReconciliationPerson[];
+  remainingSettlement: { from: { personKey: string; name: string }; to: { personKey: string; name: string }; amountCents: number }[];
+  remainingExecutablePayouts: { person: { personKey: string; name: string }; amountCents: number }[];
+  remainingUnfundedPayables: { person: { personKey: string; name: string }; amountCents: number }[];
+  remainingProjectRemittances: { person: { personKey: string; name: string }; amountCents: number }[];
+  needsReviewCount: number;
+}
 export interface TicketType { name: string; priceCents: number; count: number; }
 type SettlementResult = ReturnType<typeof computeFinanceSummary>;
 export type FinanceSummary = Partial<SettlementResult> & Pick<SettlementResult, 'incomeCents' | 'expenseCents' | 'profitCents'> & {
