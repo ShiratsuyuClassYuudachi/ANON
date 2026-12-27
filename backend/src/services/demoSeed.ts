@@ -29,6 +29,7 @@ import { PhysicalItem } from '../models/PhysicalItem';
 import { PhysicalItemLog } from '../models/PhysicalItemLog';
 import { PlatformAccount } from '../models/PlatformAccount';
 import { Project } from '../models/Project';
+import { ProjectCloneJob } from '../models/ProjectCloneJob';
 import { ProjectInvite } from '../models/ProjectInvite';
 import { PushSubscription } from '../models/PushSubscription';
 import { ReminderLog } from '../models/ReminderLog';
@@ -498,6 +499,7 @@ export async function deleteDemoData(ref: {
   }).distinct('_id');
   for (const id of [projectId, ...spawned]) await deleteDemoProject(id);
   await PushSubscription.deleteMany({ userId: { $in: userIds } });
+  await ProjectCloneJob.deleteMany({ createdBy: { $in: userIds } });
   await IntakeBatch.deleteMany({ ownerUserId: { $in: userIds } });
   await MaterialBatch.deleteMany({ createdBy: { $in: userIds } });
   await Membership.deleteMany({ userId: { $in: userIds } });

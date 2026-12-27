@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { CalendarDays, Loader2, Plus, Search, X } from 'lucide-react';
+import { CalendarDays, Copy, Loader2, Plus, Search, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '../api/client';
 import { eventCountdown } from '../lib/datetime';
@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { FormOverlay } from '@/components/FormOverlay';
 import MePendingInbox from '@/components/MePendingInbox';
+import ProjectCloneWizardDialog from '@/components/ProjectCloneWizardDialog';
 
 const HEALTH: Record<HealthStatus, { label: string; variant: 'success-soft' | 'warning-soft' | 'destructive' }> = {
   normal: { label: '正常', variant: 'success-soft' },
@@ -28,6 +29,7 @@ export default function Projects() {
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [cloneOpen, setCloneOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [query, setQuery] = useState('');
 
@@ -80,9 +82,16 @@ export default function Projects() {
       <section aria-labelledby="projects-heading">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 id="projects-heading" className="editorial-title">我的活动</h1>
-          <Button data-tour="new-project" onClick={() => setCreateOpen(true)}>
-            <Plus aria-hidden="true" /> 新建活动
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {projects && projects.length > 0 && (
+              <Button variant="outline" onClick={() => setCloneOpen(true)}>
+                <Copy className="size-4" aria-hidden="true" /> 从往届复制结构
+              </Button>
+            )}
+            <Button data-tour="new-project" onClick={() => setCreateOpen(true)}>
+              <Plus aria-hidden="true" /> 新建活动
+            </Button>
+          </div>
         </div>
         <dl className="editorial-band mt-5 grid-cols-3 py-4">
           {stats.map((s) => (
@@ -201,6 +210,15 @@ export default function Projects() {
           <Button type="submit" className="w-full" disabled={creating || !name.trim()}>{creating && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}{creating ? '创建中…' : '创建活动'}</Button>
         </form>
       </FormOverlay>
+
+      {projects && projects.length > 0 && (
+        <ProjectCloneWizardDialog
+          open={cloneOpen}
+          projects={projects}
+          onClose={() => setCloneOpen(false)}
+          onCreated={load}
+        />
+      )}
     </div>
   );
 }
