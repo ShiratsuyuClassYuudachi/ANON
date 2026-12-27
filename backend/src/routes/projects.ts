@@ -21,6 +21,11 @@ import { assertGrantableRole, assertPermissionsSubset, grantableRoles } from '..
 import { isTrialUser, assertSameTrialEnvironment } from '../services/trialIdentity';
 import { loadRuleState } from '../services/financeRules';
 import { financeHistoryFilter } from '../services/personRefs';
+import {
+  applyProjectClone,
+  parseCloneModules,
+  previewProjectClone,
+} from '../services/projectClone';
 import { ah } from '../utils/async';
 import { AppError } from '../utils/errors';
 
@@ -85,6 +90,88 @@ projectsRouter.post(
     });
     await Membership.create({ projectId: project._id, userId: req.userId, roleName: '主办' });
     res.status(201).json({ project: projectJson(project) });
+  }),
+);
+
+// --- R2: 从往届活动选择性复制结构（只读预览 + 幂等应用） ---
+
+function parseOptionalIsoDate(raw: unknown, fieldName: string): Date | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const d = new Date(String(raw));
+  if (Number.isNaN(d.getTime())) throw new AppError(400, 'bad_request', `${fieldName} 格式无效`);
+  return d;
+}
+
+projectsRouter.post(
+  '/:id/clone/preview',
+  rejectApiKey,
+  loadMembership,
+  ah(async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const name = typeof body.name === 'string' && body.name.trim()
+      ? body.name.trim().slice(0, 100)
+      : `${req.project!.name}（下一届）`;
+    const targetStartDate = parseOptionalIsoDate(body.targetStartDate, '开始日期');
+    const targetEndDate = parseOptionalIsoDate(body.targetEndDate, '结束日期');
+    const timezone = typeof body.timezone === 'string' && body.timezone.trim()
+      ? body.timezone.trim()
+      : req.project!.timezone;
+    const modules = parseCloneModules(body.modules);
+    const preview = await previewProjectClone(req.project!, {
+      name,
+      description: typeof body.description === 'string' ? body.description : undefined,
+      targetStartDate,
+      targetEndDate,
+      timezone,
+      modules,
+    });
+    res.json({ preview });
+  }),
+);
+
+projectsRouter.post(
+  '/:id/clone/apply',
+  rejectApiKey,
+  loadMembership,
+  ah(async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 100) : '';
+    if (!name) throw new AppError(400, 'bad_request', '新活动名称必填');
+    const clientOpId = typeof body.clientOpId === 'string' && body.clientOpId.trim()
+      ? body.clientOpId.trim().slice(0, 100)
+      : `clone-${new Types.ObjectId().toString()}`;
+    const targetStartDate = parseOptionalIsoDate(body.targetStartDate, '开始日期');
+    const targetEndDate = parseOptionalIsoDate(body.targetEndDate, '结束日期');
+    const timezone = typeof body.timezone === 'string' && body.timezone.trim()
+      ? body.timezone.trim()
+      : req.project!.timezone;
+    const modules = parseCloneModules(body.modules);
+
+    const { deduplicated, job, project } = await applyProjectClone({
+      sourceProject: req.project!,
+      userId: req.user!._id,
+      isTrial: await isTrialUser(req.user!),
+      clientOpId,
+      clone: {
+        name,
+        description: typeof body.description === 'string' ? body.description : undefined,
+        targetStartDate,
+        targetEndDate,
+        timezone,
+        modules,
+      },
+    });
+
+    res.status(deduplicated ? 200 : 201).json({
+      deduplicated,
+      job: {
+        id: String(job._id),
+        clientOpId: job.clientOpId,
+        status: job.status,
+        modules: job.modules,
+      },
+      project: projectJson(project),
+    });
   }),
 );
 

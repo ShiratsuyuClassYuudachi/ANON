@@ -97,6 +97,134 @@ export const projectRoutes: Route[] = [
     return json({ project: projectJson(project) }, 201);
   }),
 
+  // R2: 从往届活动选择性复制结构（只读预览 + 幂等应用）
+  def('POST', '/api/projects/:pid/clone/preview', async (ctx) => {
+    const { db } = ctx;
+    const { project: src } = requireProject(ctx);
+    const b = bodyObj(ctx);
+    const modules = Array.isArray(b.modules) ? b.modules.map(String) : [];
+    const selected = new Set(modules);
+    const targetStart = b.targetStartDate ? new Date(String(b.targetStartDate)) : null;
+    const srcStart = src.startDate ? new Date(src.startDate) : null;
+    const shiftIso = (iso: string | null) => {
+      if (!iso || !targetStart || !srcStart) return { target: null as string | null, offsetDays: null as number | null };
+      const d = new Date(iso);
+      const offsetDays = Math.round((d.getTime() - srcStart.getTime()) / 86_400_000);
+      return { target: new Date(targetStart.getTime() + offsetDays * 86_400_000).toISOString(), offsetDays };
+    };
+    const todos = selected.has('todos') ? db.todos.filter((t) => t.projectId === src.id) : [];
+    const works = selected.has('work') ? db.workModules.filter((w) => w.projectId === src.id) : [];
+    const signups = selected.has('stage_signups') ? db.stageSignups.filter((s) => s.projectId === src.id) : [];
+    const rts = selected.has('materials') ? db.resourceTypes.filter((r) => r.projectId === src.id) : [];
+    const pcats = selected.has('physical') ? db.physicalCategories.filter((c) => c.projectId === src.id) : [];
+    const pitems = selected.has('physical') ? db.physicalItems.filter((i) => i.projectId === src.id) : [];
+    const todoDatePreviews = todos.map((t) => {
+      const srcDue = t.dueAt ?? t.nodeAt ?? null;
+      const s = shiftIso(srcDue);
+      return {
+        title: t.title, category: t.category, sourceDueAt: srcDue, targetDueAt: s.target,
+        anchor: s.offsetDays !== null ? 'start' : null, offsetDays: s.offsetDays,
+        isPastWarning: !!s.target && Date.parse(s.target) < Date.now(),
+      };
+    });
+    return json({
+      preview: {
+        sourceProjectId: src.id,
+        sourceProjectName: src.name,
+        targetName: String(b.name ?? `${src.name}（下一届）`).trim(),
+        targetStartDate: targetStart ? targetStart.toISOString() : null,
+        targetEndDate: b.targetEndDate ? new Date(String(b.targetEndDate)).toISOString() : null,
+        timezone: String(b.timezone ?? src.timezone ?? 'Asia/Shanghai'),
+        selectedModules: modules,
+        counts: {
+          stages: selected.has('stages') ? src.stages.length : 0,
+          work: works.length,
+          stage_signups: signups.length,
+          materials: rts.length,
+          physical: pcats.length + pitems.length,
+          todos: todos.length,
+        },
+        todoDatePreviews,
+        pastDateWarningCount: todoDatePreviews.filter((x) => x.isPastWarning).length,
+        unassignedSummary: {
+          todosWithoutAssignee: todos.length,
+          workModulesWithoutAssignee: works.length,
+          physicalItemsWithoutResponsible: pitems.length,
+        },
+        excludedItems: [
+          '团队成员列表、未注册人员档案（ExternalMember）与全部联系方式',
+          'QQ 通知群绑定、个人绑定与舞台群授权',
+          '项目邀请链接、API 密钥与自定义工具密钥',
+          '全部历史财务流水、凭证附件、结算快照与实付转款',
+          '全部实际文件、设计稿版本、试演视频与正式音视频',
+          '历史舞台报名行、审片投票、回执令牌、流程单实际执行记录与公开分享令牌',
+        ],
+      },
+    });
+  }),
+
+  def('POST', '/api/projects/:pid/clone/apply', async (ctx) => {
+    const { db } = ctx;
+    const { project: src } = requireProject(ctx);
+    const b = bodyObj(ctx);
+    const name = String(b.name ?? '').trim();
+    if (!name) return badRequest('新活动名称必填');
+    const selected = new Set(Array.isArray(b.modules) ? b.modules.map(String) : []);
+    const targetStart = b.targetStartDate ? new Date(String(b.targetStartDate)) : null;
+    const srcStart = src.startDate ? new Date(src.startDate) : null;
+    const shiftIso = (iso: string | null) => {
+      if (!iso || !targetStart || !srcStart) return null;
+      const offsetDays = Math.round((Date.parse(iso) - srcStart.getTime()) / 86_400_000);
+      return new Date(targetStart.getTime() + offsetDays * 86_400_000).toISOString();
+    };
+    const id = uid();
+    const stages: DbStage[] = selected.has('stages') && src.stages.length
+      ? [...src.stages].sort((a, b2) => a.order - b2.order).map((s, i) => ({ id: `${id}-st${i}`, name: s.name, order: i, completedAt: null, note: s.note }))
+      : ['选题', '立项', '宣传', '售票', '筹备', '布展', '现场', '结算'].map((n, i) => ({ id: `${id}-st${i}`, name: n, order: i, completedAt: null, note: '' }));
+    const project: DbProject = {
+      id, name, description: '', status: 'preparing',
+      startDate: targetStart ? targetStart.toISOString() : null,
+      endDate: b.targetEndDate ? new Date(String(b.targetEndDate)).toISOString() : null,
+      location: '', timezone: String(b.timezone ?? src.timezone ?? 'Asia/Shanghai'),
+      stages,
+      roles: [
+        { name: '管理者', permissions: [...ALL_PERMISSIONS] },
+        { name: '财务', permissions: ['finance:add', 'finance:manage'] },
+        { name: '成员', permissions: ['todo:complete', 'file:upload'] },
+      ],
+      createdBy: currentUser(db).id, ticketTypes: [], ticketPriceCents: 0, ticketCount: 0,
+    };
+    db.projects.push(project);
+    db.memberships.push({ projectId: id, userId: currentUser(db).id, roleName: '管理者' });
+    if (selected.has('todos')) {
+      for (const t of db.todos.filter((x) => x.projectId === src.id)) {
+        db.todos.push({
+          id: uid(), projectId: id, title: t.title, category: t.category, assigneeIds: [],
+          nodeAt: shiftIso(t.nodeAt), dueAt: shiftIso(t.dueAt), remindAt: shiftIso(t.remindAt),
+          status: 'open', note: t.note, createdBy: currentUser(db).id, createdAt: nowIso(),
+          completedAt: null, completedBy: null, completionNote: null, attachments: [], updates: [],
+        });
+      }
+    }
+    if (selected.has('physical')) {
+      const cmap = new Map<string, string>();
+      for (const c of db.physicalCategories.filter((x) => x.projectId === src.id)) {
+        const nid = uid(); cmap.set(c.id, nid);
+        db.physicalCategories.push({ id: nid, projectId: id, name: c.name, order: c.order, createdAt: nowIso() });
+      }
+      for (const it of db.physicalItems.filter((x) => x.projectId === src.id)) {
+        const cid = cmap.get(it.categoryId); if (!cid) continue;
+        db.physicalItems.push({
+          id: uid(), projectId: id, categoryId: cid, name: it.name, spec: it.spec, unit: it.unit,
+          plannedQty: it.plannedQty, onHandQty: 0, usedQty: 0, lostQty: 0, status: 'planned',
+          responsibleId: null, location: it.location, tags: [...it.tags], note: '',
+          createdBy: currentUser(db).id, createdAt: nowIso(), updatedAt: nowIso(),
+        });
+      }
+    }
+    return json({ deduplicated: false, job: { id: uid(), status: 'completed', modules: {} }, project: projectJson(project) }, 201);
+  }),
+
   def('GET', '/api/projects/:pid/people', async (ctx) => {
     const { externalMembers, ...data } = roster(ctx);
     return json(data);

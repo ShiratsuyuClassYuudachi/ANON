@@ -324,6 +324,35 @@ export interface PendingActionsResponse {
   degradedModules: PendingModuleKey[];
   groups: PendingProjectGroup[];
 }
+
+export type CloneModuleKey = 'stages' | 'work' | 'stage_signups' | 'materials' | 'physical' | 'todos';
+
+export interface ClonePreviewResult {
+  sourceProjectId: string;
+  sourceProjectName: string;
+  targetName: string;
+  targetStartDate: string | null;
+  targetEndDate: string | null;
+  timezone: string;
+  selectedModules: CloneModuleKey[];
+  counts: Record<CloneModuleKey, number>;
+  todoDatePreviews: {
+    title: string;
+    category: string;
+    sourceDueAt: string | null;
+    targetDueAt: string | null;
+    anchor: 'start' | 'end' | null;
+    offsetDays: number | null;
+    isPastWarning: boolean;
+  }[];
+  pastDateWarningCount: number;
+  unassignedSummary: {
+    todosWithoutAssignee: number;
+    workModulesWithoutAssignee: number;
+    physicalItemsWithoutResponsible: number;
+  };
+  excludedItems: string[];
+}
 export interface TicketType { name: string; priceCents: number; count: number; }
 type SettlementResult = ReturnType<typeof computeFinanceSummary>;
 export type FinanceSummary = Partial<SettlementResult> & Pick<SettlementResult, 'incomeCents' | 'expenseCents' | 'profitCents'> & {
