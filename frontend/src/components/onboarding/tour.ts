@@ -32,20 +32,20 @@ export async function startTour(opts: { nav: (to: string) => void; projectId?: s
         { element: '[data-tour=tab-dashboard]', data: { path: `/p/${pid}?tab=dashboard` }, popover: { title: '看板：全局脉搏', description: '集中展示开展倒计时、阶段轨迹、待我处理与风险预警；支持切换「个人视角」与「活动全貌」。' } },
         { element: '[data-tour=tab-todos]', data: { path: `/p/${pid}?tab=todos` }, popover: { title: '待办：排期与催办', description: '输入事项回车即可快速添加，展开「详细设置」可指定负责人、开启开展倒排并设置自动提醒。' } },
         ...(canSeeFinance
-          ? [{ element: '[data-tour=tab-finance]', data: { path: `/p/${pid}?tab=finance` }, popover: { title: '财务：账本与平摊', description: '登记每笔收支与凭证，自动核算按人净额与最简转账方案；支持多票种门票核算与 CSV 导出。' } } satisfies TourStep]
+          ? [{ element: '[data-tour=tab-finance]', data: { path: `/p/${pid}?tab=finance` }, popover: { title: '财务：记账、快照与实付对账', description: '支持原账补凭证与更正留痕、公款池分账规则试算、固化结算快照发脱敏个人对账单，以及展后实付转款与剩余差额追踪。' } } satisfies TourStep]
           : []),
-        { element: '[data-tour=tab-materials]', data: { path: `/p/${pid}?tab=materials` }, popover: { title: '物料：图稿版本与实物', description: '「文件资料」支持两级分类、1 GB 大文件上传与多版本在线预览；切到「实物清单」可跟踪物资在库与损耗。' } },
+        { element: '[data-tour=tab-materials]', data: { path: `/p/${pid}?tab=materials` }, popover: { title: '物料：批量换稿与送印验收', description: '「文件资料」支持 1 GB 分片与 50 稿批量预览表；切到「实物清单」可锁定送印版本、分批到货验收并结案破损差异。' } },
         { element: '[data-tour=tab-accounts]', data: { path: `/p/${pid}?tab=accounts` }, popover: { title: '账号：加密凭证库', description: '支持浏览器本地口令加密保管共用账号，或登记合作方联络方式，并按成员与角色精细控制可见范围。' } },
         { element: '[data-tour=tab-work]', data: { path: `/p/${pid}?tab=work` }, popover: { title: '现场：岗位排班与打印', description: '按时段地点创建现场岗位并安排人力（含未注册协作者），确认后可一键排版打印 A4 排班单。' } },
-        { element: '[data-tour=tab-members]', data: { path: `/p/${pid}?tab=members` }, popover: { title: '人员花名册', description: '在一个列表内录入人员、安排岗位，并给档案生成专属邀请链接。' } },
-        { element: '[data-tour=onsite-content]', data: { path: `/p/${pid}/onsite` }, popover: { title: '现场模式：开展当日专用', description: '大字号单手打卡、舞台流程推进、现场异常上报与通讯录一键拨号，场馆弱网断网也能照常记录。' } },
+        { element: '[data-tour=tab-members]', data: { path: `/p/${pid}?tab=members` }, popover: { title: '人员花名册与专属邀请', description: '在一张花名册内单人/批量录入全部人员与岗位，按需发送专属邀请链接自动绑定并归并历史记录。' } },
+        { element: '[data-tour=onsite-content]', data: { path: `/p/${pid}/onsite` }, popover: { title: '现场模式：开展当日专用', description: '大字号单手打卡、舞台定稿免计时查表与双岗回执、异常上报、失物快录与通讯录直拨，断网也能离线记录。' } },
       ]
     : [];
 
   const steps: TourStep[] = [
-    { element: '[data-tour=new-project]', data: { path: '/projects' }, popover: { title: '从这里新建活动', description: '填好活动名称与起止日期即可立项，创建者自动拥有全部主办管理权限。' } },
+    { element: '[data-tour=new-project]', data: { path: '/projects' }, popover: { title: '立项或从往届复制结构', description: '可直接新建活动，或点旁边的「从往届复制结构」按新开展日只读预览并复用筹备骨架，顶部还有「今天待我处理」跨活动工作台。' } },
     ...projectSteps,
-    { element: '[data-tour=docs-content]', data: { path: '/help' }, popover: { title: '帮助中心：全流程手册', description: '内置各板块操作详解与全字段搜索，遇到疑问随时查阅。' } },
+    { element: '[data-tour=docs-content]', data: { path: '/help' }, popover: { title: '帮助中心：13 章全流程手册', description: '按角色场景与模块分类，支持多词全文检索、一键复制 QQ 指令与分享小节直链。' } },
     ...(isDesktop
       ? [{ element: '[data-tour=theme-controls]', popover: { title: '三套风格与日夜模式', description: '可在「简洁」「明快」「anon tokyo」三套视觉风格及日夜模式间自由切换。' } } satisfies TourStep]
       : []),

@@ -57,7 +57,7 @@
 - `src/utils/async.ts` — ah 包装 async handler 转 next(err)
 - `src/utils/errors.ts` — AppError(status, code, message)
 - `src/utils/jwt.ts` — signToken/verifyToken（15 分钟，kind:'user'）；signToolLaunchToken/verifyToolLaunchToken（5 分钟 kind:'tool-launch'，仅可兑换 API 密钥）
-- `vitest.config.ts` — Vitest 4，maxWorkers:1 + fileParallelism:false 保持串行、注入测试 JWT_SECRET
+- `vitest.config.ts` — Vitest 4，8 worker 并发共享内存库（`maxWorkers: 8` + `fileParallelism: true`，隔离库与独立上传目录）+ 无数据库 `finance-pure` 子项目，注入测试 `JWT_SECRET`
 - `scripts/seed-demo.ts` — CLI 种子：5 用户 + 示例项目 + 邀请码 DEMO-2026
 - `scripts/check-openapi-coverage.ts` — OpenAPI 覆盖率校验：检查重复操作并双向比对 app.ts 挂载表与 `docs/openapi.yaml`（`--list` 打印全部操作清单；新增 app.use 时同步脚本内挂载表）
 
@@ -65,7 +65,7 @@
 - 顶级：`/api/qq`(webhook 回调，全局 json() 前挂载取原始 body)、`/api/auth`(限流 50/15min)、`/api/admin`、`/api/me`、`/api/open`、`/api/push`、`/api/invites`、`/api/files`、`/api/cron`、`/api/projects`、`/api/public/lostfound` 与 `/api/public/rundown-screen`(免登录,限流 300/min)、`/api/public`(publicStageRouter 自助报名/断点续传/私人回执，独立限流)
 - 项目域 `/api/projects/:id/`：`files` `todos` `external-members` `work-modules` `work-sheet` `finance` `materials` `physical` `accounts` `dashboard` `onsite` `risks` `announcements` `activities` `stages` `stage-rundowns` `stage-signups` `custom-tools` `lostfound` `milestones`
 
-### 路由 `src/routes/`（28 个，一文件一业务域）
+### 路由 `src/routes/`（32 个，一文件一业务域）
 - `qqWebhook.ts` — POST /api/qq/webhook：QQ 事件回调（op13 地址验证签名回包、op0 验签+去重+异步分发 handleQQEvent；须在全局 json() 前挂载取原始 body）
 - `auth.ts` — POST register/login/refresh/logout，JWT+refresh 轮换；/login 内嵌试用入口（trialLogin）
 - `admin.ts` — 超管邀请码 POST/GET /invite-codes
@@ -97,7 +97,7 @@
 - `push.ts` — GET /config(VAPID)、POST/DELETE /subscription
 - `cron.ts` — CRON_SECRET 鉴权：POST /reminders、POST /weekly-report
 
-### 模型 `src/models/`（39 个，Mongoose，`models.X ?? model(...)` 幂等注册）
+### 模型 `src/models/`（58 个，Mongoose，`models.X ?? model(...)` 幂等注册）
 - `User.ts` — 用户：email/name/passwordHash/isSuperAdmin/contacts/qqOpenId（QQ 单聊投递目标，publicUser 不导出）/qqUnionOpenId/qqMemberIds（群维度 member_openid 对照表，群@指派解析用）；导出 publicUser() 脱敏
 - `RefreshToken.ts` — 会话：tokenHash(sha256 唯一)、expiresAt
 - `InviteCode.ts` — 注册邀请码：code/createdBy/usedBy/usedAt
@@ -212,7 +212,7 @@
 - `src/theme.tsx` — ThemeProvider/ModeToggle/StylePicker/StyleSwatch：日夜 × 简洁/明快/anon tokyo（千早爱音樱粉+冲浪绿双色预览点）三档六态主题切换
 - `src/crypto.ts` — PBKDF2(60万次)+AES-GCM 浏览器端加密（平台账号 user 模式）
 - `src/types.ts` — 全部 API 共享类型
-- `src/index.css` — Tailwind v4 三风格日夜六主题语义色、对比度令牌、`anon-tokyo`（千早爱音 `#ff8899` / `#73d9be`）专属视觉细节与画册排版基础类（`.editorial-*`、高对比度与自适应触控尺寸）
+- `src/index.css` — Tailwind v4 三风格日夜六主题语义色、对比度令牌、`anon-tokyo`（千早爱音 `#ff8899` / `#73d9be`）专属视觉细节、画册排版基础类（`.editorial-*`）、批量预览/帮助中心容器查询响应式表格（`.material-batch-table-wrap` / `.docs-table-wrap`）及帮助中心原生 Scrollspy 样式（`.docs-toc-nav`）
 - `public/theme-init.js` — 首屏防闪烁内联脚本：同步应用日夜模式、`data-style` 与对应主题色 `<meta name="theme-color">`
 - `src/vite-env.d.ts` — Vite / vite-plugin-pwa 客户端类型引用
 - `src/lib/datetime.ts` — 本地时间格式化 + 活动倒计时 + 开展倒排换算（daysBeforeLocal）
@@ -239,7 +239,7 @@
 - `PublicStageReceipt.tsx` — 私人报名回执与修改公开页（/s/receipt/:token，原生 Range 视频回放、历史版本、截止前/限时重开修改）
 - `PublicDeliverableUpload.tsx` — 专属正式件免注册补交公开页（/s/deliverable/:token，单交付项要求、最新失败反馈、8 MB 断点续传、重复文件 409 确认与规格补充，禁下载已采纳件）
 - `RundownScreenPage.tsx` — 现场大屏免登录公开页（/screen/:token，强制深色投屏：当前节目/时钟/紧急公告位，10s 轮询）
-- `DocsPage.tsx` — 帮助中心：四分组侧边导航/移动端吸顶下拉、URL `?chapter=` 同步、本章小节锚点与高频话题直达、全字段全文检索（支持 `/` 聚焦与高亮跳转）、轻量内联富文本/步骤/表格/提示框渲染、上下章翻页与截图放大预览
+- `DocsPage.tsx` — 帮助中心：桌面三栏布局（左侧四分组目录 + 正文 + 右侧原生 `scroll-target-group` Scrollspy 吸顶小节目录与 `IntersectionObserver` 兜底）、移动端紧凑吸顶搜索与分组下拉、URL `?chapter=&section=` 同步与小节直链分享、按分工角色速查折叠面板、多词加权全文检索（支持 `/` 聚焦与高亮跳转）、一键复制 QQ 指令卡片、容器查询响应式表格、原生 `<details>` 折叠 FAQ、上下章翻页与截图放大预览
 
 ### 通用组件 `src/components/`
 - `Layout.tsx` — 主布局：非活动页面简洁顶栏（桌面+手机均可直接切换风格/日夜）、活动页移动端轻顶栏（含调色盘直选与展开三档风格的头像菜单）、跳到主要内容、跨页导览入口及横幅
@@ -254,7 +254,7 @@
 - `ApiKeysCard.tsx` — Me 页 API 密钥卡：自助生成（项目+实有权限点+30 天/永久）、一次性原文展示复制、列表与撤销
 - `Toaster.tsx` — sonner 封装；`Logo.tsx` — 品牌标识（应用图标 /icons/icon-192.png + ANON 字样，size/wordmarkClassName props，顶栏/AuthShell/公开页共用）
   `AuthShell.tsx` — 认证/邀请页共用壳：桌面不对称画册扉页（`anon-tokyo` 含樱粉→冲浪绿双色渐变短线）与无框居中表单、全端调色盘与日夜切换、移动端左对齐品牌头
-- `help/content.ts` — HELP_CHAPTERS 结构化帮助教程（4 分组 11 章，含步骤/要点/对比表/提示框/截图元数据，覆盖全流程实战与全模块说明）
+- `help/content.ts` — HELP_CHAPTERS 结构化帮助教程（4 分组 13 章，含角色速查、可复制指令、步骤/要点/响应式对比表/提示框/折叠 FAQ/高清截图元数据，完整覆盖全流程与 A1–R2 全部功能）
 - `onboarding/OnboardingDialog.tsx` — 首登三页幻灯；`onboarding/tour.ts` — driver.js 自动跳页的全模块高亮（14/13 步，有财务权限步并按权限过滤；无活动使用精简版）
 - `ui/*.tsx`（21 个）— shadcn/radix 基础组件封装；输入弹层经 FormOverlay，sheet 仅供无输入操作；共享响应式触控尺寸、语义色、卡片间距和弹层关闭控件；badge 含状态变体，list-row 为列表行共享容器
 
