@@ -5,7 +5,7 @@
 
 ## 通用约定
 
-- 机器可读规范见 `docs/openapi.yaml`（OpenAPI 3.0，覆盖率经 `backend/scripts/check-openapi-coverage.ts` 校验）
+- 机器可读规范见 `docs/openapi.yaml`（OpenAPI 3.0，当前共 **285 个接口操作 / 213 条路径**，覆盖率经 `backend/scripts/check-openapi-coverage.ts` 双向校验）
 - 请求/响应均为 JSON（文件上传/下载除外），`Content-Type: application/json`；JSON 请求体上限 2MB
 - 后端 API 的成功和错误响应均设置 `Cache-Control: no-store` 与 `Vary: Authorization`，包括文件响应；静态资源不受此约定影响
 - 无效 JSON 返回 400 `bad_request`；超过 2 MB 的 JSON 返回 413 `payload_too_large`，原始请求体不进入错误日志

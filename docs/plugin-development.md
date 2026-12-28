@@ -77,7 +77,7 @@ sequenceDiagram
 
 ## 4. 边界与错误码
 
-**API 密钥不可达的面**（一律 403 `api_key_forbidden`）：`/api/me`、`/api/admin`、`/api/push`、`/api/invites`、`/api/files`（文件下载）、`POST /api/projects` / `GET /api/projects`（创建与全量列表）、`POST|GET|DELETE /api/open/keys`（密钥不能再造密钥）。文件内容如需给插件用，请走项目域内带鉴权的业务字段或另开通道。
+**API 密钥不可达的面**（一律 403 `api_key_forbidden`）：`/api/me`（含 `/api/me/pending-actions`）、`/api/admin`、`/api/push`、`/api/invites`、`/api/files`（文件下载）、`POST /api/projects` / `GET /api/projects`（创建与全量列表）、`POST /api/projects/:id/clone/*`（结构复制）、`/api/projects/:id/intake-batches`（QQ 整理草稿工作台）、舞台批次/岗位委派写接口，以及 `POST|GET|DELETE /api/open/keys`（密钥不能再造密钥）。文件内容如需给插件用，请走项目域内带鉴权的业务字段或另开通道；**物料批量上传预览/提交接口（`/api/projects/:id/materials/batches/*`）对具 `materials:manage` 作用域交集的 `anonk_` 密钥开放**，适合批量导稿脚本与 MCP 对接。
 
 | code | HTTP | 含义与处理 |
 | --- | --- | --- |
